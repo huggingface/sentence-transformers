@@ -111,6 +111,18 @@ def test_normalize_sparse_embeddings_backward(dtype: torch.dtype) -> None:
     torch.testing.assert_close(values.grad, expected)
 
 
+def test_normalize_sparse_embeddings_with_explicit_zero_row_backward() -> None:
+    indices = torch.tensor([[0, 0, 1, 1], [0, 1, 0, 1]])
+    values = torch.tensor([3.0, 4.0, 0.0, 0.0], requires_grad=True)
+    embeddings = torch.sparse_coo_tensor(indices, values, (3, 2))
+    normalized = normalize_embeddings(embeddings).coalesce()
+
+    torch.testing.assert_close(normalized.indices(), indices)
+    torch.testing.assert_close(normalized.values(), torch.tensor([0.6, 0.8, 0.0, 0.0]))
+    normalized.to_dense().sum().backward()
+    torch.testing.assert_close(values.grad, torch.tensor([0.032, -0.024, 1.0, 1.0]))
+
+
 def test_normalize_embeddings_single_vector() -> None:
     embedding = torch.tensor([3.0, -4.0, 0.0])
     normalized = normalize_embeddings(embedding)
