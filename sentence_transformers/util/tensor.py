@@ -10,17 +10,19 @@ from torch import Tensor, device
 
 def _wrap_numpy(a: np.ndarray) -> Tensor:
     """View a numpy array as a tensor without copying its buffer, which on a corpus of embeddings
-    costs as much as the scoring it feeds. Two kinds of array cannot be viewed and are copied with
-    :func:`torch.tensor` instead: read-only buffers (memmaps, broadcast views), and dtypes with no
-    torch equivalent. Arrays with a negative stride are rejected outright by both routes.
+    costs as much as the scoring it feeds. Read-only buffers (memmaps, broadcast views) are copied
+    with :func:`torch.tensor`. Reversed views have negative strides, so make a contiguous copy
+    before wrapping them.
 
     The returned tensor aliases the caller's array, so consumers must write only into fresh outputs.
     """
     if a.flags.writeable:
         try:
             return torch.from_numpy(a)
-        except TypeError:
+        except (TypeError, ValueError):
             pass
+    if any(stride < 0 for stride in a.strides):
+        return torch.from_numpy(a.copy())
     return torch.tensor(a)
 
 

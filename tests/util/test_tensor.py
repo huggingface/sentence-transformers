@@ -199,12 +199,13 @@ def test_convert_to_tensor_stacks_a_list_of_arrays_without_reading_elementwise()
     assert result.shape == (4, 2, 3)
 
 
-def test_convert_to_tensor_negative_stride_still_rejected() -> None:
-    """Negative strides were never convertible and still are not. `torch.from_numpy` rejects them
-    with the same error `torch.tensor` raised before the view was introduced, so this is not a
-    fallback case: the error propagates straight out."""
-    with pytest.raises(ValueError, match="stride"):
-        _convert_to_tensor(np.zeros((4, 6), dtype=np.float32)[::-1])
+def test_convert_to_tensor_copies_reversed_numpy_view() -> None:
+    array = np.arange(24, dtype=np.float32).reshape(4, 6)[::-1, ::-1]
+    tensor = _convert_to_tensor(array)
+
+    torch.testing.assert_close(tensor, torch.tensor(array.copy()))
+    tensor[0, 0] = -1
+    assert array[0, 0] == 23
 
 
 def test_convert_to_tensor_read_only_array_does_not_warn() -> None:

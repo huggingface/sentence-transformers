@@ -70,6 +70,19 @@ def test_semantic_search_input_formats(query_format: str, corpus_format: str) ->
         assert [hit["score"] for hit in hits] == pytest.approx([hit["score"] for hit in expected_hits])
 
 
+@pytest.mark.parametrize("writeable", [True, False])
+def test_semantic_search_reversed_numpy_corpus(writeable: bool) -> None:
+    rng = np.random.default_rng(0)
+    embeddings = rng.standard_normal((10, 16)).astype(np.float32)
+    corpus = embeddings[::-1]
+    corpus.flags.writeable = writeable
+    queries = embeddings[:3]
+
+    expected = semantic_search(queries, corpus.copy(), top_k=3)
+    assert semantic_search(queries, corpus, top_k=3) == expected
+    assert [hits[0]["corpus_id"] for hits in expected] == [9, 8, 7]
+
+
 @pytest.mark.parametrize("corpus", [torch.empty(0), np.array([]), []])
 def test_semantic_search_empty_corpus(corpus) -> None:
     assert semantic_search(torch.ones(2, 16), corpus) == [[], []]
