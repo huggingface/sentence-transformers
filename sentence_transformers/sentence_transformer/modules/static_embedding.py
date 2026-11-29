@@ -112,7 +112,8 @@ class StaticEmbedding(InputModule):
     def preprocess(self, inputs: list[str], prompt: str | None = None, **kwargs) -> dict[str, torch.Tensor]:
         if prompt:
             inputs = self._prepend_prompt(inputs, prompt)
-        encodings = self.tokenizer.encode_batch(inputs, add_special_tokens=False)
+        # Static embeddings only use token IDs, so skip computing character offsets.
+        encodings = self.tokenizer.encode_batch_fast(inputs, add_special_tokens=False)
         encodings_ids = [encoding.ids for encoding in encodings]
 
         offsets = torch.from_numpy(np.cumsum([0] + [len(token_ids) for token_ids in encodings_ids[:-1]]))
