@@ -2,13 +2,16 @@
 
 from __future__ import annotations
 
+import copy
 import json
+import pickle
 from unittest.mock import patch
 
 import pytest
 import torch
 
 from sentence_transformers import MultiVectorEncoder, SentenceTransformer, SparseEncoder
+from sentence_transformers.base.model import _UnsetPrompt
 from sentence_transformers.sentence_transformer.modules import BoW
 
 ENCODERS = (SentenceTransformer, SparseEncoder, MultiVectorEncoder)
@@ -93,8 +96,9 @@ def test_real_dense_encoding():
 @pytest.mark.parametrize("cls", ENCODERS)
 def test_no_prompts_model_card_and_fallback(cls):
     model = make_model(cls)
-    assert model.prompts["document"] is None
-    assert resolved(model) is None
+    assert model.prompts["document"] == ""
+    assert isinstance(model.prompts["document"], _UnsetPrompt)
+    assert resolved(model) == ""
 
 
 @pytest.mark.parametrize("cls", ENCODERS)
@@ -141,3 +145,120 @@ def test_ir_warning_matches_selected_alias():
         model.prompts["document"] = ""
         evaluator(model)
         warning.assert_not_called()
+
+
+def saved_prompts(path):
+    config_path = next(path.glob("config_*encoder.json"), None) or path / "config_sentence_transformers.json"
+    return json.loads(config_path.read_text())["prompts"]
+
+
+@pytest.mark.parametrize("cls", ENCODERS)
+def test_unset_prompt_is_a_plain_string_everywhere(cls):
+    model = make_model(cls, {"passage": "p "})
+    unset = model.prompts["document"]
+    assert type(unset) is _UnsetPrompt
+    assert all(isinstance(value, str) for value in model.prompts.values())
+    assert model.prompts == {"query": "", "document": "", "passage": "p "}
+    assert unset == "" and not unset and unset + "text" == "text"
+    assert json.dumps(model.prompts) == '{"query": "", "document": "", "passage": "p "}'
+    assert type(copy.deepcopy(unset)) is _UnsetPrompt
+    assert type(pickle.loads(pickle.dumps(unset))) is _UnsetPrompt
+    assert type(copy.deepcopy(model.prompts)["document"]) is _UnsetPrompt
+
+
+@pytest.mark.parametrize("cls", ENCODERS)
+def test_explicit_empty_document_is_not_the_sentinel(cls, tmp_path):
+    model = make_model(cls, {"document": "", "passage": "p "})
+    assert type(model.prompts["document"]) is str
+    assert resolved(model) == ""
+    # Explicit "" is saved, so it stays authoritative after a reload.
+    model.save(str(tmp_path), create_model_card=False)
+    assert saved_prompts(tmp_path)["document"] == ""
+    loaded = cls(str(tmp_path), local_files_only=True, device="cpu")
+    assert type(loaded.prompts["document"]) is str
+    assert resolved(loaded) == ""
+    # Assigning "" at runtime also replaces the sentinel.
+    other = make_model(cls, {"passage": "p "})
+    assert resolved(other) == "p "
+    other.prompts["document"] = ""
+    assert type(other.prompts["document"]) is str
+    assert resolved(other) == ""
+
+
+@pytest.mark.parametrize("cls", ENCODERS)
+def test_unset_prompts_are_omitted_from_saved_config_and_reinjected(cls, tmp_path):
+    model = make_model(cls, {"query": "q ", "passage": "p "})
+    model.save(str(tmp_path / "first"), create_model_card=False)
+    assert saved_prompts(tmp_path / "first") == {"query": "q ", "passage": "p "}
+    loaded = cls(str(tmp_path / "first"), local_files_only=True, device="cpu")
+    assert type(loaded.prompts["document"]) is _UnsetPrompt
+    assert resolved(loaded) == "p "
+    loaded.save(str(tmp_path / "second"), create_model_card=False)
+    assert saved_prompts(tmp_path / "second") == saved_prompts(tmp_path / "first")
+
+
+@pytest.mark.parametrize("cls", ENCODERS)
+def test_constructor_none_document_is_unset(cls, tmp_path):
+    model = make_model(cls, {"document": None, "passage": "p "})
+    assert type(model.prompts["document"]) is _UnsetPrompt
+    assert resolved(model) == "p "
+    # A None passed to the constructor still lets a saved prompt fill it.
+    make_model(cls, {"document": "saved ", "passage": "p "}).save(str(tmp_path), create_model_card=False)
+    loaded = cls(str(tmp_path), prompts={"document": None}, local_files_only=True, device="cpu")
+    assert loaded.prompts["document"] == "saved "
+    assert resolved(loaded) == "saved "
+
+
+@pytest.mark.parametrize("cls", ENCODERS)
+def test_custom_default_prompts_without_document_key(cls):
+    class Custom(cls):
+        _default_prompts = {"query": None}
+
+    model = Custom(modules=[BoW(["p", "q"])], prompts={"passage": "p "}, device="cpu")
+    assert "document" not in model.prompts
+    assert resolved(model) == "p "
+    assert saved_prompts_of(model) == {"passage": "p "}
+
+
+def saved_prompts_of(model):
+    return model._get_model_config()["prompts"]
+
+
+@pytest.mark.parametrize("cls", ENCODERS)
+def test_model_card_with_unset_prompt(cls):
+    for prompts, expected in (({}, False), ({"passage": "p "}, True)):
+        model = make_model(cls, prompts)
+        model.model_card_data.ir_model = None
+        model.model_card_data.register_model(model)
+        if cls is not MultiVectorEncoder:  # MultiVectorEncoder marks itself as an IR model regardless of prompts
+            assert bool(model.model_card_data.ir_model) is expected
+
+
+def test_mine_hard_negatives_with_unset_document_prompt():
+    from datasets import Dataset
+
+    from sentence_transformers.util import mine_hard_negatives
+
+    dataset = Dataset.from_dict({"query": ["p c", "d q", "p d", "c q"], "answer": ["p", "d", "c", "q"]})
+
+    def prompts_seen(model, **kwargs):
+        calls = []
+        original = model.preprocess
+
+        def spy(*args, **kw):
+            calls.append((kw.get("task"), kw.get("prompt")))
+            return original(*args, **kw)
+
+        with patch.object(model, "preprocess", side_effect=spy):
+            mine_hard_negatives(
+                dataset, model, range_max=3, num_negatives=1, batch_size=4, use_faiss=False, verbose=False, **kwargs
+            )
+        return set(calls)
+
+    # Nothing configured for documents: the default "query" prompt must not leak onto the corpus.
+    model = make_model(SentenceTransformer, {"query": "q: "}, default_prompt_name="query")
+    assert prompts_seen(model) == {("query", "q: "), ("document", "")}
+    # A configured "passage" prompt is now used for the corpus, and an explicit corpus_prompt="" still wins.
+    model = make_model(SentenceTransformer, {"query": "q: ", "passage": "p: "})
+    assert prompts_seen(model) == {("query", "q: "), ("document", "p: ")}
+    assert prompts_seen(model, corpus_prompt="") == {("query", "q: "), ("document", "")}

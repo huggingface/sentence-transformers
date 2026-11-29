@@ -62,6 +62,18 @@ if TYPE_CHECKING:
 logger = transformers_logging.get_logger(__name__)
 
 
+class _UnsetPrompt(str):
+    """An empty prompt that was never configured, as opposed to an explicit ``""``.
+
+    This is a deliberate sentinel, not a workaround: it is a ``str`` equal to ``""`` (so ``model.prompts`` stays
+    a ``dict[str, str]`` that serializes, copies and compares like any other), but ``isinstance`` checks let
+    :meth:`BaseModel._resolve_document_prompt_name` distinguish the placeholder injected from ``_default_prompts``
+    from a user- or config-supplied ``""``. Assigning a plain ``""`` replaces the sentinel, which makes it explicit.
+    """
+
+    __slots__ = ()
+
+
 class BaseModel(nn.Sequential, PeftAdapterMixin, ABC):
     """
     Base class for SentenceTransformer, SparseEncoder, and CrossEncoder models.
@@ -133,8 +145,9 @@ class BaseModel(nn.Sequential, PeftAdapterMixin, ABC):
                 name, the value is the prompt text. The prompt text will be prepended before any text during inference.
                 For example: ``{"query": "query: ", "passage": "passage: "}``. If a model has saved prompts, you
                 can override them by passing your own, or pass ``{"query": "", "document": ""}`` to disable them.
-                An unconfigured document prompt remains None, allowing passage or corpus aliases to be selected.
-                An explicit empty document prompt disables this fallback.
+                An unconfigured document prompt is an empty string, but :meth:`encode_document` still allows a
+                ``"passage"`` or ``"corpus"`` prompt to be selected. An explicitly configured ``"document": ""``
+                disables that fallback.
                 Defaults to None.
             default_prompt_name (str, optional): The name of the prompt that should be used by default. If not
                 set, no prompt will be applied. Defaults to None.
@@ -333,20 +346,20 @@ class BaseModel(nn.Sequential, PeftAdapterMixin, ABC):
 
     def _validate_prompts(self) -> None:
         """Validate prompt configuration and log prompt information."""
-        # Replace any remaining None prompts (not filled by saved config) with empty strings, except for
-        # the "document" placeholder. encode_document() keeps that one as None so it can tell an unfilled
-        # placeholder apart from an explicit empty string (which disables prompting) when picking between
-        # the "document", "passage" and "corpus" aliases.
+        # Replace any remaining None prompts (not filled by saved config) with an empty string. These are
+        # _UnsetPrompt instances: they behave exactly like "", but encode_document() can still tell them
+        # apart from an explicit "" (which disables prompting) when picking between the "document",
+        # "passage" and "corpus" aliases. The public ``prompts`` dict therefore only ever holds strings.
         for key, value in self.prompts.items():
-            if value is None and key != "document":
-                self.prompts[key] = ""
+            if value is None:
+                self.prompts[key] = _UnsetPrompt()
         if self.default_prompt_name is not None and self.default_prompt_name not in self.prompts:
             raise ValueError(
                 f"Default prompt name '{self.default_prompt_name}' not found in the configured prompts "
                 f"dictionary with keys {list(self.prompts.keys())!r}."
             )
 
-        if non_empty_keys := [k for k, v in self.prompts.items() if v]:
+        if non_empty_keys := [k for k, v in self.prompts.items() if v != ""]:
             n = len(non_empty_keys)
             logger.info(f"Loaded {n} prompt{'s' if n > 1 else ''} with these keys: {non_empty_keys}")
         if self.default_prompt_name:
@@ -359,16 +372,22 @@ class BaseModel(nn.Sequential, PeftAdapterMixin, ABC):
     def _resolve_document_prompt_name(self) -> str | None:
         """Pick the prompt name :meth:`encode_document` should use when none was passed explicitly.
 
-        Prefers the first configured (non-``None``) candidate among ``"document"``, ``"passage"`` and
-        ``"corpus"``, so the unfilled ``"document"`` placeholder does not shadow a configured ``"passage"``
+        Prefers the first configured candidate among ``"document"``, ``"passage"`` and ``"corpus"``, so the
+        unset ``"document"`` placeholder (an :class:`_UnsetPrompt`) does not shadow a configured ``"passage"``
         or ``"corpus"`` prompt. An explicit empty string counts as configured and stays authoritative.
 
-        Falls back to the first present candidate (typically the injected empty ``"document"`` prompt) so
+        Falls back to the first present candidate (typically the injected, unset ``"document"`` prompt) so
         that ``default_prompt_name`` is not applied to documents when nothing is configured for them.
         """
         candidates = ("document", "passage", "corpus")
         return next(
-            (name for name in candidates if self.prompts.get(name) is not None),
+            (
+                name
+                for name in candidates
+                if name in self.prompts
+                and self.prompts[name] is not None
+                and not isinstance(self.prompts[name], _UnsetPrompt)
+            ),
             next((name for name in candidates if name in self.prompts), None),
         )
 
@@ -800,7 +819,9 @@ class BaseModel(nn.Sequential, PeftAdapterMixin, ABC):
                 "transformers": transformers.__version__,
                 "pytorch": torch.__version__,
             },
-            "prompts": self.prompts,
+            # Unset prompts are omitted so the saved config only lists prompts that were actually configured.
+            # Reloading then re-injects the placeholders, keeping "passage"/"corpus" selectable.
+            "prompts": {k: v for k, v in self.prompts.items() if not isinstance(v, _UnsetPrompt)},
             "default_prompt_name": self.default_prompt_name,
         }
 
