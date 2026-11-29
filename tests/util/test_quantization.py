@@ -613,6 +613,28 @@ def test_semantic_search_usearch_preserves_large_keys(rescore: bool) -> None:
         pytest.param(semantic_search_usearch, marks=skip_without_usearch, id="usearch"),
     ],
 )
+@pytest.mark.parametrize("corpus_precision", ["float32", "ubinary"])
+def test_semantic_search_accepts_a_single_embedding(search_fn, corpus_precision: str) -> None:
+    query = QUERIES[0]
+    kwargs = dict(
+        corpus_embeddings=_corpus(3, corpus_precision),
+        corpus_precision=corpus_precision,
+        top_k=2,
+        rescore=corpus_precision == "ubinary",
+    )
+    expected, _ = search_fn(query[None, :], **kwargs)
+    actual, _ = search_fn(query, **kwargs)
+    assert actual == expected
+    assert len(actual) == 1 and len(actual[0]) == 2
+
+
+@pytest.mark.parametrize(
+    "search_fn",
+    [
+        pytest.param(semantic_search_faiss, marks=skip_without_faiss, id="faiss"),
+        pytest.param(semantic_search_usearch, marks=skip_without_usearch, id="usearch"),
+    ],
+)
 def test_semantic_search_rescores_integer_query_embeddings(search_fn) -> None:
     """Disqualifying the padding with -inf must not overflow on integer query embeddings."""
     results, _ = search_fn(
