@@ -2135,6 +2135,39 @@ def test_anchor_exclusion_preserves_candidate_window(
         }
 
 
+@pytest.mark.parametrize("similarity_fn_name", ["euclidean", "manhattan"])
+@pytest.mark.parametrize("max_score", [None, 0.0])
+def test_faiss_preserves_model_distance_scores(
+    dataset: Dataset,
+    passages: list[str],
+    static_retrieval_mrl_en_v1_model: SentenceTransformer,
+    similarity_fn_name: str,
+    max_score: float | None,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    faiss = pytest.importorskip("faiss")
+    monkeypatch.setattr(faiss, "index_cpu_to_all_gpus", lambda index, **_: index, raising=False)
+    model = static_retrieval_mrl_en_v1_model.to("cpu")
+    monkeypatch.setattr(model, "similarity_fn_name", similarity_fn_name)
+    kwargs = dict(
+        dataset=dataset,
+        model=model,
+        corpus=passages,
+        num_negatives=1,
+        output_scores=True,
+        max_score=max_score,
+        verbose=False,
+    )
+    expected = mine_hard_negatives(**kwargs)
+    actual = mine_hard_negatives(**kwargs, use_faiss=True)
+
+    assert len(actual) == len(expected) == len(dataset)
+    assert actual["negative"] == expected["negative"]
+    torch.testing.assert_close(
+        torch.tensor(list(actual["scores"])), torch.tensor(list(expected["scores"])), atol=1e-5, rtol=1e-5
+    )
+
+
 @pytest.mark.parametrize("output_scores", [False, True])
 @pytest.mark.parametrize("output_format", ["triplet", "n-tuple", "labeled-pair", "labeled-list"])
 def test_cross_encoder_rescores_without_score_filters(output_scores: bool, output_format: str) -> None:

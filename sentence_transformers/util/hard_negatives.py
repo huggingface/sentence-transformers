@@ -530,13 +530,21 @@ def mine_hard_negatives(
 
     candidate_count = range_max + num_extra_candidates
     if use_faiss:
-        index = faiss.IndexFlatIP(model.get_embedding_dimension())
+        similarity_fn_name = getattr(model, "similarity_fn_name", None)
+        dim = model.get_embedding_dimension()
+        if similarity_fn_name == "euclidean":
+            index = faiss.IndexFlatL2(dim)
+        elif similarity_fn_name == "manhattan":
+            index = faiss.IndexFlat(dim, faiss.METRIC_L1)
+        else:
+            # Cosine and dot product are equivalent here because both sets of embeddings are normalized.
+            index = faiss.IndexFlatIP(dim)
         # Move the index to the GPU if available
         try:
             co = faiss.GpuMultipleClonerOptions()
             co.shard = True
             co.useFloat16 = True
-            index: faiss.IndexFlatIP = faiss.index_cpu_to_all_gpus(index, co=co)
+            index = faiss.index_cpu_to_all_gpus(index, co=co)
         except Exception:
             pass
 
@@ -548,6 +556,11 @@ def mine_hard_negatives(
         for i in trange(0, len(query_embeddings), faiss_batch_size, desc="Querying FAISS index"):
             query_chunk = query_embeddings[i : i + faiss_batch_size]
             scores, indices = index.search(query_chunk, k=candidate_count)
+            if similarity_fn_name == "euclidean":
+                # FAISS reports squared L2 distances. The model uses negative L2 distances.
+                scores = -np.sqrt(np.maximum(scores, 0))
+            elif similarity_fn_name == "manhattan":
+                scores = -scores
             scores_list.append(scores)
             indices_list.append(indices)
         scores = torch.from_numpy(np.concatenate(scores_list, axis=0)).to(device)
