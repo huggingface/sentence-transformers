@@ -84,8 +84,10 @@ class BatchSemiHardTripletLoss(nn.Module):
                         "They won 2-1.",
                         "The last goal was amazing.",
                         "They all voted against the bill.",
+                        "Interest rates went up again.",
+                        "The new law passed last week.",
                     ],
-                    "label": [0, 1, 0, 0, 2],
+                    "label": [0, 1, 0, 0, 2, 1, 2],
                 })
                 loss = BatchSemiHardTripletLoss(model)
 
