@@ -15,6 +15,11 @@ from sentence_transformers.multi_vector_encoder.modules import BaseTokenPooling
 from sentence_transformers.util import similarity_fct_name
 from sentence_transformers.util.misc import _to_list
 
+try:
+    from scipy.stats import spearmanrho
+except ImportError:  # SciPy < 1.17
+    spearmanrho = None
+
 if TYPE_CHECKING:
     from sentence_transformers.base.modality_types import SingleInput
     from sentence_transformers.multi_vector_encoder.model import MultiVectorEncoder
@@ -233,12 +238,17 @@ class MultiVectorDistillationEvaluator(BaseEvaluator):
         kl = kl.item() * self.student_temperature**2
         if self.nested_documents:
             # Rank within each query, matching the per-query KL above (see the class docstring).
-            per_query = []
-            for teacher_row, student_row in zip(self.scores.numpy(), student_scores.numpy()):
-                correlation, _ = spearmanr(teacher_row, student_row)
-                if correlation == correlation:  # NaN if either row is constant, skip those queries
-                    per_query.append(correlation)
-            spearman = sum(per_query) / len(per_query) if per_query else 0.0
+            if self.scores.shape[1] == 1:
+                per_query = []
+            elif spearmanrho is not None:
+                per_query, _ = spearmanrho(self.scores.double().numpy(), student_scores.double().numpy(), axis=1)
+            else:
+                per_query = (
+                    spearmanr(teacher_row, student_row)[0]
+                    for teacher_row, student_row in zip(self.scores.numpy(), student_scores.numpy())
+                )
+            defined = [correlation for correlation in per_query if not math.isnan(correlation)]
+            spearman = sum(defined) / len(defined) if defined else 0.0
         else:
             spearman, _ = spearmanr(self.scores.numpy(), student_scores.numpy())
             if spearman != spearman:  # NaN if all scores are constant
