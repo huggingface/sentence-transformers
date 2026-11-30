@@ -147,13 +147,7 @@ ONNX
 
 .. include:: backend_export_sidebar.rst
 
-ONNX can be used to speed up inference by converting the model to ONNX format and using ONNX Runtime to run the model. To use the ONNX backend, you must install Sentence Transformers with the ``onnx`` or ``onnx-gpu`` extra for CPU or GPU acceleration, respectively:
-
-.. code-block:: bash
-
-   pip install sentence-transformers[onnx-gpu]
-   # or
-   pip install sentence-transformers[onnx]
+ONNX Runtime can speed up inference on CPUs and GPUs. See the ONNX tab in the :doc:`installation guide </docs/installation>` for setup.
 
 To convert a model to ONNX format, you can use the following code:
 

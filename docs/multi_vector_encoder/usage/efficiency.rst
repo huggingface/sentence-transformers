@@ -210,15 +210,9 @@ Neuron cores are reserved per process, start the pool before the parent process 
 ONNX
 ----
 
-ONNX can be used to speed up inference by converting the model to ONNX format and using ONNX Runtime to run the model. To use the ONNX backend, you must install Sentence Transformers with the ``onnx`` or ``onnx-gpu`` extra for CPU or GPU acceleration, respectively:
+.. warning::
 
-.. code-block:: bash
-
-   pip install sentence-transformers[onnx-gpu]
-   # or
-   pip install sentence-transformers[onnx]
-
-To convert a model to ONNX format, you can use the following code:
+   ``MultiVectorEncoder`` requires Sentence Transformers v6, which is currently incompatible with the :doc:`ONNX extras </docs/installation>`. Use `PyTorch`_ for the model below, or `OpenVINO`_ for supported architectures.
 
 .. code-block:: python
 
