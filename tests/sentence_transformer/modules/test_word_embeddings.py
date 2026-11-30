@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import gzip
 import warnings
 
 import numpy as np
@@ -163,3 +164,25 @@ def test_word_embeddings_encode_empty_tokens_batch_invariance(encoder, batch_siz
 
     torch.testing.assert_close(embeddings, expected)
     torch.testing.assert_close(embeddings[1:], torch.zeros_like(embeddings[1:]))
+
+
+@pytest.mark.parametrize("compressed", [False, True])
+@pytest.mark.parametrize("with_header", [False, True])
+@pytest.mark.parametrize("blank_line", ["", "\n", " \t\n"], ids=["no-blanks", "empty-lines", "whitespace-lines"])
+def test_from_text_file_ignores_blank_lines(tmp_path, compressed, with_header, blank_line):
+    path = tmp_path / ("embeddings.txt.gz" if compressed else "embeddings.txt")
+    header = "2 2\n" if with_header else ""
+    content = blank_line + header + blank_line + "apple 1 0\n" + blank_line + "banana 0 1\n" + blank_line
+    opener = gzip.open if compressed else open
+    with opener(path, "wt", encoding="utf-8") as file:
+        file.write(content)
+
+    words = WordEmbeddings.from_text_file(str(path))
+
+    assert words.get_embedding_dimension() == 2
+    assert list(words.tokenizer.get_vocab()) == ["PADDING_TOKEN", "apple", "banana"]
+    model = SentenceTransformer(modules=[words, Pooling(2, "mean")], device="cpu")
+    np.testing.assert_allclose(
+        model.encode(["apple", "banana", "apple banana"]),
+        [[1.0, 0.0], [0.0, 1.0], [0.5, 0.5]],
+    )
