@@ -520,7 +520,7 @@ def quantize_embeddings(
     if precision == "float32":
         return embeddings.astype(np.float32)
 
-    if precision.endswith("int8"):
+    if precision in ("int8", "uint8"):
         # Either use the 1. provided ranges, 2. the calibration dataset or 3. the provided embeddings
         if ranges is None:
             ranges = _get_quantization_ranges(embeddings, precision, calibration_embeddings)
@@ -529,11 +529,13 @@ def quantize_embeddings(
         steps = (ranges[1, :] - starts) / 255
         steps = np.where(steps == 0, 1, steps)
 
-        q_vals = np.clip(np.floor((embeddings - starts) / steps), 0, 255)
-        if precision == "uint8":
-            return q_vals.astype(np.uint8)
-        elif precision == "int8":
-            return (q_vals - 128).astype(np.int8)
+        q_vals = embeddings - starts
+        q_vals /= steps
+        np.floor(q_vals, out=q_vals)
+        np.clip(q_vals, 0, 255, out=q_vals)
+        if precision == "int8":
+            q_vals -= 128
+        return q_vals.astype(precision)
 
     if precision == "binary":
         return (np.packbits(embeddings > 0, axis=-1) - 128).astype(np.int8)
