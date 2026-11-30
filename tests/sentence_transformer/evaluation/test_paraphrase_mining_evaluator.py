@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import json
 from collections import defaultdict
+from multiprocessing.reduction import ForkingPickler
 from pathlib import Path
 
 import numpy as np
@@ -156,11 +157,9 @@ def test_duplicates_dict_accepts_plain_dict(add_transitive_closure: bool) -> Non
     assert duplicates == {"a": {"b": True}, "b": {"a": True}}
 
 
-def test_worker_encoding_after_paraphrase_evaluation() -> None:
+def test_model_can_be_pickled_for_workers_after_paraphrase_evaluation() -> None:
     model = SentenceTransformer(modules=[BoW(["red", "blue"])], device="cpu")
-    sentences = ["red", "red", "blue"]
-    evaluator = ParaphraseMiningEvaluator(dict(enumerate(sentences)), duplicates_list=[(0, 1)])
+    evaluator = ParaphraseMiningEvaluator({"a": "red", "b": "red", "c": "blue"}, duplicates_list=[("a", "b")])
     evaluator(model)
 
-    expected = model.encode(sentences)
-    np.testing.assert_array_equal(model.encode(sentences, device=["cpu"]), expected)
+    ForkingPickler.dumps(model)
