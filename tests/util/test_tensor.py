@@ -62,6 +62,18 @@ def test_normalize_embeddings() -> None:
         assert abs(emb_norm.item() - 1) < 0.0001
 
 
+@pytest.mark.parametrize("device", ["cpu", "cuda", "mps"])
+def test_normalize_float16_embeddings_with_zero_rows(device: str) -> None:
+    if device == "cuda" and not torch.cuda.is_available():
+        pytest.skip("CUDA is not available")
+    if device == "mps" and not torch.backends.mps.is_available():
+        pytest.skip("MPS is not available")
+
+    embeddings = torch.tensor([[3.0, 4.0], [0.0, 0.0]], dtype=torch.float16, device=device)
+    expected = torch.tensor([[0.6, 0.8], [0.0, 0.0]], dtype=embeddings.dtype, device=device)
+    torch.testing.assert_close(normalize_embeddings(embeddings), expected)
+
+
 @pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16, torch.float32, torch.float64])
 @pytest.mark.parametrize("default_dtype", [torch.float32, torch.float64])
 def test_normalize_sparse_embeddings_preserves_dtype(dtype: torch.dtype, default_dtype: torch.dtype) -> None:

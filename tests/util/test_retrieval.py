@@ -260,6 +260,12 @@ def test_community_detection_two_clear_communities():
     assert sorted([sorted(community) for community in result]) == sorted([sorted(community) for community in expected])
 
 
+def test_community_detection_excludes_zero_float16_embedding():
+    embeddings = torch.tensor([[1.0, 0.0], [1.0, 0.0], [0.0, 0.0]], dtype=torch.float16)
+
+    assert community_detection(embeddings, threshold=0.9, min_community_size=2) == [[0, 1]]
+
+
 def test_community_detection_no_communities_high_threshold():
     """Test case where no communities are found due to a high threshold."""
     embeddings = torch.tensor(
