@@ -3,6 +3,7 @@ from __future__ import annotations
 import pickle
 from contextlib import nullcontext
 from copy import deepcopy
+from unittest.mock import patch
 
 import pytest
 import torch
@@ -104,6 +105,14 @@ def test_csr_training_updates_dead_feature_stats() -> None:
     module({"sentence_embedding": torch.randn(2, 4)})
 
     assert torch.all(module.stats_last_nonzero > 0)
+
+
+def test_csr_training_computes_auxiliary_latents_once() -> None:
+    module = SparseAutoEncoder(input_dim=1, hidden_dim=5, k=1, k_aux=1)
+    with patch.object(module, "auxk_mask_fn", wraps=module.auxk_mask_fn) as auxk_mask:
+        module({"sentence_embedding": torch.ones(1, 1)})
+
+    auxk_mask.assert_called_once()
 
 
 def test_csr_training_without_auxiliary_latents() -> None:
