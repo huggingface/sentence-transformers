@@ -3,6 +3,7 @@ from __future__ import annotations
 import pickle
 from contextlib import nullcontext
 from copy import deepcopy
+from unittest.mock import patch
 
 import pytest
 import torch
@@ -97,13 +98,17 @@ def test_csr_inference_does_not_update_dead_feature_stats(mode: str) -> None:
     assert torch.equal(module.stats_last_nonzero, torch.zeros_like(module.stats_last_nonzero))
 
 
-def test_csr_training_updates_dead_feature_stats() -> None:
-    module = SparseAutoEncoder(input_dim=4, hidden_dim=8, k=2, k_aux=2)
-    module.train()
+def test_csr_training_computes_auxiliary_latents_before_4k_update() -> None:
+    module = SparseAutoEncoder(input_dim=5, hidden_dim=5, k=1, k_aux=1, dead_threshold=1)
+    torch.nn.init.eye_(module.encoder.weight)
+    module.stats_last_nonzero.fill_(1)
 
-    module({"sentence_embedding": torch.randn(2, 4)})
+    with patch.object(module, "auxk_mask_fn", wraps=module.auxk_mask_fn) as auxk_mask:
+        features = module({"sentence_embedding": torch.tensor([[5.0, 4.0, 3.0, 2.0, 1.0]])})
 
-    assert torch.all(module.stats_last_nonzero > 0)
+    auxk_mask.assert_called_once()
+    torch.testing.assert_close(features["auxiliary_embedding"], torch.tensor([[0.0, 4.0, 0.0, 0.0, 0.0]]))
+    torch.testing.assert_close(module.stats_last_nonzero, torch.tensor([1, 1, 1, 1, 3]))
 
 
 def test_csr_training_without_auxiliary_latents() -> None:
