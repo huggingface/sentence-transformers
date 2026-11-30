@@ -375,6 +375,11 @@ ONNX models can be quantized to int8 precision using `Optimum <https://huggingfa
 
 On my CPU, each of the default quantization configurations (``"arm64"``, ``"avx2"``, ``"avx512"``, ``"avx512_vnni"``) resulted in roughly equivalent speedups.
 
+.. warning::
+
+   On x86 CPUs without VNNI, use ``quantization_config="avx2"`` or load ``onnx/model_quint8_avx2.onnx`` if available.
+   Signed int8 presets such as ``"avx512"`` can `lose accuracy through saturation <https://onnxruntime.ai/docs/performance/model-optimizations/quantization.html#when-and-why-do-i-need-to-try-u8u8>`_ on these CPUs.
+
 See this example for quantizing a model to ``int8`` with :doc:`avx512_vnni <optimum-onnx:onnxruntime/usage_guides/quantization>`:
 
 .. tab:: Hugging Face Hub Model
