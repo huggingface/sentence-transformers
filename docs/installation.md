@@ -7,7 +7,7 @@ We recommend **Python 3.10+**, **[PyTorch 2.2+](https://pytorch.org/get-started/
 - **Audio:** Adds dependencies for models that process audio inputs.
 - **Video:** Adds dependencies for models that process video inputs.
 - **Training:** Adds dependencies for training and finetuning models.
-- **ONNX:** Adds dependencies for loading, saving, inference, optimizing, and quantizing of models using the ONNX backend. Currently incompatible with Sentence Transformers v6 (`transformers>=5.0.0`) because `optimum-onnx` requires `transformers<4.58.0`; installing `[onnx]` or `[onnx-gpu]` without a version pin silently resolves to v5.x.
+- **ONNX:** Installing `[onnx]` or `[onnx-gpu]` can select an older Sentence Transformers release because of a [dependency conflict with v6](https://github.com/huggingface/sentence-transformers/issues/4426). For v6, use PyTorch or OpenVINO.
 - **OpenVINO:** Adds dependencies for loading, saving, and inference of models using the OpenVINO backend.
 - **Development**: All of the above plus some dependencies for developing Sentence Transformers, see [Editable Install](#editable-install).
 
@@ -64,19 +64,15 @@ After installation, we recommend [logging in to Hugging Face](#log-in-to-hugging
 
 .. tab:: ONNX
 
-    .. warning::
+    The ONNX extras cannot currently be installed with Sentence Transformers v6. The commands below install v5.
 
-        The ``onnx`` and ``onnx-gpu`` extras currently require ``transformers<4.58.0`` via ``optimum-onnx`` and are incompatible with Sentence Transformers v6 (``transformers>=5.0.0``). Installing them without a version pin silently resolves to Sentence Transformers v5.x, and pinning ``>=6`` fails dependency resolution. Pin ``<6`` explicitly if you require ONNX, or use the default PyTorch backend or ``sentence-transformers[openvino]`` with v6.
+    For CPU inference::
 
-    For GPU and CPU:
-    ::
+        uv pip install -U "sentence-transformers[onnx]==5.*"
 
-        uv pip install -U "sentence-transformers[onnx-gpu]"
+    For NVIDIA GPU inference::
 
-    For CPU only:
-    ::
-
-        uv pip install -U "sentence-transformers[onnx]"
+        uv pip install -U "sentence-transformers[onnx-gpu]==5.*"
 
 .. tab:: OpenVINO
 
@@ -138,19 +134,15 @@ After installation, we recommend [logging in to Hugging Face](#log-in-to-hugging
 
 .. tab:: ONNX
 
-    .. warning::
+    The ONNX extras cannot currently be installed with Sentence Transformers v6. The commands below install v5.
 
-        The ``onnx`` and ``onnx-gpu`` extras currently require ``transformers<4.58.0`` via ``optimum-onnx`` and are incompatible with Sentence Transformers v6 (``transformers>=5.0.0``). Installing them without a version pin silently resolves to Sentence Transformers v5.x, and pinning ``>=6`` fails dependency resolution. Pin ``<6`` explicitly if you require ONNX, or use the default PyTorch backend or ``sentence-transformers[openvino]`` with v6.
+    For CPU inference::
 
-    For GPU and CPU:
-    ::
+        pip install -U "sentence-transformers[onnx]==5.*"
 
-        pip install -U "sentence-transformers[onnx-gpu]"
+    For NVIDIA GPU inference::
 
-    For CPU only:
-    ::
-
-        pip install -U "sentence-transformers[onnx]"
+        pip install -U "sentence-transformers[onnx-gpu]==5.*"
 
 .. tab:: OpenVINO
 
@@ -214,19 +206,15 @@ The base package is available on conda-forge. Extras (e.g. `[image]`, `[train]`)
 
 .. tab:: ONNX
 
-    .. warning::
+    The ONNX extras cannot currently be installed with Sentence Transformers v6. The commands below install v5.
 
-        The ``onnx`` and ``onnx-gpu`` extras currently require ``transformers<4.58.0`` via ``optimum-onnx`` and are incompatible with Sentence Transformers v6 (``transformers>=5.0.0``). Installing them without a version pin silently resolves to Sentence Transformers v5.x, and pinning ``>=6`` fails dependency resolution. Pin ``<6`` explicitly if you require ONNX, or use the default PyTorch backend or ``sentence-transformers[openvino]`` with v6.
+    For CPU inference::
 
-    For GPU and CPU:
-    ::
+        pip install -U "sentence-transformers[onnx]==5.*"
 
-        pip install -U "sentence-transformers[onnx-gpu]"
+    For NVIDIA GPU inference::
 
-    For CPU only:
-    ::
-
-        pip install -U "sentence-transformers[onnx]"
+        pip install -U "sentence-transformers[onnx-gpu]==5.*"
 
 .. tab:: OpenVINO
 
@@ -290,19 +278,7 @@ You can install `sentence-transformers` directly from source to take advantage o
 
 .. tab:: ONNX
 
-    .. warning::
-
-        The ``onnx`` and ``onnx-gpu`` extras currently require ``transformers<4.58.0`` via ``optimum-onnx`` and are incompatible with Sentence Transformers v6 (``transformers>=5.0.0``). Installing from source with ``[onnx]`` or ``[onnx-gpu]`` fails dependency resolution against ``transformers>=5.0.0``.
-
-    For GPU and CPU:
-    ::
-
-        pip install -U "sentence-transformers[onnx-gpu] @ git+https://github.com/huggingface/sentence-transformers.git"
-
-    For CPU only:
-    ::
-
-        pip install -U "sentence-transformers[onnx] @ git+https://github.com/huggingface/sentence-transformers.git"
+    The ONNX extras cannot currently be installed from ``main``. To use ONNX with Sentence Transformers v5, follow the `pip instructions <#install-with-pip>`_.
 
 .. tab:: OpenVINO
 
