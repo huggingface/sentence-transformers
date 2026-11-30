@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import queue
+from concurrent.futures import ThreadPoolExecutor
+from threading import Event
 from unittest.mock import Mock
 
 import numpy as np
@@ -13,6 +15,35 @@ from tests.utils import CrashingModel
 # These tests fail if optimum.intel.openvino is imported, because openvinotoolkit/nncf
 # patches torch._C._nn.gelu in a way that breaks pickling. As a result, we may have issues
 # when running both backend tests and multi-process tests in the same session.
+
+
+def test_encode_rejects_concurrent_calls_to_the_same_pool() -> None:
+    model = SentenceTransformer(modules=[torch.nn.Identity()], device="cpu")
+    waiting_for_result, release_result = Event(), Event()
+
+    class HeldResults(queue.Queue):
+        def get(self, *args, **kwargs):
+            if not waiting_for_result.is_set():
+                waiting_for_result.set()
+                assert release_result.wait(timeout=10)
+            return super().get(*args, **kwargs)
+
+    pool = {"input": queue.Queue(), "output": HeldResults(), "processes": [None]}
+    pool["output"].put([0, torch.tensor([[1.0]])])
+    pool["output"].put([0, torch.tensor([[2.0]])])
+    with ThreadPoolExecutor(max_workers=1) as executor:
+        first = executor.submit(model.encode, ["first"], pool=pool)
+        try:
+            assert waiting_for_result.wait(timeout=10)
+            with pytest.raises(RuntimeError, match="already in use"):
+                model.encode(["second"], pool=pool)
+            assert pool["input"].qsize() == 1
+        finally:
+            release_result.set()
+        np.testing.assert_array_equal(first.result(timeout=10), [[1.0]])
+
+    result = model.encode(["second"], pool=pool)
+    np.testing.assert_array_equal(result, [[2.0]])
 
 
 @pytest.mark.parametrize("failed_worker", [0, 1])
