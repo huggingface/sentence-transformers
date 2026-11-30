@@ -34,9 +34,9 @@ def test_triplet_sparsity_uses_explicit_roles() -> None:
 
 @pytest.mark.parametrize("similarity_fn_names", [None, ["dot"], ["cosine", "dot"]])
 def test_triplet_evaluator_csv_columns_are_aligned(
-    splade_bert_tiny_model: SparseEncoder, tmp_path: Path, similarity_fn_names: list[str] | None
+    sparse_static_embedding_model: SparseEncoder, tmp_path: Path, similarity_fn_names: list[str] | None
 ) -> None:
-    model = splade_bert_tiny_model
+    model = sparse_static_embedding_model
     evaluator = SparseTripletEvaluator(
         anchors=["A man is eating food.", "The girl plays guitar."],
         positives=["A man eats something.", "A woman plays a guitar."],

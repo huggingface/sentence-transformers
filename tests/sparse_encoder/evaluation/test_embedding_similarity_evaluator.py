@@ -11,9 +11,9 @@ from sentence_transformers.sparse_encoder.evaluation import SparseEmbeddingSimil
 
 @pytest.mark.parametrize("similarity_fn_names", [None, ["dot"], ["cosine", "dot"]])
 def test_embedding_similarity_evaluator_csv_columns_are_aligned(
-    splade_bert_tiny_model: SparseEncoder, tmp_path: Path, similarity_fn_names: list[str] | None
+    sparse_static_embedding_model: SparseEncoder, tmp_path: Path, similarity_fn_names: list[str] | None
 ) -> None:
-    model = splade_bert_tiny_model
+    model = sparse_static_embedding_model
     evaluator = SparseEmbeddingSimilarityEvaluator(
         sentences1=["A man is eating food.", "A cat sits outside.", "The girl plays guitar."],
         sentences2=["A man eats something.", "The sky is blue.", "A woman plays a guitar."],

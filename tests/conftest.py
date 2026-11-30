@@ -12,6 +12,7 @@ import pytest
 import torch
 from huggingface_hub.utils import validate_repo_id
 from tokenizers import Tokenizer
+from transformers import PreTrainedTokenizerFast
 
 from sentence_transformers import CrossEncoder, MultiVectorEncoder, SentenceTransformer, SparseEncoder
 from sentence_transformers.sentence_transformer.modules import (
@@ -21,6 +22,7 @@ from sentence_transformers.sentence_transformer.modules import (
     WordEmbeddings,
 )
 from sentence_transformers.sentence_transformer.modules.tokenizer import WhitespaceTokenizer
+from sentence_transformers.sparse_encoder.modules import SparseStaticEmbedding
 from sentence_transformers.util import is_datasets_available
 
 if is_datasets_available():
@@ -296,6 +298,16 @@ def static_embedding(tokenizer: Tokenizer, embedding_weights) -> StaticEmbedding
 @pytest.fixture
 def static_embedding_model(static_embedding: StaticEmbedding) -> SentenceTransformer:
     model = SentenceTransformer(modules=[static_embedding])
+    model.model_card_data.generate_widget_examples = False
+    return model
+
+
+@pytest.fixture
+def sparse_static_embedding_model(tokenizer: Tokenizer) -> SparseEncoder:
+    tokenizer = PreTrainedTokenizerFast(
+        tokenizer_object=tokenizer, pad_token="[PAD]", unk_token="[UNK]", model_max_length=512
+    )
+    model = SparseEncoder(modules=[SparseStaticEmbedding(tokenizer)])
     model.model_card_data.generate_widget_examples = False
     return model
 
