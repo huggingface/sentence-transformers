@@ -934,6 +934,13 @@ def test_faiss(dataset: Dataset, static_retrieval_mrl_en_v1_model: SentenceTrans
     assert "negative" in result.column_names
 
 
+@pytest.mark.parametrize("similarity_fn_name", ["euclidean", "manhattan"])
+def test_faiss_rejects_distance_metrics(dataset: Dataset, similarity_fn_name: str) -> None:
+    model = SimpleNamespace(similarity_fn_name=similarity_fn_name)
+    with pytest.raises(ValueError, match=f"use_faiss=False.*{similarity_fn_name}"):
+        mine_hard_negatives(dataset, model, use_faiss=True)
+
+
 def test_non_faiss_batched_search_matches_single_batch(
     dataset: Dataset, static_retrieval_mrl_en_v1_model: SentenceTransformer, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1914,6 +1921,7 @@ class ControlledNegativeScoreModel:
     that is *more* similar to the anchor than the positive (see #3819)."""
 
     device = torch.device("cpu")
+    similarity_fn_name = "dot"
     model_card_data = SimpleNamespace(base_model="controlled-negative-score-model")
 
     def __init__(self) -> None:
@@ -2133,39 +2141,6 @@ def test_anchor_exclusion_preserves_candidate_window(
             "negative_2": ["n2"],
             "negative_3": ["n3"],
         }
-
-
-@pytest.mark.parametrize("similarity_fn_name", ["euclidean", "manhattan"])
-@pytest.mark.parametrize("max_score", [None, 0.0])
-def test_faiss_preserves_model_distance_scores(
-    dataset: Dataset,
-    passages: list[str],
-    static_retrieval_mrl_en_v1_model: SentenceTransformer,
-    similarity_fn_name: str,
-    max_score: float | None,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    faiss = pytest.importorskip("faiss")
-    monkeypatch.setattr(faiss, "index_cpu_to_all_gpus", lambda index, **_: index, raising=False)
-    model = static_retrieval_mrl_en_v1_model.to("cpu")
-    monkeypatch.setattr(model, "similarity_fn_name", similarity_fn_name)
-    kwargs = dict(
-        dataset=dataset,
-        model=model,
-        corpus=passages,
-        num_negatives=1,
-        output_scores=True,
-        max_score=max_score,
-        verbose=False,
-    )
-    expected = mine_hard_negatives(**kwargs)
-    actual = mine_hard_negatives(**kwargs, use_faiss=True)
-
-    assert len(actual) == len(expected) == len(dataset)
-    assert actual["negative"] == expected["negative"]
-    torch.testing.assert_close(
-        torch.tensor(list(actual["scores"])), torch.tensor(list(expected["scores"])), atol=1e-5, rtol=1e-5
-    )
 
 
 @pytest.mark.parametrize("output_scores", [False, True])

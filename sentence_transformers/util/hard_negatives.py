@@ -242,8 +242,8 @@ def mine_hard_negatives(
         faiss_batch_size (int): Batch size of queries for the top-k similarity search, both with FAISS and without
             (``use_faiss=False``), where it bounds the size of the intermediate similarity matrix to
             ``faiss_batch_size * len(corpus)``. Defaults to 16384.
-        use_faiss (bool): Whether to use FAISS for similarity search. May be recommended for large datasets. Requires
-            the ``faiss-cpu`` or ``faiss-gpu`` package. On GPU, FAISS can retrieve at most 2048 documents per query,
+        use_faiss (bool): Whether to use FAISS for cosine or dot product search. May be recommended for large datasets.
+            Requires the ``faiss-cpu`` or ``faiss-gpu`` package. On GPU, FAISS can retrieve at most 2048 documents per query,
             so an automatically derived ``range_max`` is capped to fit. Defaults to False.
         use_multi_process (bool | List[str], optional): Whether to use multi-GPU/CPU processing. If True, uses all GPUs if CUDA
             is available, and 4 CPU processes if it's not available. You can also pass a list of PyTorch devices like
@@ -283,6 +283,8 @@ def mine_hard_negatives(
         raise ValueError(f"faiss_batch_size must be a positive integer, got {faiss_batch_size}.")
 
     if use_faiss:
+        if model.similarity_fn_name in ("euclidean", "manhattan"):
+            raise ValueError(f"Set use_faiss=False to mine hard negatives with {model.similarity_fn_name} similarity.")
         try:
             import faiss
         except ImportError as exc:
@@ -530,21 +532,13 @@ def mine_hard_negatives(
 
     candidate_count = range_max + num_extra_candidates
     if use_faiss:
-        similarity_fn_name = getattr(model, "similarity_fn_name", None)
-        dim = model.get_embedding_dimension()
-        if similarity_fn_name == "euclidean":
-            index = faiss.IndexFlatL2(dim)
-        elif similarity_fn_name == "manhattan":
-            index = faiss.IndexFlat(dim, faiss.METRIC_L1)
-        else:
-            # Cosine and dot product are equivalent here because both sets of embeddings are normalized.
-            index = faiss.IndexFlatIP(dim)
+        index = faiss.IndexFlatIP(model.get_embedding_dimension())
         # Move the index to the GPU if available
         try:
             co = faiss.GpuMultipleClonerOptions()
             co.shard = True
             co.useFloat16 = True
-            index = faiss.index_cpu_to_all_gpus(index, co=co)
+            index: faiss.IndexFlatIP = faiss.index_cpu_to_all_gpus(index, co=co)
         except Exception:
             pass
 
@@ -556,11 +550,6 @@ def mine_hard_negatives(
         for i in trange(0, len(query_embeddings), faiss_batch_size, desc="Querying FAISS index"):
             query_chunk = query_embeddings[i : i + faiss_batch_size]
             scores, indices = index.search(query_chunk, k=candidate_count)
-            if similarity_fn_name == "euclidean":
-                # FAISS reports squared L2 distances. The model uses negative L2 distances.
-                scores = -np.sqrt(np.maximum(scores, 0))
-            elif similarity_fn_name == "manhattan":
-                scores = -scores
             scores_list.append(scores)
             indices_list.append(indices)
         scores = torch.from_numpy(np.concatenate(scores_list, axis=0)).to(device)
