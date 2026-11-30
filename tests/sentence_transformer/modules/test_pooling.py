@@ -385,12 +385,13 @@ def test_pooling_lasttoken_all_padding_returns_zero_vector() -> None:
 def test_padded_pooling_preserves_mask_cast_and_gradients(pooling_mode: str) -> None:
     pooling = Pooling(embedding_dimension=2, pooling_mode=pooling_mode)
     token_embeddings = torch.tensor(
-        [[[9.0, 9.0], [1.0, 2.0], [3.0, 4.0]], [[5.0, 6.0], [7.0, 8.0], [9.0, 10.0]]],
+        [[[9.0, 9.0], [1.0, 2.0], [3.0, 4.0]], [[32768.0, 32768.0], [7.0, 8.0], [9.0, 10.0]]],
         dtype=torch.float16,
         requires_grad=True,
     )
-    attention_mask = torch.tensor([[1e-20, 0.5, 0.5], [0.0, 0.0, 0.0]])
+    attention_mask = torch.tensor([[1e-20, 0.5, 0.5], [0.0, 0.0, 0.0]], requires_grad=True)
     output = pooling({"token_embeddings": token_embeddings, "attention_mask": attention_mask})["sentence_embedding"]
+    output.backward(torch.ones_like(output))
 
     # The first mask weight rounds to zero when cast to the embedding dtype.
     if pooling_mode == "max":
@@ -399,12 +400,12 @@ def test_padded_pooling_preserves_mask_cast_and_gradients(pooling_mode: str) -> 
     else:
         expected = [[1.5, 2.0], [0.0, 0.0]]
         expected_gradient = 0.5
+        torch.testing.assert_close(attention_mask.grad, torch.tensor([[0.0, 0.0, 7.0], [65536.0, 0.0, 0.0]]))
     torch.testing.assert_close(output, token_embeddings.new_tensor(expected))
 
-    (gradient,) = torch.autograd.grad(output[0].sum(), token_embeddings)
     expected_gradient_tensor = torch.zeros_like(token_embeddings)
     expected_gradient_tensor[0, 2] = expected_gradient
-    torch.testing.assert_close(gradient, expected_gradient_tensor)
+    torch.testing.assert_close(token_embeddings.grad, expected_gradient_tensor)
 
 
 @pytest.mark.parametrize("padding_side", ["right", "left"])

@@ -251,7 +251,7 @@ class Pooling(Module):
                 last_indices = (seq_len - indices - 1).unsqueeze(1)
                 gather_indices = last_indices.unsqueeze(-1).expand(-1, 1, hidden_dim)
                 selected = token_embeddings.gather(1, gather_indices).squeeze(1)
-                mask = attention_mask.gather(1, last_indices).to(token_embeddings.dtype)
+                mask = attention_mask.gather(1, last_indices).expand_as(selected).to(selected.dtype)
                 output_vectors.append(selected * mask)
 
         return output_vectors
