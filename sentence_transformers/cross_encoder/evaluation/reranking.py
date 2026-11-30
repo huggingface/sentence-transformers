@@ -41,8 +41,9 @@ class CrossEncoderRerankingEvaluator(BaseEvaluator):
         samples (list): A list of dictionaries, where each dictionary represents a sample and has the following keys:
 
             - 'query' (mandatory): The search query.
-            - 'positive' (mandatory): A list of positive (relevant) documents.
-            - 'negative' (optional): A list of negative (irrelevant) documents. Mutually exclusive with 'documents'.
+            - 'positive' (mandatory): A list of positive (relevant) documents, or a single positive document as a string.
+            - 'negative' (optional): A list of negative (irrelevant) documents, or a single negative document as a
+              string. Mutually exclusive with 'documents'.
             - 'documents' (optional): A list of all documents, including the positive ones. This list is assumed to be
               ranked by similarity, with the most similar documents first. Mutually exclusive with 'negative'.
         at_k (int, optional): Only consider the top k most similar documents to each query for the evaluation. Defaults to 10.
@@ -176,6 +177,8 @@ class CrossEncoderRerankingEvaluator(BaseEvaluator):
                 positive = [positive]
 
             negative = instance.get("negative", None)
+            if isinstance(negative, str):
+                negative = [negative]
             documents = instance.get("documents", None)
 
             if documents is not None:

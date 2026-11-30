@@ -123,6 +123,20 @@ def test_string_positive(reranker_bert_tiny_model: CrossEncoder) -> None:
     assert f"str-pos_ndcg@{evaluator.at_k}" in results
 
 
+def test_string_negative_matches_list() -> None:
+    """A (query, positive, negative) triplet row with string documents scores like the same documents in lists."""
+    model = Mock()
+    model.predict.return_value = np.array([0.2, 0.9])
+    triplet = [{"query": "q", "positive": "yes", "negative": "no"}]
+    as_lists = [{"query": "q", "positive": ["yes"], "negative": ["no"]}]
+
+    results = CrossEncoderRerankingEvaluator(triplet, write_csv=False)(model)
+    assert model.predict.call_args.args[0] == [["q", "yes"], ["q", "no"]]
+
+    assert results == CrossEncoderRerankingEvaluator(as_lists, write_csv=False)(model)
+    assert results["map"] == pytest.approx(0.5)
+
+
 def test_validation_errors() -> None:
     """Invalid samples raise clear errors."""
     with pytest.raises(ValueError, match="query"):
