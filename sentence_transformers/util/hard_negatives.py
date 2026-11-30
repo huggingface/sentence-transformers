@@ -366,9 +366,8 @@ def mine_hard_negatives(
         )
 
     # Count positives per query without materializing unused dataset columns in pandas.
-    pair_columns = list(dict.fromkeys((anchor_column_name, positive_column_name)))
     positives_per_query = (
-        dataset.select_columns(pair_columns)
+        dataset.select_columns([anchor_column_name, positive_column_name])
         .to_pandas()
         .groupby(anchor_column_name)
         .count()[positive_column_name]
