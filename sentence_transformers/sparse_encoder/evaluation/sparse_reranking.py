@@ -140,9 +140,9 @@ class SparseRerankingEvaluator(RerankingEvaluator):
     ) -> dict[str, float]:
         self.sparsity_stats = defaultdict(list)
         metrics = super().evaluate(model=model, output_path=output_path, epoch=epoch, steps=steps)
-        for key, observations in self.sparsity_stats.items():
-            total = sum(value * size for value, size in observations)
-            self.sparsity_stats[key] = total / sum(size for _, size in observations)
+        for key, batches in self.sparsity_stats.items():
+            weighted_sum = sum(batch_mean * num_embeddings for batch_mean, num_embeddings in batches)
+            self.sparsity_stats[key] = weighted_sum / sum(num_embeddings for _, num_embeddings in batches)
 
         metrics.update(self.sparsity_stats)
         logger.info(
@@ -178,10 +178,10 @@ class SparseRerankingEvaluator(RerankingEvaluator):
             max_active_dims=self.max_active_dims,
             **kwargs,
         )
-        stat = model.sparsity(torch.stack(embeddings))
+        sparsity = model.sparsity(torch.stack(embeddings))
         prefix = "query" if encode_fn_name in ["query", None] else "corpus"
-        for key, value in stat.items():
-            self.sparsity_stats[f"{prefix}_{key}"].append((value, len(embeddings)))
+        for key, batch_mean in sparsity.items():
+            self.sparsity_stats[f"{prefix}_{key}"].append((batch_mean, len(embeddings)))
         return embeddings
 
     def get_config_dict(self) -> dict[str, Any]:
