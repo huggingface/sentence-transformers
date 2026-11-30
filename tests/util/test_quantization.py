@@ -136,11 +136,8 @@ def test_scalar_quantize_preserves_bucket_edges_on_read_only_input(precision: st
     result = quantize_embeddings(embeddings, precision, ranges=ranges)
     expected = np.array([[0, 0], [0, 0], [0, 0], [1, 1], [255, 255], [255, 255]])[::-1]
     if precision == "int8":
-        expected = (expected - 128).astype(np.int8)
-    else:
-        expected = expected.astype(np.uint8)
-    np.testing.assert_array_equal(result, expected)
-    assert result.dtype == expected.dtype
+        expected -= 128
+    np.testing.assert_array_equal(result, expected.astype(precision), strict=True)
 
 
 @pytest.mark.parametrize("precision", ["int8", "uint8"])
