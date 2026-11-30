@@ -934,6 +934,13 @@ def test_faiss(dataset: Dataset, static_retrieval_mrl_en_v1_model: SentenceTrans
     assert "negative" in result.column_names
 
 
+@pytest.mark.parametrize("similarity_fn_name", ["euclidean", "manhattan"])
+def test_faiss_rejects_distance_metrics(dataset: Dataset, similarity_fn_name: str) -> None:
+    model = SimpleNamespace(similarity_fn_name=similarity_fn_name)
+    with pytest.raises(ValueError, match=f"use_faiss=False.*{similarity_fn_name}"):
+        mine_hard_negatives(dataset, model, use_faiss=True)
+
+
 def test_non_faiss_batched_search_matches_single_batch(
     dataset: Dataset, static_retrieval_mrl_en_v1_model: SentenceTransformer, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1914,6 +1921,7 @@ class ControlledNegativeScoreModel:
     that is *more* similar to the anchor than the positive (see #3819)."""
 
     device = torch.device("cpu")
+    similarity_fn_name = "dot"
     model_card_data = SimpleNamespace(base_model="controlled-negative-score-model")
 
     def __init__(self) -> None:

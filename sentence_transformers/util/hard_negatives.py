@@ -242,8 +242,8 @@ def mine_hard_negatives(
         faiss_batch_size (int): Batch size of queries for the top-k similarity search, both with FAISS and without
             (``use_faiss=False``), where it bounds the size of the intermediate similarity matrix to
             ``faiss_batch_size * len(corpus)``. Defaults to 16384.
-        use_faiss (bool): Whether to use FAISS for similarity search. May be recommended for large datasets. Requires
-            the ``faiss-cpu`` or ``faiss-gpu`` package. On GPU, FAISS can retrieve at most 2048 documents per query,
+        use_faiss (bool): Whether to use FAISS for cosine or dot product search. May be recommended for large datasets.
+            Requires the ``faiss-cpu`` or ``faiss-gpu`` package. On GPU, FAISS can retrieve at most 2048 documents per query,
             so an automatically derived ``range_max`` is capped to fit. Defaults to False.
         use_multi_process (bool | List[str], optional): Whether to use multi-GPU/CPU processing. If True, uses all GPUs if CUDA
             is available, and 4 CPU processes if it's not available. You can also pass a list of PyTorch devices like
@@ -283,6 +283,8 @@ def mine_hard_negatives(
         raise ValueError(f"faiss_batch_size must be a positive integer, got {faiss_batch_size}.")
 
     if use_faiss:
+        if model.similarity_fn_name in ("euclidean", "manhattan"):
+            raise ValueError(f"Set use_faiss=False to mine hard negatives with {model.similarity_fn_name} similarity.")
         try:
             import faiss
         except ImportError as exc:
