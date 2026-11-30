@@ -631,6 +631,26 @@ def test_pooling_excludes_prompt_tokens_for_padded_and_flattened_inputs(
     assert torch.allclose(output, expected, atol=1e-5)
 
 
+@pytest.mark.parametrize("include_prompt", [False, True])
+@pytest.mark.parametrize("prompt_length", [2, 3])
+@pytest.mark.parametrize("flattened", [False, pytest.param(True, marks=requires_transformers_v5)])
+def test_pooling_lasttoken_when_prompt_covers_sequence(
+    include_prompt: bool, prompt_length: int, flattened: bool
+) -> None:
+    pooling = Pooling(embedding_dimension=1, pooling_mode="lasttoken", include_prompt=include_prompt)
+    token_embeddings = torch.arange(1.0, 9.0).reshape(2, 4, 1)
+    attention_mask = torch.tensor([[1, 1, 0, 0], [1, 1, 1, 1]])
+    features: dict[str, Any]
+    if flattened:
+        features = cast(dict[str, Any], _build_flattened_features(token_embeddings, attention_mask))
+    else:
+        features = {"token_embeddings": token_embeddings, "attention_mask": attention_mask}
+    features["prompt_length"] = prompt_length
+
+    expected = torch.tensor([[2.0 if include_prompt else 0.0], [8.0]])
+    torch.testing.assert_close(pooling(features)["sentence_embedding"], expected)
+
+
 def test_pooling_legacy_bool_kwargs_with_deprecation_warning() -> None:
     """Legacy ``pooling_mode_*`` bool kwargs should still work but emit a FutureWarning."""
     with warnings.catch_warnings(record=True) as w:
