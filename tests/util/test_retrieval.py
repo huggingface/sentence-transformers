@@ -460,6 +460,23 @@ def test_community_detection_similarities_equal_to_threshold(min_community_size:
     assert len(result[0]) == num_embeddings
 
 
+@pytest.mark.parametrize("as_numpy", [False, True])
+@pytest.mark.parametrize("batch_size", [1, 1024])
+@pytest.mark.parametrize(
+    ("threshold", "expected"),
+    [(0.8 - 1e-8, [[0, 1]]), (0.8, [[0, 1]]), (0.8 + 1e-8, [])],
+)
+def test_community_detection_preserves_float64_threshold(as_numpy, batch_size, threshold, expected):
+    # The vectors have cosine similarity 4 / 5; rounding the threshold to float32 can exclude them.
+    embeddings = np.array([[1.0, 0.0], [4.0, 3.0]])
+    if not as_numpy:
+        embeddings = torch.from_numpy(embeddings)
+
+    assert (
+        community_detection(embeddings, threshold=threshold, min_community_size=2, batch_size=batch_size) == expected
+    )
+
+
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="GPU not available")
 def test_community_detection_gpu_support():
     """Test case for GPU support (if available)."""

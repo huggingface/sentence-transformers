@@ -300,7 +300,7 @@ def community_detection(
     if len(embeddings) < min_community_size:
         return []
 
-    threshold = torch.tensor(threshold, device=embeddings.device)
+    threshold = torch.tensor(threshold, device=embeddings.device, dtype=embeddings.dtype)
     embeddings = normalize_embeddings(embeddings)
 
     extracted_communities = []
