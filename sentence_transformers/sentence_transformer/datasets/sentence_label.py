@@ -42,9 +42,10 @@ class SentenceLabelDataset(IterableDataset):
             examples (List[InputExample]): A list of InputExamples.
             samples_per_label (int, optional): The number of consecutive, random, and unique samples drawn per label.
                 The batch size should be a multiple of samples_per_label. Defaults to 2.
-            with_replacement (bool, optional): If True, each sample is drawn at most once (depending on the total number
-                of samples per label). If False, one sample can be drawn in multiple draws, but not multiple times in
-                the same drawing. Defaults to False.
+            with_replacement (bool, optional): If True, one sample can be drawn in multiple draws, but not multiple
+                times in the same drawing. If False, each sample is drawn at most once per epoch (depending on the total
+                number of samples per label); once fewer than `samples_per_label` unseen samples remain for a label,
+                that label is skipped until the next epoch. Defaults to False.
         """
         super().__init__()
 
@@ -82,6 +83,7 @@ class SentenceLabelDataset(IterableDataset):
         label_idx = 0
         count = 0
         already_seen = {}
+        yielded_in_pass = False
         while count < len(self.grouped_inputs):
             label = self.label_range[label_idx]
             if label not in already_seen:
@@ -100,11 +102,15 @@ class SentenceLabelDataset(IterableDataset):
                     count += 1
                     already_seen[label].add(element_idx)
                     yield self.grouped_inputs[element_idx]
+                yielded_in_pass = True
 
             label_idx += 1
             if label_idx >= len(self.label_range):
                 label_idx = 0
-                already_seen = {}
+                if not yielded_in_pass:
+                    # All labels are exhausted (without replacement): start a new epoch
+                    already_seen = {}
+                yielded_in_pass = False
                 np.random.shuffle(self.label_range)
 
     def __len__(self):
