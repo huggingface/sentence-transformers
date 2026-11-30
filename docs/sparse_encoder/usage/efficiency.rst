@@ -286,7 +286,8 @@ On my CPU, each of the default quantization configurations (``"arm64"``, ``"avx2
 
 .. warning::
 
-   The ``"arm64"``, ``"avx512"``, and ``"avx512_vnni"`` configurations quantize the weights to signed ``int8``. On x86 CPUs without VNNI instructions (e.g. AMD Zen 2 and Zen 3, or Intel Skylake), ONNX Runtime computes these matrix products with 16-bit intermediate sums that can saturate (see `When and why do I need to try U8U8? <https://onnxruntime.ai/docs/performance/model-optimizations/quantization.html#when-and-why-do-i-need-to-try-u8u8>`_). For some models, this makes the outputs meaningless: on an AVX2-only CPU, ``sentence-transformers/all-mpnet-base-v2`` scores a Spearman correlation of 0.0817 on the STSb test set with ``onnx/model_qint8_avx512_vnni.onnx``, against 0.8342 with ``onnx/model.onnx`` and 0.8292 with ``onnx/model_quint8_avx2.onnx``. If the model may run on such CPUs, use ``"avx2"``, which quantizes the weights to unsigned ``uint8`` and does not saturate.
+   On x86 CPUs without VNNI, use ``quantization_config="avx2"`` or load ``onnx/model_quint8_avx2.onnx`` if available.
+   Signed int8 presets such as ``"avx512"`` can `lose accuracy through saturation <https://onnxruntime.ai/docs/performance/model-optimizations/quantization.html#when-and-why-do-i-need-to-try-u8u8>`_ on these CPUs.
 
 See this example for quantizing a model to ``int8`` with :doc:`avx512_vnni <optimum-onnx:onnxruntime/usage_guides/quantization>`:
 
