@@ -62,11 +62,7 @@ With kernels enabled, :class:`MultiVectorEncoder <sentence_transformers.multi_ve
 `sentence-transformers/late-interaction-kernels <https://huggingface.co/kernels/sentence-transformers/late-interaction-kernels>`_
 kernel for supported MaxSim operations on CUDA. This kernel is implemented in
 `Triton <https://triton-lang.org/>`_, which must be installed to accelerate scoring.
-If Triton is not installed, the provider uses PyTorch scoring instead. On Apple Silicon (``mps``),
-the model instead loads a revision-pinned Metal kernel from
-`m4zar/maxsim-metal <https://huggingface.co/kernels/m4zar/maxsim-metal>`_, which computes in ``float16`` with ``float32`` accumulation.
-It needs macOS 26 and PyTorch 2.11 or newer. Otherwise, or if the build is missing, scoring uses PyTorch.
-Enable kernels on the model and score as usual:
+If Triton is not installed, the provider uses PyTorch scoring instead. Enable kernels on the model and score as usual:
 
 .. code-block:: python
 
@@ -100,6 +96,56 @@ kernels can accelerate training too:
 By default, losses use the model's kernel-enabled similarity function. Pass
 ``similarity_fct`` if you want different scoring for training and inference.
 Standalone utilities such as ``util.maxsim`` keep their usual non-kernelized implementation.
+
+Accelerating MaxSim scoring on Apple silicon
+--------------------------------------------
+
+On Apple GPUs, the community kernel
+`m4zar/maxsim-metal <https://huggingface.co/kernels/m4zar/maxsim-metal>`_ fuses
+MaxSim into a Metal shader. Its Metal path requires macOS 26 and PyTorch 2.11
+or newer, otherwise scoring falls back to the same PyTorch implementation
+used by Sentence Transformers without the kernel.
+
+This kernel is not selected by ``use_kernels=True``. To enable it, pass
+a ``kernel_config`` (see `Choosing your own kernels`_):
+
+.. code-block:: python
+
+   from sentence_transformers import MultiVectorEncoder
+   from transformers import KernelConfig
+
+   model = MultiVectorEncoder(
+       "lightonai/mLateOn",
+       device="mps",
+       kernel_config=KernelConfig(
+           {
+               "STMaxSim": {
+                   "mps": ("m4zar/maxsim-metal:MaxSim", {"version": 0, "trust_remote_code": True}),
+               },
+               "STMaxSimPairwise": {
+                   "mps": ("m4zar/maxsim-metal:MaxSimPairwise", {"version": 0, "trust_remote_code": True}),
+               },
+           },
+       ),
+   )
+
+   queries = ["What is the capital of France?", "Which planet is known as the Red Planet?"]
+   documents = ["Paris is the capital of France.", "Mars is known as the Red Planet."]
+
+   query_embeddings = model.encode_query(queries)
+   document_embeddings = model.encode_document(documents)
+
+   scores = model.similarity(query_embeddings, document_embeddings)
+   print(scores)
+   # tensor([[ 9.6580,  9.3469],
+   #         [11.2298, 11.5492]], device='mps:0')
+
+On CUDA, this mapping disables the default Triton MaxSim kernel, so keep
+``use_kernels=True`` without this configuration there.
+
+The kernel computes in ``float16`` with ``float32`` accumulation, so scores can
+differ from PyTorch's by a few thousandths. When document tokens are nearly tied,
+a different token may be selected, which can also affect training gradients.
 
 Accelerating token pooling
 --------------------------
