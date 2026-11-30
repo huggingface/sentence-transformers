@@ -149,6 +149,13 @@ def test_distillation_evaluator_spearman_skips_constant_queries(mve_bert_tiny_mo
     assert results["distill_constant_spearman"] == 0.0
 
 
+def test_distillation_evaluator_single_candidate(mve_bert_tiny_model: MultiVectorEncoder) -> None:
+    evaluator = MultiVectorDistillationEvaluator(
+        queries=["q1", "q2"], documents=[["d1"], ["d2"]], scores=[[1.0], [2.0]], write_csv=False
+    )
+    assert evaluator(mve_bert_tiny_model)["spearman"] == 0.0
+
+
 def test_distillation_evaluator_temperature_matches_training_loss(mve_bert_tiny_model: MultiVectorEncoder) -> None:
     """The nested-path KL equals what MultiVectorDistillKLDivLoss reports for the same queries,
     documents and teacher scores, for shared, per-side, and MeanMaxSim-mirrored settings alike."""
