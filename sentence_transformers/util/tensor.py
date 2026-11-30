@@ -143,8 +143,7 @@ def normalize_embeddings(embeddings: Tensor) -> Tensor:
     rows = indices[0]
     row_norms_sq = values.new_zeros(embeddings.size(0))
     row_norms_sq.index_add_(0, rows, values.square())
-    # Set one safe divisor per row before expanding to the stored values. Zero and NaN norms keep
-    # the row's values unchanged, as before.
+    # Use 1 for all-zero rows to avoid the infinite gradient of sqrt at zero.
     row_norms = torch.where(row_norms_sq > 0, row_norms_sq, 1.0).sqrt()
     normalized_values = values / row_norms.index_select(0, rows)
 

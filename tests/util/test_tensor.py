@@ -101,26 +101,15 @@ def test_normalize_sparse_embeddings_half_precision(
 
 @pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16, torch.float32, torch.float64])
 def test_normalize_sparse_embeddings_backward(dtype: torch.dtype) -> None:
-    values = torch.tensor([3.0, 4.0, -4.0, 3.0], dtype=dtype, requires_grad=True)
-    indices = torch.tensor([[0, 0, 2, 2], [0, 1, 0, 1]])
-    embeddings = torch.sparse_coo_tensor(indices, values, (3, 2))
-
-    normalize_embeddings(embeddings).to_dense().sum().backward()
-
-    expected = torch.tensor([0.032, -0.024, 0.168, 0.224], dtype=dtype)
-    torch.testing.assert_close(values.grad, expected)
-
-
-def test_normalize_sparse_embeddings_with_explicit_zero_row_backward() -> None:
-    indices = torch.tensor([[0, 0, 1, 1], [0, 1, 0, 1]])
-    values = torch.tensor([3.0, 4.0, 0.0, 0.0], requires_grad=True)
-    embeddings = torch.sparse_coo_tensor(indices, values, (3, 2))
+    indices = torch.tensor([[0, 0, 2, 2, 3], [0, 1, 0, 1, 0]])
+    values = torch.tensor([3.0, 4.0, -4.0, 3.0, 0.0], dtype=dtype, requires_grad=True)
+    embeddings = torch.sparse_coo_tensor(indices, values, (4, 2))
     normalized = normalize_embeddings(embeddings).coalesce()
 
     torch.testing.assert_close(normalized.indices(), indices)
-    torch.testing.assert_close(normalized.values(), torch.tensor([0.6, 0.8, 0.0, 0.0]))
+    torch.testing.assert_close(normalized.values(), torch.tensor([0.6, 0.8, -0.8, 0.6, 0.0], dtype=dtype))
     normalized.to_dense().sum().backward()
-    torch.testing.assert_close(values.grad, torch.tensor([0.032, -0.024, 1.0, 1.0]))
+    torch.testing.assert_close(values.grad, torch.tensor([0.032, -0.024, 0.168, 0.224, 1.0], dtype=dtype))
 
 
 def test_normalize_embeddings_single_vector() -> None:
