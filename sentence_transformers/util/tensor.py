@@ -140,15 +140,12 @@ def normalize_embeddings(embeddings: Tensor) -> Tensor:
     if values.dtype in (torch.float16, torch.bfloat16):
         values = values.float()
 
-    # Compute row norms efficiently
-    row_norms = values.new_zeros(embeddings.size(0))
-    row_norms.index_add_(0, indices[0], values**2)
-    row_norms = torch.sqrt(row_norms).index_select(0, indices[0])
-
-    # Normalize values where norm > 0
-    mask = row_norms > 0
-    normalized_values = values.clone()
-    normalized_values[mask] /= row_norms[mask]
+    rows = indices[0]
+    row_norms_sq = values.new_zeros(embeddings.size(0))
+    row_norms_sq.index_add_(0, rows, values.square())
+    # Use 1 for all-zero rows to avoid the infinite gradient of sqrt at zero.
+    row_norms = torch.where(row_norms_sq > 0, row_norms_sq, 1.0).sqrt()
+    normalized_values = values / row_norms.index_select(0, rows)
 
     return torch.sparse_coo_tensor(indices, normalized_values.to(embeddings.dtype), embeddings.size())
 
