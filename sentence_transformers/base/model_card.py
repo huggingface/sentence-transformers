@@ -5,7 +5,6 @@ import logging
 import os
 import random
 import re
-import time
 from collections import Counter, UserDict, defaultdict
 from copy import copy
 from dataclasses import dataclass, field, fields
@@ -13,6 +12,7 @@ from pathlib import Path
 from platform import python_version
 from pprint import pformat
 from textwrap import indent
+from time import perf_counter
 from typing import TYPE_CHECKING, Any, Literal
 
 import torch
@@ -192,9 +192,7 @@ class BaseModelCardCallback(TrainerCallback):
             for key, value in args_dict.items()
             if key not in ignore_keys and key in self.default_args_dict and value != self.default_args_dict[key]
         }
-        # Time each call to train() on its own, so a second training run does not inherit the first one's
-        # evaluation time.
-        model.model_card_data._training_start_time = time.time()
+        model.model_card_data._training_start_time = perf_counter()
         model.model_card_data._training_end_time = None
         model.model_card_data.evaluation_duration = 0.0
 
@@ -206,7 +204,7 @@ class BaseModelCardCallback(TrainerCallback):
         model: BaseModel,
         **kwargs,
     ) -> None:
-        model.model_card_data._training_end_time = time.time()
+        model.model_card_data._training_end_time = perf_counter()
 
     def on_evaluate(
         self,
@@ -217,6 +215,10 @@ class BaseModelCardCallback(TrainerCallback):
         metrics: dict[str, float],
         **kwargs,
     ) -> None:
+        card_data = model.model_card_data
+        if card_data._training_start_time is not None and card_data._training_end_time is None:
+            card_data.evaluation_duration += sum(value for key, value in metrics.items() if key.endswith("_runtime"))
+
         loss_dict = {
             " ".join(key.split("_")[1:]): metrics[key]
             for key in metrics
@@ -224,12 +226,6 @@ class BaseModelCardCallback(TrainerCallback):
         }
         if len(loss_dict) == 1 and "loss" in loss_dict:
             loss_dict = {"Validation Loss": loss_dict["loss"]}
-        # Evaluations after training are not part of its duration. With an eval DatasetDict, each dataset
-        # reports its own runtime as eval_{dataset_name}_runtime.
-        if model.model_card_data._training_end_time is None:
-            model.model_card_data.evaluation_duration += sum(
-                value for key, value in metrics.items() if key.startswith("eval_") and key.endswith("_runtime")
-            )
 
         if (
             model.model_card_data.training_logs
@@ -1942,8 +1938,7 @@ class BaseModelCardData(CardData):
     def get_training_duration_data(self) -> dict[str, str | None]:
         if self._training_start_time is None:
             return {"training_time": None, "evaluation_time": None, "total_time": None}
-        # Until training ends, e.g. when a checkpoint is saved, report the time so far
-        end_time = self._training_end_time if self._training_end_time is not None else time.time()
+        end_time = self._training_end_time if self._training_end_time is not None else perf_counter()
         total_duration = end_time - self._training_start_time
         training_duration = total_duration - self.evaluation_duration
         return {
