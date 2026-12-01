@@ -13,6 +13,7 @@ import numpy as np
 import pytest
 import torch
 from huggingface_hub import ModelCard, ModelCardData
+from transformers.trainer_utils import speed_metrics
 
 from sentence_transformers import SentenceTransformer, SentenceTransformerTrainer, SentenceTransformerTrainingArguments
 from sentence_transformers.base.model_card import BaseModelCardData, generate_model_card
@@ -142,6 +143,61 @@ def test_hf_jobs_hardware_templates(model_type, job_flavor, with_codecarbon) -> 
         assert "- **GPU Model**" not in card.text
         assert "- **CPU Model**" not in card.text
         assert "- **RAM Size**" not in card.text
+
+
+def test_training_duration(word_embeddings_model, tmp_path, monkeypatch) -> None:
+    model = word_embeddings_model.requires_grad_(True)
+    dataset = Dataset.from_dict({"left": ["hello", "world"], "right": ["world", "hello"], "label": [0.2, 0.8]})
+    trainer = SentenceTransformerTrainer(
+        model=model,
+        args=SentenceTransformerTrainingArguments(
+            output_dir=str(tmp_path),
+            max_steps=1,
+            eval_strategy="epoch",
+            save_strategy="epoch",
+            disable_tqdm=True,
+            use_cpu=True,
+            report_to=[],
+        ),
+        train_dataset=dataset,
+        eval_dataset=DatasetDict({"first": dataset, "second": dataset}),
+    )
+
+    def fixed_speed_metrics(*args, **kwargs):
+        metrics = speed_metrics(*args, **kwargs)
+        runtimes = {"eval_runtime": 1.0, "eval_first_runtime": 3.0, "eval_second_runtime": 7.0}
+        return {key: runtimes.get(key, value) for key, value in metrics.items()}
+
+    monkeypatch.setattr("transformers.trainer.speed_metrics", fixed_speed_metrics)
+    trainer.evaluate(dataset)
+    assert model.model_card_data.evaluation_duration == 0.0
+    assert "### Training Time" not in generate_model_card(model)
+
+    with patch("sentence_transformers.base.model_card.perf_counter", side_effect=[100.0, 140.0, 150.0]):
+        trainer.train()
+
+    checkpoint_card = (tmp_path / "checkpoint-1" / "README.md").read_text(encoding="utf-8")
+    finished_card = generate_model_card(model)
+    trainer.evaluate(dataset)
+    model.save_pretrained(tmp_path / "final")
+    saved_card = (tmp_path / "final" / "README.md").read_text(encoding="utf-8")
+    for card, training, total in ((checkpoint_card, 30, 40), (finished_card, 40, 50), (saved_card, 40, 50)):
+        assert (
+            "### Training Time\n"
+            f"- **Training**: {training}.0 seconds\n"
+            "- **Evaluation**: 10.0 seconds\n"
+            f"- **Total**: {total}.0 seconds\n"
+        ) in card
+
+    trainer.args.eval_strategy = "no"
+    trainer.args.save_strategy = "no"
+    with patch("sentence_transformers.base.model_card.perf_counter", side_effect=[200.0, 220.0]):
+        trainer.train()
+    assert model.model_card_data.get_training_duration_data() == {
+        "training_time": "20.0 seconds",
+        "evaluation_time": None,
+        "total_time": None,
+    }
 
 
 def _make_pil_image(width: int = 64, height: int = 64) -> PILModule.Image:
