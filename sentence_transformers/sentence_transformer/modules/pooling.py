@@ -157,9 +157,9 @@ class Pooling(Module):
         Operates on a copy: the gradient-cached losses re-embed the caller's features in their backward
         pass, so zeroing the mask in place would change their attention between the two forward passes.
         """
-        pad_lengths = attention_mask.to(torch.int32).argmax(dim=1, keepdim=True)
+        prompt_end = attention_mask.to(torch.int32).argmax(dim=1, keepdim=True) + prompt_length
         positions = torch.arange(attention_mask.size(1), device=attention_mask.device)
-        return attention_mask.masked_fill(positions < pad_lengths + prompt_length, 0)
+        return attention_mask.masked_fill(positions < prompt_end, 0)
 
     def _forward_padded(
         self,
