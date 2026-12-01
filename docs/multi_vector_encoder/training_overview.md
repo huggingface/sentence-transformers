@@ -426,6 +426,9 @@ Here is an example of how :class:`~sentence_transformers.multi_vector_encoder.tr
 ```
 
 ```python
+from sentence_transformers.base.sampler import BatchSamplers
+from sentence_transformers.multi_vector_encoder import MultiVectorEncoderTrainingArguments
+
 args = MultiVectorEncoderTrainingArguments(
     # Required parameter:
     output_dir="models/multivector-ModernBERT-base-msmarco",

@@ -477,6 +477,7 @@ Here is an example of how :class:`~sentence_transformers.cross_encoder.training_
 ```
 
 ```python
+from sentence_transformers.base.sampler import BatchSamplers
 from sentence_transformers.cross_encoder import CrossEncoderTrainingArguments
 
 args = CrossEncoderTrainingArguments(

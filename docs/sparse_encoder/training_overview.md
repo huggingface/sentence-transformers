@@ -482,6 +482,9 @@ Here is an example of how :class:`~sentence_transformers.sparse_encoder.training
 ```
 
 ```python
+from sentence_transformers.base.sampler import BatchSamplers
+from sentence_transformers.sparse_encoder import SparseEncoderTrainingArguments
+
 args = SparseEncoderTrainingArguments(
     # Required parameter:
     output_dir="models/splade-distilbert-base-uncased-nq",

@@ -496,6 +496,9 @@ Here is an example of how :class:`~sentence_transformers.sentence_transformer.tr
 ```
 
 ```python
+from sentence_transformers.base.sampler import BatchSamplers
+from sentence_transformers.sentence_transformer import SentenceTransformerTrainingArguments
+
 args = SentenceTransformerTrainingArguments(
     # Required parameter:
     output_dir="models/mpnet-base-all-nli-triplet",
