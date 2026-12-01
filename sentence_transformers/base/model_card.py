@@ -197,12 +197,7 @@ class BaseModelCardCallback(TrainerCallback):
         model.model_card_data.evaluation_duration = 0.0
 
     def on_train_end(
-        self,
-        args: BaseTrainingArguments,
-        state: TrainerState,
-        control: TrainerControl,
-        model: BaseModel,
-        **kwargs,
+        self, args: BaseTrainingArguments, state: TrainerState, control: TrainerControl, model: BaseModel, **kwargs
     ) -> None:
         model.model_card_data._training_end_time = perf_counter()
 
