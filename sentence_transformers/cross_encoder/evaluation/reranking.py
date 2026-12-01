@@ -176,6 +176,8 @@ class CrossEncoderRerankingEvaluator(BaseEvaluator):
                 positive = [positive]
 
             negative = instance.get("negative", None)
+            if isinstance(negative, str):
+                negative = [negative]
             documents = instance.get("documents", None)
 
             if documents is not None:
