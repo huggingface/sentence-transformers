@@ -32,6 +32,7 @@ from .mse import MSELoss
 from .multiple_negatives_ranking import MultipleNegativesRankingLoss
 from .multiple_negatives_symmetric_ranking import MultipleNegativesSymmetricRankingLoss
 from .online_contrastive import OnlineContrastiveLoss
+from .retromae import RetroMAELoss
 from .softmax import SoftmaxLoss
 from .triplet import TripletDistanceMetric, TripletLoss
 
@@ -60,6 +61,7 @@ __all__ = [
     "OnlineContrastiveLoss",
     "MegaBatchMarginLoss",
     "DenoisingAutoEncoderLoss",
+    "RetroMAELoss",
     "GISTEmbedLoss",
     "GlobalOrthogonalRegularizationLoss",
     "BatchHardTripletLoss",
