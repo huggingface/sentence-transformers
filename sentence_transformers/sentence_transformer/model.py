@@ -188,6 +188,9 @@ class SentenceTransformer(BaseModel, FitMixin):
         if isinstance(model_name_or_path, Path):
             model_name_or_path = str(model_name_or_path)
 
+        if truncate_dim is not None and truncate_dim <= 0:
+            raise ValueError(f"truncate_dim must be a positive integer or None, got {truncate_dim}.")
+
         # Set before super().__init__() so _parse_model_config can check these
         self.similarity_fn_name = similarity_fn_name
         self.truncate_dim = truncate_dim
@@ -1219,6 +1222,9 @@ class SentenceTransformer(BaseModel, FitMixin):
                     embeddings_truncated = model.encode(["hello there", "hiya"])
                 assert embeddings_truncated.shape[-1] == 16
         """
+        if truncate_dim is not None and truncate_dim <= 0:
+            raise ValueError(f"truncate_dim must be a positive integer or None, got {truncate_dim}.")
+
         original_output_dim = self.truncate_dim
         try:
             self.truncate_dim = truncate_dim

@@ -187,6 +187,8 @@ def truncate_embeddings(embeddings: np.ndarray | torch.Tensor, truncate_dim: int
     Returns:
         Union[np.ndarray, torch.Tensor]: Truncated embeddings.
     """
+    if truncate_dim is not None and truncate_dim <= 0:
+        raise ValueError(f"truncate_dim must be a positive integer or None, got {truncate_dim}.")
     return embeddings[..., :truncate_dim]
 
 
