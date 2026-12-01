@@ -69,8 +69,8 @@ def test_normalize_float16_embeddings_with_zero_rows(device: str) -> None:
     if device == "mps" and not torch.backends.mps.is_available():
         pytest.skip("MPS is not available")
 
-    embeddings = torch.tensor([[3.0, 4.0], [0.0, 0.0]], dtype=torch.float16, device=device)
-    expected = torch.tensor([[0.6, 0.8], [0.0, 0.0]], dtype=embeddings.dtype, device=device)
+    embeddings = torch.tensor([[3.0, 4.0], [0.0, 0.0], [2**-24, 0.0]], dtype=torch.float16, device=device)
+    expected = torch.tensor([[0.6, 0.8], [0.0, 0.0], [1.0, 0.0]], dtype=embeddings.dtype, device=device)
     torch.testing.assert_close(normalize_embeddings(embeddings), expected)
 
 
