@@ -47,12 +47,9 @@ class ContrastiveTensionLoss(nn.Module):
 
         ::
 
-            import random
             from datasets import Dataset
-            from sentence_transformers import SentenceTransformer
-            from sentence_transformers.sentence_transformer.losses import ContrastiveTensionDataLoader
-            from sentence_transformers.sentence_transformer.training_args import SentenceTransformerTrainingArguments
-            from sentence_transformers.sentence_transformer.trainer import SentenceTransformerTrainer
+            from sentence_transformers import SentenceTransformer, SentenceTransformerTrainer, SentenceTransformerTrainingArguments
+            from sentence_transformers.sentence_transformer.losses import ContrastiveTensionLoss
 
             model = SentenceTransformer('sentence-transformers/all-MiniLM-L6-v2')
             # The dataset pairs must sometimes contain identical sentences (positive pairs) and sometimes different sentences (negative pairs).
@@ -61,11 +58,11 @@ class ContrastiveTensionLoss(nn.Module):
                     "It's nice weather outside today.",
                     "He drove to work.",
                     "It's so sunny.",
-                ]
+                ],
                 "sentence_B": [
                     "It's nice weather outside today.",
-                    "He drove to work.",
                     "It's so sunny.",
+                    "He drove to work.",
                 ]
             })
             train_loss = ContrastiveTensionLoss(model=model)
@@ -77,16 +74,15 @@ class ContrastiveTensionLoss(nn.Module):
                 logging_steps=0.01,
                 learning_rate=5e-5,
                 save_strategy="no",
-                fp16=True,
+                bf16=True,  # Replace with fp16=True if your GPU lacks BF16 support
             )
             trainer = SentenceTransformerTrainer(model=model, args=args, train_dataset=train_dataset, loss=train_loss)
             trainer.train()
 
-        With a dataset with single input pairs:
+        Starting from a single column of distinct sentences:
 
         ::
 
-            import random
             from datasets import Dataset
             from sentence_transformers import SentenceTransformer
             from sentence_transformers.sentence_transformer.losses import ContrastiveTensionLoss
@@ -100,16 +96,15 @@ class ContrastiveTensionLoss(nn.Module):
                     "He drove to work.",
                     "It's so sunny.",
                 ]
-            })
+            }).shuffle(seed=42)
             sentences = train_dataset['text1']
 
-            def to_ct_pairs(sample, pos_neg_ratio=8):
-                pos_neg_ratio = 1 / pos_neg_ratio
-                sample["text2"] = sample["text1"] if random.random() < pos_neg_ratio else random.choice(sentences)
-                return sample
+            def to_ct_pairs(sample, index):
+                if index % 8 == 0:  # One positive pair per eight examples
+                    return {"text2": sample["text1"]}
+                return {"text2": sentences[(index + 1) % len(sentences)]}
 
-            pos_neg_ratio = 8  # 1 positive pair for 7 negative pairs
-            train_dataset = train_dataset.map(to_ct_pairs, fn_kwargs={"pos_neg_ratio": pos_neg_ratio})
+            train_dataset = train_dataset.map(to_ct_pairs, with_indices=True)
 
             train_loss = ContrastiveTensionLoss(model=model)
 
@@ -120,7 +115,7 @@ class ContrastiveTensionLoss(nn.Module):
                 logging_steps=0.01,
                 learning_rate=5e-5,
                 save_strategy="no",
-                fp16=True,
+                bf16=True,  # Replace with fp16=True if your GPU lacks BF16 support
             )
             trainer = SentenceTransformerTrainer(model=model, args=args, train_dataset=train_dataset, loss=train_loss)
             trainer.train()
@@ -222,7 +217,7 @@ class ContrastiveTensionLossInBatchNegatives(nn.Module):
         Example:
             ::
 
-                from sentence_transformers import SentenceTransformer
+                from sentence_transformers import SentenceTransformer, SentenceTransformerTrainer, SentenceTransformerTrainingArguments
                 from sentence_transformers.sentence_transformer.losses import ContrastiveTensionLossInBatchNegatives
                 from datasets import Dataset
 
@@ -245,7 +240,7 @@ class ContrastiveTensionLossInBatchNegatives(nn.Module):
                     logging_steps=0.01,
                     learning_rate=5e-5,
                     save_strategy="no",
-                    fp16=True,
+                    bf16=True,  # Replace with fp16=True if your GPU lacks BF16 support
                 )
 
                 trainer = SentenceTransformerTrainer(

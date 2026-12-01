@@ -63,7 +63,6 @@ loss = CachedMultipleNegativesRankingLoss(model, mini_batch_size=32)
 # 5. (Optional) Specify training arguments
 run_name = f"{model_name_only}-gooaq-unsloth"
 args = SentenceTransformerTrainingArguments(
-    # Required parameter:
     output_dir=f"models/{run_name}",
     # Optional training parameters:
     num_train_epochs=1,
@@ -71,8 +70,7 @@ args = SentenceTransformerTrainingArguments(
     per_device_eval_batch_size=1024,
     learning_rate=2e-5,
     warmup_ratio=0.1,
-    fp16=False,  # Set to False if you get an error that your GPU can't run on FP16
-    bf16=True,  # Set to True if you have a GPU that supports BF16
+    bf16=True,
     batch_sampler=BatchSamplers.NO_DUPLICATES,  # MultipleNegativesRankingLoss benefits from no duplicate samples in a batch
     # Optional tracking/debugging parameters:
     eval_strategy="steps",

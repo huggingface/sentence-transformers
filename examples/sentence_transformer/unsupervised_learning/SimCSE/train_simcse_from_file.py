@@ -86,7 +86,7 @@ args = SentenceTransformerTrainingArguments(
     logging_steps=0.01,
     learning_rate=5e-5,
     save_strategy="steps",
-    fp16=False,  # Set to True, if your GPU supports FP16 cores
+    bf16=False,  # Set to True for BF16, or replace with fp16=True on GPUs without BF16 support
     optim="adamw_torch",
 )
 

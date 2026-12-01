@@ -57,7 +57,6 @@ loss = MatryoshkaLoss(model, loss, matryoshka_dims=[2048, 1536, 1024, 512, 256, 
 # 4. (Optional) Specify training arguments
 run_name = "Qwen3-VL-Embedding-2B-vdr"
 args = SentenceTransformerTrainingArguments(
-    # Required parameter:
     output_dir=f"models/{run_name}",
     # Optional training parameters:
     num_train_epochs=1,
@@ -65,8 +64,7 @@ args = SentenceTransformerTrainingArguments(
     per_device_eval_batch_size=64,
     learning_rate=2e-5,
     warmup_ratio=0.1,
-    fp16=False,  # Set to False if you get an error that your GPU can't run on FP16
-    bf16=True,  # Set to True if you have a GPU that supports BF16
+    bf16=True,
     batch_sampler=BatchSamplers.NO_DUPLICATES,  # MultipleNegativesRankingLoss benefits from no duplicate samples in a batch
     # Optional tracking/debugging parameters:
     eval_strategy="steps",

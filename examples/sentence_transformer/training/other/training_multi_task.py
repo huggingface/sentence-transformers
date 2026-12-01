@@ -72,15 +72,13 @@ dev_evaluator = EmbeddingSimilarityEvaluator(
 
 # 5. Define the training arguments
 args = SentenceTransformerTrainingArguments(
-    # Required parameter:
     output_dir=output_dir,
     # Optional training parameters:
     num_train_epochs=num_train_epochs,
     per_device_train_batch_size=batch_size,
     per_device_eval_batch_size=batch_size,
     warmup_steps=0.1,
-    fp16=True,  # Set to False if you get an error that your GPU can't run on FP16
-    bf16=False,  # Set to True if you have a GPU that supports BF16
+    bf16=True,  # Replace with fp16=True if your GPU lacks BF16 support
     # With ROUND_ROBIN you'll sample the same amount from each dataset, until one of the multi-datasets is exhausted
     # The alternative is PROPORTIONAL, which samples from each dataset in proportion to the dataset size,
     # but that will lead to a lot of samples from the larger dataset (AllNLI in this case)

@@ -430,7 +430,6 @@ from sentence_transformers.base.sampler import BatchSamplers
 from sentence_transformers.multi_vector_encoder import MultiVectorEncoderTrainingArguments
 
 args = MultiVectorEncoderTrainingArguments(
-    # Required parameter:
     output_dir="models/multivector-ModernBERT-base-msmarco",
     # Optional training parameters:
     num_train_epochs=1,
@@ -438,8 +437,7 @@ args = MultiVectorEncoderTrainingArguments(
     per_device_eval_batch_size=32,
     learning_rate=3e-5,
     warmup_steps=0.05,
-    fp16=False,  # Set to True if your GPU doesn't support BF16
-    bf16=True,  # Set to True if you have a GPU that supports BF16
+    bf16=True,  # Replace with fp16=True if your GPU lacks BF16 support
     batch_sampler=BatchSamplers.NO_DUPLICATES,  # losses that use "in-batch negatives" benefit from no duplicates
     # Optional tracking/debugging parameters:
     eval_strategy="steps",
@@ -604,7 +602,6 @@ The :class:`~sentence_transformers.multi_vector_encoder.trainer.MultiVectorEncod
         # 5. (Optional) Specify training arguments
         run_name = "multivector-ModernBERT-base-msmarco"
         args = MultiVectorEncoderTrainingArguments(
-            # Required parameter:
             output_dir=f"models/{run_name}",
             # Optional training parameters:
             num_train_epochs=1,
@@ -612,8 +609,7 @@ The :class:`~sentence_transformers.multi_vector_encoder.trainer.MultiVectorEncod
             per_device_eval_batch_size=32,
             learning_rate=3e-5,
             warmup_steps=0.05,
-            fp16=False,  # Set to True if your GPU doesn't support BF16
-            bf16=True,  # Set to True if you have a GPU that supports BF16
+            bf16=True,  # Replace with fp16=True if your GPU lacks BF16 support
             batch_sampler=BatchSamplers.NO_DUPLICATES,  # MultipleNegativesRankingLoss benefits from no duplicate samples in a batch
             load_best_model_at_end=True,
             metric_for_best_model="eval_NanoBEIR_mean_maxsim_ndcg@10",
@@ -727,7 +723,6 @@ The :class:`~sentence_transformers.multi_vector_encoder.trainer.MultiVectorEncod
         # 5. (Optional) Specify training arguments
         run_name = "multivector-ModernBERT-base-msmarco-kd"
         args = MultiVectorEncoderTrainingArguments(
-            # Required parameter:
             output_dir=f"models/{run_name}",
             # Optional training parameters:
             num_train_epochs=1,
@@ -735,8 +730,7 @@ The :class:`~sentence_transformers.multi_vector_encoder.trainer.MultiVectorEncod
             per_device_eval_batch_size=train_batch_size,
             learning_rate=3e-5,
             warmup_steps=0.05,
-            fp16=False,  # Set to True if your GPU doesn't support BF16
-            bf16=True,  # Set to True if you have a GPU that supports BF16
+            bf16=True,  # Replace with fp16=True if your GPU lacks BF16 support
             load_best_model_at_end=True,
             metric_for_best_model="eval_NanoBEIR_mean_maxsim_ndcg@10",
             # Optional tracking/debugging parameters:

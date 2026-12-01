@@ -170,7 +170,6 @@ def main():
     # 6. (Optional) Specify training arguments
     run_name = f"{short_model_name}-msmarco-mnrl"
     args = SentenceTransformerTrainingArguments(
-        # Required parameter:
         output_dir=f"models/{run_name}",
         # Optional training parameters:
         num_train_epochs=1,
@@ -178,8 +177,7 @@ def main():
         per_device_eval_batch_size=train_batch_size,
         learning_rate=3.2e-5,
         warmup_ratio=0.1,
-        fp16=False,  # Set to False if you get an error that your GPU can't run on FP16
-        bf16=True,  # Set to True if you have a GPU that supports BF16
+        bf16=True,
         batch_sampler=BatchSamplers.NO_DUPLICATES,  # MNRL benefits from no duplicates in a batch
         # Optional tracking/debugging parameters:
         eval_strategy="steps",

@@ -71,7 +71,6 @@ if use_prompts:
 if not include_prompts_in_pooling:
     run_name += "-exclude-pooling-prompts"
 args = SentenceTransformerTrainingArguments(
-    # Required parameter:
     output_dir=f"models/{run_name}",
     # Optional training parameters:
     num_train_epochs=1,
@@ -79,8 +78,7 @@ args = SentenceTransformerTrainingArguments(
     per_device_eval_batch_size=256,
     learning_rate=2e-5,
     warmup_steps=0.1,
-    fp16=False,  # Set to False if you get an error that your GPU can't run on FP16
-    bf16=True,  # Set to True if you have a GPU that supports BF16
+    bf16=True,  # Replace with fp16=True if your GPU lacks BF16 support
     batch_sampler=BatchSamplers.NO_DUPLICATES,  # MultipleNegativesRankingLoss benefits from no duplicate samples in a batch
     # Optional tracking/debugging parameters:
     eval_strategy="steps",

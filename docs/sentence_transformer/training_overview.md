@@ -500,7 +500,6 @@ from sentence_transformers.base.sampler import BatchSamplers
 from sentence_transformers.sentence_transformer import SentenceTransformerTrainingArguments
 
 args = SentenceTransformerTrainingArguments(
-    # Required parameter:
     output_dir="models/mpnet-base-all-nli-triplet",
     # Optional training parameters:
     num_train_epochs=1,
@@ -508,8 +507,7 @@ args = SentenceTransformerTrainingArguments(
     per_device_eval_batch_size=16,
     learning_rate=2e-5,
     warmup_steps=0.1,
-    fp16=True,  # Set to False if you get an error that your GPU can't run on FP16
-    bf16=False,  # Set to True if you have a GPU that supports BF16
+    bf16=True,  # Replace with fp16=True if your GPU lacks BF16 support
     batch_sampler=BatchSamplers.NO_DUPLICATES,  # losses that use "in-batch negatives" benefit from no duplicates
     # Optional tracking/debugging parameters:
     eval_strategy="steps",
@@ -698,7 +696,6 @@ The :class:`~sentence_transformers.sentence_transformer.trainer.SentenceTransfor
 
     # 5. (Optional) Specify training arguments
     args = SentenceTransformerTrainingArguments(
-        # Required parameter:
         output_dir="models/mpnet-base-all-nli-triplet",
         # Optional training parameters:
         num_train_epochs=1,
@@ -706,8 +703,7 @@ The :class:`~sentence_transformers.sentence_transformer.trainer.SentenceTransfor
         per_device_eval_batch_size=16,
         learning_rate=2e-5,
         warmup_steps=0.1,
-        fp16=True,  # Set to False if you get an error that your GPU can't run on FP16
-        bf16=False,  # Set to True if you have a GPU that supports BF16
+        bf16=True,  # Replace with fp16=True if your GPU lacks BF16 support
         batch_sampler=BatchSamplers.NO_DUPLICATES,  # MultipleNegativesRankingLoss benefits from no duplicate samples in a batch
         # Optional tracking/debugging parameters:
         eval_strategy="steps",

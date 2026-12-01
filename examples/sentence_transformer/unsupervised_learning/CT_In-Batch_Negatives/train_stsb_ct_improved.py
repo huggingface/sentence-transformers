@@ -75,7 +75,7 @@ args = SentenceTransformerTrainingArguments(
     logging_steps=0.01,
     learning_rate=5e-5,
     save_strategy="no",
-    fp16=True,
+    bf16=True,  # Replace with fp16=True if your GPU lacks BF16 support
 )
 
 # Trainer

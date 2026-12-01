@@ -76,7 +76,6 @@ evaluator(model)  # Evaluate the untrained model
 # If 'mlflow' is installed, it will be automatically used to log training parameters & evaluation.
 # We can make that explicit by setting report_to=["mlflow"]
 args = SentenceTransformerTrainingArguments(
-    # Required parameter:
     output_dir=output_dir,
     # Optional training parameters:
     num_train_epochs=num_epochs,
@@ -84,8 +83,7 @@ args = SentenceTransformerTrainingArguments(
     per_device_train_batch_size=train_batch_size,
     per_device_eval_batch_size=train_batch_size,
     warmup_ratio=0.1,
-    fp16=True,
-    bf16=False,
+    bf16=True,  # Replace with fp16=True if your GPU lacks BF16 support
     # Optional tracking/debugging parameters:
     eval_strategy="steps",
     eval_steps=0.1,
