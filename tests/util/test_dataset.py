@@ -2,10 +2,11 @@ from __future__ import annotations
 
 import logging
 
+import datasets
 import numpy as np
 import pyarrow as pa
 import pytest
-from datasets import Dataset, DatasetDict
+from datasets import Dataset, DatasetDict, Features, Value
 
 from sentence_transformers.util import resolve_ids
 from sentence_transformers.util.dataset import _SortedIdIndex
@@ -495,6 +496,22 @@ class TestSortedIdIndex:
         train.set_transform(resolve_ids({"document_id": lookup}))
         assert train[0]["document"] == "C"
         assert train[1]["document"] == "A"
+
+    @pytest.mark.parametrize("ids", [[2, "d1"], [2**53 + 1, 2**53, 0.5], [2**63 + 1, 2**63, -1]])
+    def test_json_ids_resolve_without_coercion(self, ids: list) -> None:
+        if not hasattr(datasets, "Json"):
+            pytest.skip("Requires datasets.Json")
+
+        texts = [f"Document {i}" for i in range(len(ids))]
+        lookup = Dataset.from_dict(
+            {"document_id": ids, "text": texts},
+            features=Features({"document_id": datasets.Json(), "text": Value("string")}),
+        )
+        train = lookup.select_columns(["document_id"])
+        train.set_transform(resolve_ids({"document_id": lookup}))
+
+        assert train[:]["document"] == texts
+        assert [train[i]["document"] for i in range(len(train))] == texts
 
     def test_missing_int_id_message_matches_dict_path(self) -> None:
         lookup = Dataset.from_dict({"document_id": [10, 20], "text": ["A", "B"]})

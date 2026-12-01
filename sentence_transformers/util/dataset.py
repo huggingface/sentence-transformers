@@ -340,7 +340,7 @@ def resolve_ids(
         # ``features=`` explicitly.
     """
     try:
-        from datasets import Dataset, DatasetDict
+        from datasets import Dataset, DatasetDict, features
     except ImportError as e:
         raise ImportError(
             "resolve_ids requires the `datasets` library. Install it with `pip install datasets`."
@@ -352,6 +352,8 @@ def resolve_ids(
         raise ValueError(f"max_list_length must be a positive integer or None, got {max_list_length}.")
     if output_format not in ("columns", "lists"):
         raise ValueError(f'output_format must be "columns" or "lists", got {output_format!r}.')
+
+    json_feature_type = getattr(features, "Json", ())
 
     # Per input column: (value view, id -> row index, value column, stripped output name, plural
     # output name). Output names are precomputed here so the per-batch transform only formats the
@@ -408,13 +410,17 @@ def resolve_ids(
             id_values: list = []
             for id_batch in dataset.select_columns([id_col]).iter(batch_size=50_000):
                 id_values.extend(id_batch[id_col])
-            keys = np.asarray(id_values)
+            # Json IDs can mix Python types or include integers outside a fixed-width dtype.
+            # Keep their original values rather than letting NumPy coerce them.
+            id_feature = dataset.features[id_col]
+            keys = None if isinstance(id_feature, json_feature_type) else np.asarray(id_values)
             # numpy pads a string array to its longest id, so past 128 bytes it costs more than the dict.
             if (
-                keys.ndim == 1
+                keys is not None
+                and keys.ndim == 1
                 and keys.dtype.kind in "iufUS"
                 and keys.itemsize <= 128
-                and getattr(dataset.features[id_col], "dtype", None) != "uint64"
+                and getattr(id_feature, "dtype", None) != "uint64"
             ):
                 index = _SortedIdIndex(keys)
             else:
