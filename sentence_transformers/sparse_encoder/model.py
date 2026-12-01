@@ -785,6 +785,9 @@ class SparseEncoder(BaseModel):
         device = self._resolve_inference_device(device)
         self.eval()
 
+        support_index_select = save_to_cpu or device.type in ("cpu", "cuda")
+        batch_sparse_outputs = convert_to_sparse_tensor and support_index_select
+
         forward_kwargs = dict(kwargs)
         if max_active_dims is not None:
             forward_kwargs["max_active_dims"] = max_active_dims
@@ -812,12 +815,27 @@ class SparseEncoder(BaseModel):
             if save_to_cpu:
                 embeddings = embeddings.cpu()
 
-            all_embeddings.extend(embeddings)
-
-        all_embeddings = [all_embeddings[idx] for idx in np.argsort(length_sorted_idx)]
+            if batch_sparse_outputs:
+                all_embeddings.append(embeddings)
+            else:
+                all_embeddings.extend(embeddings)
 
         if all_embeddings:
-            return torch.stack(all_embeddings)
+            original_order = np.argsort(length_sorted_idx)
+
+            if batch_sparse_outputs:
+                if len(inputs) == 1:
+                    return all_embeddings[0]
+
+                if len(all_embeddings) == 1:
+                    embeddings = all_embeddings[0]
+                else:
+                    embeddings = torch.cat(all_embeddings, dim=0)
+                    all_embeddings.clear()
+
+                return embeddings.index_select(0, torch.as_tensor(original_order, device=embeddings.device))
+
+            return torch.stack([all_embeddings[idx] for idx in original_order])
 
         all_embeddings = torch.tensor([], device="cpu" if save_to_cpu else device)
         if convert_to_sparse_tensor:

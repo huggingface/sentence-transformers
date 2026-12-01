@@ -13,6 +13,34 @@ from sentence_transformers.sparse_encoder.modules import SparseStaticEmbedding
 from tests.sparse_encoder.utils import sparse_allclose
 
 
+@pytest.mark.parametrize("inference_device", ["cpu", "cuda"], indirect=True)
+@pytest.mark.parametrize("convert_to_sparse_tensor", [True, False])
+@pytest.mark.parametrize("save_to_cpu", [True, False])
+def test_sparse_encoder_restores_input_order_across_batches(
+    inference_device: str, convert_to_sparse_tensor: bool, save_to_cpu: bool
+) -> None:
+    backend = Tokenizer(models.WordLevel({"[PAD]": 0, "[UNK]": 1, "alpha": 2, "beta": 3}, unk_token="[UNK]"))
+    backend.pre_tokenizer = pre_tokenizers.Whitespace()
+    tokenizer = PreTrainedTokenizerFast(
+        tokenizer_object=backend, unk_token="[UNK]", pad_token="[PAD]", model_max_length=32
+    )
+    module = SparseStaticEmbedding(tokenizer, weight=torch.tensor([0.0, 0.0, 2.0, 1.0]))
+    model = SparseEncoder(modules=[module], device=inference_device)
+    embeddings = model.encode(
+        ["beta", "", "alpha beta", "alpha alpha alpha", "alpha"],
+        batch_size=2,
+        convert_to_sparse_tensor=convert_to_sparse_tensor,
+        save_to_cpu=save_to_cpu,
+    )
+
+    expected = torch.tensor(
+        [[0.0, 0.0, 0.0, 1.0], [0.0, 0.0, 0.0, 0.0], [0.0, 0.0, 2.0, 1.0], [0.0, 0.0, 2.0, 0.0], [0.0, 0.0, 2.0, 0.0]],
+        device="cpu" if save_to_cpu else inference_device,
+    )
+    assert embeddings.is_sparse == convert_to_sparse_tensor
+    torch.testing.assert_close(embeddings.to_dense(), expected, rtol=0, atol=0)
+
+
 def test_sparse_static_embedding_padding_ignored(inference_free_splade_bert_tiny_model: SparseEncoder) -> None:
     model = inference_free_splade_bert_tiny_model
 
