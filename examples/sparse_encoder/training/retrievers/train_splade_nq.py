@@ -83,7 +83,6 @@ def main():
     # 5. Define the training arguments
     run_name = f"splade-{short_model_name}-nq"
     training_args = SparseEncoderTrainingArguments(
-        # Required parameter:
         output_dir=f"models/{run_name}",
         # Optional training parameters:
         num_train_epochs=1,
@@ -91,8 +90,7 @@ def main():
         per_device_eval_batch_size=global_batch_size,
         warmup_ratio=0.1,
         learning_rate=2e-6,
-        fp16=False,  # Set to False if you get an error that your GPU can't run on FP16
-        bf16=True,  # Set to True if you have a GPU that supports BF16
+        bf16=True,  # Replace with fp16=True if your GPU lacks BF16 support
         batch_sampler=BatchSamplers.NO_DUPLICATES,  # MultipleNegativesRankingLoss benefits from no duplicate samples in a batch
         # Optional tracking/debugging parameters:
         eval_strategy="steps",

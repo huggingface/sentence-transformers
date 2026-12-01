@@ -227,7 +227,6 @@ args = CrossEncoderTrainingArguments(
     seed=seed,
     warmup_ratio=0.1,
     learning_rate=5e-6,
-    fp16=False,
     bf16=True,
     eval_strategy="steps",
     eval_steps=0.25,

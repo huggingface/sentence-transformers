@@ -80,7 +80,6 @@ loss = CachedMultiVectorMultipleNegativesRankingLoss(model, mini_batch_size=1)
 # 4. (Optional) Specify training arguments
 run_name = "ColQwen3-VL-Embedding-2B-vdr"
 args = MultiVectorEncoderTrainingArguments(
-    # Required parameter:
     output_dir=f"models/{run_name}",
     # Optional training parameters:
     num_train_epochs=1,
@@ -92,8 +91,7 @@ args = MultiVectorEncoderTrainingArguments(
     learning_rate_mapping={r"^(model\.)?1\.linear": 2e-4},
     max_grad_norm=30.0,
     warmup_steps=0.1,  # Warm up over the first 10% of training steps
-    fp16=False,  # Set to False if you get an error that your GPU can't run on FP16
-    bf16=True,  # Set to True if you have a GPU that supports BF16
+    bf16=True,
     # BatchSamplers.NO_DUPLICATES is not used here: its duplicate detection does not work on image columns
     # Optional tracking/debugging parameters:
     eval_strategy="steps",

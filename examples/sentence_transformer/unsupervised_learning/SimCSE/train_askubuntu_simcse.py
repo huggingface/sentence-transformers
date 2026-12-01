@@ -86,7 +86,7 @@ args = SentenceTransformerTrainingArguments(
     logging_steps=0.01,
     learning_rate=5e-5,
     save_strategy="no",
-    fp16=True,  # If your GPU does not have FP16 cores, set fp16=False
+    bf16=True,  # Replace with fp16=True if your GPU lacks BF16 support
 )
 
 # Train the model

@@ -84,7 +84,6 @@ def main():
     short_model_name = model_name if "/" not in model_name else model_name.split("/")[-1]
     run_name = f"reranker-msmarco-v1.1-{short_model_name}-cmnrl"
     args = CrossEncoderTrainingArguments(
-        # Required parameter:
         output_dir=f"models/{run_name}",
         # Optional training parameters:
         num_train_epochs=num_epochs,
@@ -92,8 +91,7 @@ def main():
         per_device_eval_batch_size=train_batch_size,
         learning_rate=2e-5,
         warmup_steps=0.1,
-        fp16=False,  # Set to False if you get an error that your GPU can't run on FP16
-        bf16=True,  # Set to True if you have a GPU that supports BF16
+        bf16=True,  # Replace with fp16=True if your GPU lacks BF16 support
         # MultipleNegativesRankingLoss benefits from no duplicate samples in a batch
         batch_sampler=BatchSamplers.NO_DUPLICATES,
         load_best_model_at_end=True,

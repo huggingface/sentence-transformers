@@ -1706,14 +1706,13 @@ The v4 Sentence Transformers release refactored the training of :class:`~sentenc
                use_amp=True,
            )
         - .. code-block:: python
-           :emphasize-lines: 5, 6
+           :emphasize-lines: 5
 
            ...
 
            # Prepare the Training Arguments
            args = CrossEncoderTrainingArguments(
-               fp16=True,
-               bf16=False, # If your GPU supports it, you can also use bf16 instead
+               fp16=True,  # Matches use_amp=True. Replace with bf16=True if your GPU supports BF16
            )
 
            # Finetune the model
@@ -2398,14 +2397,13 @@ The v3 Sentence Transformers release refactored the training of :class:`~sentenc
                use_amp=True,
            )
         - .. code-block:: python
-           :emphasize-lines: 5, 6
+           :emphasize-lines: 5
 
            ...
 
            # Prepare the Training Arguments
            args = SentenceTransformerTrainingArguments(
-               fp16=True,
-               bf16=False, # If your GPU supports it, you can also use bf16 instead
+               fp16=True,  # Matches use_amp=True. Replace with bf16=True if your GPU supports BF16
            )
 
            # Finetune the model

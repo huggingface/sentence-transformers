@@ -204,15 +204,13 @@ eval_dataset_dict = eval_dataset_dict.map(prepare_dataset, batched=True, batch_s
 
 # 5. Define the training arguments
 args = SentenceTransformerTrainingArguments(
-    # Required parameter:
     output_dir=output_dir,
     # Optional training parameters:
     num_train_epochs=num_train_epochs,
     per_device_train_batch_size=train_batch_size,
     per_device_eval_batch_size=train_batch_size,
     warmup_steps=0.1,
-    fp16=True,  # Set to False if you get an error that your GPU can't run on FP16
-    bf16=False,  # Set to True if you have a GPU that supports BF16
+    bf16=True,  # Replace with fp16=True if your GPU lacks BF16 support
     learning_rate=2e-5,
     # Optional tracking/debugging parameters:
     eval_strategy="steps",
