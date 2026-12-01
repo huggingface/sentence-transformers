@@ -785,14 +785,15 @@ class SparseEncoder(BaseModel):
         device = self._resolve_inference_device(device)
         self.eval()
 
-        support_index_select = save_to_cpu or device.type in ("cpu", "cuda")
-        batch_sparse_outputs = convert_to_sparse_tensor and support_index_select
+        if not inputs:
+            empty = torch.empty(0, device="cpu" if save_to_cpu else device)
+            return empty.to_sparse() if convert_to_sparse_tensor else empty
 
         forward_kwargs = dict(kwargs)
         if max_active_dims is not None:
             forward_kwargs["max_active_dims"] = max_active_dims
 
-        all_embeddings = []
+        batches = []
         length_sorted_idx = np.argsort([-self._input_length(sen) for sen in inputs])
         if self._can_flatten_inputs():
             length_sorted_idx = self._interleave_sorted_indices(length_sorted_idx)
@@ -815,32 +816,15 @@ class SparseEncoder(BaseModel):
             if save_to_cpu:
                 embeddings = embeddings.cpu()
 
-            if batch_sparse_outputs:
-                all_embeddings.append(embeddings)
-            else:
-                all_embeddings.extend(embeddings)
+            batches.append(embeddings)
 
-        if all_embeddings:
-            original_order = np.argsort(length_sorted_idx)
+        original_order = np.argsort(length_sorted_idx)
+        if convert_to_sparse_tensor and batches[0].device.type in ("cpu", "cuda") and batches[0].sparse_dim() == 2:
+            embeddings = batches[0] if len(batches) == 1 else torch.cat(batches)
+            return embeddings.index_select(0, torch.as_tensor(original_order, device=embeddings.device))
 
-            if batch_sparse_outputs:
-                if len(inputs) == 1:
-                    return all_embeddings[0]
-
-                if len(all_embeddings) == 1:
-                    embeddings = all_embeddings[0]
-                else:
-                    embeddings = torch.cat(all_embeddings, dim=0)
-                    all_embeddings.clear()
-
-                return embeddings.index_select(0, torch.as_tensor(original_order, device=embeddings.device))
-
-            return torch.stack([all_embeddings[idx] for idx in original_order])
-
-        all_embeddings = torch.tensor([], device="cpu" if save_to_cpu else device)
-        if convert_to_sparse_tensor:
-            all_embeddings = all_embeddings.to_sparse()
-        return all_embeddings
+        rows = [row for batch in batches for row in batch]
+        return torch.stack([rows[idx] for idx in original_order])
 
     def _get_model_config(self) -> dict[str, Any]:
         config = super()._get_model_config() | {
