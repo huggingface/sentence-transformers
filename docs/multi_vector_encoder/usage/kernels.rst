@@ -100,14 +100,14 @@ Standalone utilities such as ``util.maxsim`` keep their usual non-kernelized imp
 Accelerating MaxSim scoring on Apple silicon
 --------------------------------------------
 
-On Apple GPUs, the community kernel
+On Apple GPUs, ``use_kernels=True`` does not select a MaxSim kernel, so scoring
+uses PyTorch. The community kernel
 `m4zar/maxsim-metal <https://huggingface.co/kernels/m4zar/maxsim-metal>`_ fuses
-MaxSim into a Metal shader. Its Metal path requires macOS 26 and PyTorch 2.11
-or newer, otherwise scoring falls back to the same PyTorch implementation
-used by Sentence Transformers without the kernel.
+MaxSim into a Metal shader. It requires macOS 26 and PyTorch 2.11 or newer.
+Otherwise, the provider falls back to that same PyTorch scoring. The first
+call in a process compiles the shader, so it is slower than later calls.
 
-This kernel is not selected by ``use_kernels=True``. To enable it, pass
-a ``kernel_config`` (see `Choosing your own kernels`_):
+To enable the kernel, pass a ``kernel_config`` (see `Choosing your own kernels`_):
 
 .. code-block:: python
 
@@ -141,11 +141,12 @@ a ``kernel_config`` (see `Choosing your own kernels`_):
    #         [11.2298, 11.5492]], device='mps:0')
 
 On CUDA, this mapping disables the default Triton MaxSim kernel, so keep
-``use_kernels=True`` without this configuration there.
+``use_kernels=True`` without this configuration.
 
-The kernel computes in ``float16`` with ``float32`` accumulation, so scores can
-differ from PyTorch's by a few thousandths. When document tokens are nearly tied,
-a different token may be selected, which can also affect training gradients.
+The kernel converts its inputs to ``float16`` and accumulates in ``float32``, so
+scores can differ from PyTorch's by a few thousandths. When document tokens are
+nearly tied, a different token may be selected, which can also affect training
+gradients.
 
 Accelerating token pooling
 --------------------------
