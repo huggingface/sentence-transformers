@@ -21,12 +21,12 @@ from sentence_transformers.base.modality_types import SingleInput
 from sentence_transformers.base.model import BaseModel
 from sentence_transformers.base.modules import Transformer
 from sentence_transformers.sentence_transformer.modules import Pooling
-from sentence_transformers.util import batch_to_device, truncate_embeddings
+from sentence_transformers.util import batch_to_device
 from sentence_transformers.util.decorators import deprecated_kwargs
 from sentence_transformers.util.misc import _to_list
 from sentence_transformers.util.quantization import quantize_embeddings
 from sentence_transformers.util.similarity import SimilarityFunction
-from sentence_transformers.util.tensor import _tensor_to_numpy
+from sentence_transformers.util.tensor import _tensor_to_numpy, _validate_truncate_dim
 
 from .fit_mixin import FitMixin
 from .model_card import SentenceTransformerModelCardData
@@ -118,8 +118,8 @@ class SentenceTransformer(BaseModel, FitMixin):
             Valid options are ``"cosine"``, ``"dot"``, ``"euclidean"``, and ``"manhattan"``. If not set, it is
             automatically set to ``"cosine"`` when :meth:`similarity` or :meth:`similarity_pairwise` are first
             called. Defaults to None.
-        truncate_dim (int, optional): The dimension to truncate sentence embeddings to. ``None`` means no
-            truncation. Defaults to None.
+        truncate_dim (int, optional): Maximum number of sentence embedding dimensions to keep. Must be positive.
+            If None, uses the saved setting or the model's full dimension.
 
     Example:
         ::
@@ -187,9 +187,6 @@ class SentenceTransformer(BaseModel, FitMixin):
     ) -> None:
         if isinstance(model_name_or_path, Path):
             model_name_or_path = str(model_name_or_path)
-
-        if truncate_dim is not None and truncate_dim <= 0:
-            raise ValueError(f"truncate_dim must be a positive integer or None, got {truncate_dim}.")
 
         # Set before super().__init__() so _parse_model_config can check these
         self.similarity_fn_name = similarity_fn_name
@@ -835,7 +832,8 @@ class SentenceTransformer(BaseModel, FitMixin):
                 A single device moves the model there, unless a `device_map` or Accelerate hooks control placement. If a list is
                 provided, multi-process encoding will be used. Defaults to None.
             normalize_embeddings (bool, optional): Whether to normalize returned vectors to have length 1.
-            truncate_dim (int, optional): The dimension to truncate sentence embeddings to.
+            truncate_dim (int, optional): Maximum number of embedding dimensions to keep. Must be positive.
+                If None, uses the model's default.
             pool (Dict[Literal["input", "output", "processes"], Any], optional): A pool created by
                 ``start_multi_process_pool()``.
             chunk_size (int, optional): Size of chunks for multi-process encoding.
@@ -863,6 +861,7 @@ class SentenceTransformer(BaseModel, FitMixin):
 
         if batch_size <= 0:
             raise ValueError(f"batch_size must be a positive integer, got {batch_size}.")
+        truncate_dim = self.truncate_dim if truncate_dim is None else _validate_truncate_dim(truncate_dim)
 
         # Cast an individual input to a list with length 1
         is_singular_input = self.is_singular_input(inputs)
@@ -889,7 +888,6 @@ class SentenceTransformer(BaseModel, FitMixin):
             raise ValueError(f"Precision {precision!r} is not supported, must be one of {ALLOWED_PRECISIONS}")
 
         prompt = self._resolve_prompt(prompt, prompt_name)
-        truncate_dim = truncate_dim if truncate_dim is not None else self.truncate_dim
 
         inference_kwargs = dict(
             prompt=prompt,
@@ -982,9 +980,7 @@ class SentenceTransformer(BaseModel, FitMixin):
                 out_features = copy.deepcopy(out_features)
 
             if truncate_dim is not None:
-                out_features["sentence_embedding"] = truncate_embeddings(
-                    out_features["sentence_embedding"], truncate_dim
-                )
+                out_features["sentence_embedding"] = out_features["sentence_embedding"][..., :truncate_dim]
 
             if output_value == "token_embeddings":
                 embeddings = []
@@ -1162,6 +1158,14 @@ class SentenceTransformer(BaseModel, FitMixin):
     def get_sentence_features(self, *features) -> dict[str, Tensor]:
         return self[0].get_sentence_features(*features)
 
+    @property
+    def truncate_dim(self) -> int | None:
+        return self._truncate_dim
+
+    @truncate_dim.setter
+    def truncate_dim(self, value: int | None) -> None:
+        self._truncate_dim = _validate_truncate_dim(value)
+
     def get_embedding_dimension(self) -> int | None:
         """
         Returns the number of dimensions in the output of :meth:`SentenceTransformer.encode`.
@@ -1209,7 +1213,8 @@ class SentenceTransformer(BaseModel, FitMixin):
         are needed.
 
         Args:
-            truncate_dim (int, optional): The dimension to truncate embeddings to. ``None`` does no truncation.
+            truncate_dim (int, optional): Maximum number of embedding dimensions to keep. Must be positive.
+                ``None`` keeps all dimensions.
 
         Example:
             ::
@@ -1222,9 +1227,6 @@ class SentenceTransformer(BaseModel, FitMixin):
                     embeddings_truncated = model.encode(["hello there", "hiya"])
                 assert embeddings_truncated.shape[-1] == 16
         """
-        if truncate_dim is not None and truncate_dim <= 0:
-            raise ValueError(f"truncate_dim must be a positive integer or None, got {truncate_dim}.")
-
         original_output_dim = self.truncate_dim
         try:
             self.truncate_dim = truncate_dim

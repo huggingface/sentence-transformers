@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import operator
 from typing import Any, overload
 
 import numpy as np
@@ -150,6 +151,15 @@ def normalize_embeddings(embeddings: Tensor) -> Tensor:
     return torch.sparse_coo_tensor(indices, normalized_values.to(embeddings.dtype), embeddings.size())
 
 
+def _validate_truncate_dim(truncate_dim: int | None) -> int | None:
+    if truncate_dim is None:
+        return None
+    truncate_dim = operator.index(truncate_dim)
+    if truncate_dim <= 0:
+        raise ValueError(f"truncate_dim must be a positive integer or None, got {truncate_dim}.")
+    return truncate_dim
+
+
 @overload
 def truncate_embeddings(embeddings: np.ndarray, truncate_dim: int | None) -> np.ndarray: ...
 
@@ -164,7 +174,8 @@ def truncate_embeddings(embeddings: np.ndarray | torch.Tensor, truncate_dim: int
 
     Args:
         embeddings (Union[np.ndarray, torch.Tensor]): Embeddings to truncate.
-        truncate_dim (Optional[int]): The dimension to truncate sentence embeddings to. `None` does no truncation.
+        truncate_dim (Optional[int]): Maximum number of embedding dimensions to keep. Must be positive.
+            `None` keeps all dimensions.
 
     Example:
         >>> from sentence_transformers import SentenceTransformer
@@ -187,8 +198,7 @@ def truncate_embeddings(embeddings: np.ndarray | torch.Tensor, truncate_dim: int
     Returns:
         Union[np.ndarray, torch.Tensor]: Truncated embeddings.
     """
-    if truncate_dim is not None and truncate_dim <= 0:
-        raise ValueError(f"truncate_dim must be a positive integer or None, got {truncate_dim}.")
+    truncate_dim = _validate_truncate_dim(truncate_dim)
     return embeddings[..., :truncate_dim]
 
 

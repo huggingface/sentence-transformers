@@ -1485,18 +1485,15 @@ def test_encode_truncate_dim(mve_bert_tiny_model: MultiVectorEncoder, method: st
     assert (single["token_embeddings"] if output == "raw" else single).shape[-1] == dim
 
 
-@pytest.mark.parametrize("truncate_dim", [0, -1, 10_000])
-@pytest.mark.parametrize("use_default", [False, True])
-def test_truncate_dim_slicing(mve_bert_tiny_model: MultiVectorEncoder, truncate_dim: int, use_default: bool) -> None:
+def test_oversized_truncate_dim(mve_bert_tiny_model: MultiVectorEncoder) -> None:
     model = mve_bert_tiny_model
     full = model.encode("text")
-    if use_default:
-        model = MultiVectorEncoder(modules=list(model), truncate_dim=truncate_dim, device=str(model.device))
-        actual = model.encode("text")
-    else:
-        actual = model.encode("text", truncate_dim=truncate_dim)
-    expected = torch.nn.functional.normalize(full[..., :truncate_dim], p=2, dim=-1)
-    torch.testing.assert_close(actual, expected)
+    dim = full.shape[-1] + 1
+    expected = torch.nn.functional.normalize(full, dim=-1)
+    torch.testing.assert_close(model.encode("text", truncate_dim=dim), expected)
+    model.truncate_dim = dim
+    assert model.get_embedding_dimension() == full.shape[-1]
+    torch.testing.assert_close(model.encode("text"), expected)
 
 
 @pytest.mark.parametrize(

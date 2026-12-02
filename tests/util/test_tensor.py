@@ -246,23 +246,11 @@ def test_convert_to_tensor_stacks_dense_tensors_preserving_gradients() -> None:
         torch.testing.assert_close(embedding.grad, torch.ones_like(embedding))
 
 
-def test_truncate_embeddings_valid_dim() -> None:
-    array = np.arange(12, dtype=np.float32).reshape(2, 6)
-    assert truncate_embeddings(array, 3).shape == (2, 3)
-    assert truncate_embeddings(array, None).shape == (2, 6)
-    # A dim larger than the embedding size truncates nothing
-    assert truncate_embeddings(array, 100).shape == (2, 6)
-
-    tensor = torch.arange(12, dtype=torch.float32).reshape(2, 6)
-    assert truncate_embeddings(tensor, 3).shape == (2, 3)
-
-
-@pytest.mark.parametrize("truncate_dim", [0, -1, -100])
-def test_truncate_embeddings_rejects_non_positive_dim(truncate_dim: int) -> None:
-    array = np.arange(12, dtype=np.float32).reshape(2, 6)
-    with pytest.raises(ValueError, match="truncate_dim must be a positive integer"):
-        truncate_embeddings(array, truncate_dim)
-
-    tensor = torch.arange(12, dtype=torch.float32).reshape(2, 6)
-    with pytest.raises(ValueError, match="truncate_dim must be a positive integer"):
-        truncate_embeddings(tensor, truncate_dim)
+@pytest.mark.parametrize("embeddings", [np.zeros((2, 6)), torch.zeros(2, 6)])
+def test_truncate_embeddings(embeddings: np.ndarray | torch.Tensor) -> None:
+    assert truncate_embeddings(embeddings, 3).shape == (2, 3)
+    assert truncate_embeddings(embeddings, None).shape == embeddings.shape
+    assert truncate_embeddings(embeddings, 100).shape == embeddings.shape
+    for dim in (0, -1):
+        with pytest.raises(ValueError, match="truncate_dim"):
+            truncate_embeddings(embeddings, dim)

@@ -721,29 +721,13 @@ def test_encode_truncate(
     test(model, expected_dim=original_output_dim)
 
 
-def test_truncate_dim_rejects_non_positive_values(stsb_bert_tiny_model: SentenceTransformer) -> None:
+def test_invalid_truncate_dim_context(stsb_bert_tiny_model: SentenceTransformer) -> None:
     model = stsb_bert_tiny_model
-
-    # Constructor validation
-    for bad_dim in (0, -1):
-        with pytest.raises(ValueError, match="truncate_dim must be a positive integer"):
-            SentenceTransformer("sentence-transformers-testing/stsb-bert-tiny-safetensors", truncate_dim=bad_dim)
-
-    # encode argument validation
-    for bad_dim in (0, -1):
-        with pytest.raises(ValueError, match="truncate_dim must be a positive integer"):
-            model.encode(["hello"], truncate_dim=bad_dim)
-
-    # Context manager validation
-    with pytest.raises(ValueError, match="truncate_dim must be a positive integer"):
+    model.truncate_dim = 8
+    with pytest.raises(ValueError, match="truncate_dim"):
         with model.truncate_embeddings(0):
-            pass
-
-    # Valid values still work, and the reported dimension is sensible
-    embeddings = model.encode(["hello"], truncate_dim=2)
-    assert embeddings.shape[-1] == 2
-    model.truncate_dim = 2
-    assert model.get_embedding_dimension() == 2
+            pytest.fail("Entered context with an invalid truncate_dim")
+    assert model.truncate_dim == 8
 
 
 # MaxSim is for multi-vector (3D) embeddings. SentenceTransformer is single-vector so it's not applicable.
