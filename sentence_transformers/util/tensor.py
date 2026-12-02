@@ -128,7 +128,9 @@ def normalize_embeddings(embeddings: Tensor) -> Tensor:
         Tensor: The normalized embeddings, with the same shape as the input.
     """
     if not embeddings.is_sparse:
-        return torch.nn.functional.normalize(embeddings, p=2, dim=-1)
+        # Use 2**-24 for fp16 as the default 1e-12 eps rounds to 0 in that dtype.
+        eps = 2**-24 if embeddings.dtype == torch.float16 else 1e-12
+        return torch.nn.functional.normalize(embeddings, p=2, dim=-1, eps=eps)
 
     embeddings = embeddings.coalesce()
     indices, values = embeddings.indices(), embeddings.values()
