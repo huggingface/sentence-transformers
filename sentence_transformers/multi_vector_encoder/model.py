@@ -116,8 +116,9 @@ class MultiVectorEncoder(BaseModel):
         similarity_fn_name (str or SimilarityFunction, optional): The name of the similarity function, either
             ``"maxsim"`` or ``"meanmaxsim"`` (MaxSim divided by the query's token count). Defaults to
             ``"maxsim"``.
-        use_kernels (bool, optional): Enable default backbone, MaxSim, and Ward pooling kernels supported by the device.
-            Requires the torch backend and compatible kernel dependencies. Defaults to False.
+        use_kernels (bool, optional): Enable supported backbone, MaxSim, and Ward pooling kernels on the torch backend.
+            The default (``None``) enables kernels with Transformers 5.25.0 or later when a compatible version
+            of ``kernels`` is installed.
         kernel_config (KernelConfig, optional): Override backbone, MaxSim, or Ward kernel mappings. Providing a
             configuration also enables kernels. ``STMaxSim`` and ``STMaxSimPairwise`` configure model
             similarity and default loss scoring. ``STWardClustering`` configures hierarchical token
@@ -194,7 +195,7 @@ class MultiVectorEncoder(BaseModel):
         model_kwargs: dict[str, Any] | None = None,
         processor_kwargs: dict[str, Any] | None = None,
         config_kwargs: dict[str, Any] | None = None,
-        use_kernels: bool = False,
+        use_kernels: bool | None = None,
         kernel_config: KernelConfig | None = None,
         model_card_data: MultiVectorEncoderModelCardData | None = None,
         backend: Literal["torch", "onnx", "openvino"] = "torch",

@@ -64,8 +64,9 @@ class SparseEncoder(BaseModel):
         token (bool or str, optional): Hugging Face authentication token for higher Hub rate limits and access to
             private or gated models your account can read. Defaults to None, which uses ``HF_TOKEN`` or
             credentials saved with ``hf auth login``, if available.
-        use_kernels (bool, optional): Enable the default backbone kernels supported by the model and device.
-            Requires the torch backend and compatible kernel dependencies. Defaults to False.
+        use_kernels (bool, optional): Enable supported backbone kernels on the torch backend.
+            The default (``None``) enables kernels with Transformers 5.25.0 or later when a compatible version
+            of ``kernels`` is installed.
         kernel_config (KernelConfig, optional): Override backbone kernel mappings. Providing a configuration
             also enables kernels. These settings are runtime-only. Defaults to None.
         model_kwargs (dict[str, Any], optional): Keyword arguments passed to the underlying Hugging Face
@@ -168,7 +169,7 @@ class SparseEncoder(BaseModel):
         model_kwargs: dict[str, Any] | None = None,
         processor_kwargs: dict[str, Any] | None = None,
         config_kwargs: dict[str, Any] | None = None,
-        use_kernels: bool = False,
+        use_kernels: bool | None = None,
         kernel_config: KernelConfig | None = None,
         model_card_data: SparseEncoderModelCardData | None = None,
         backend: Literal["torch", "onnx", "openvino"] = "torch",
