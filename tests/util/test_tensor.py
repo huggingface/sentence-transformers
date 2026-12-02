@@ -15,6 +15,7 @@ from sentence_transformers.util.tensor import (
     normalize_embeddings,
     select_max_active_dims,
     to_scipy_coo,
+    truncate_embeddings,
 )
 
 
@@ -255,3 +256,13 @@ def test_convert_to_tensor_stacks_dense_tensors_preserving_gradients() -> None:
     result.sum().backward()
     for embedding in embeddings:
         torch.testing.assert_close(embedding.grad, torch.ones_like(embedding))
+
+
+@pytest.mark.parametrize("embeddings", [np.zeros((2, 6)), torch.zeros(2, 6)])
+def test_truncate_embeddings(embeddings: np.ndarray | torch.Tensor) -> None:
+    assert truncate_embeddings(embeddings, 3).shape == (2, 3)
+    assert truncate_embeddings(embeddings, None).shape == embeddings.shape
+    assert truncate_embeddings(embeddings, 100).shape == embeddings.shape
+    for dim in (0, -1):
+        with pytest.raises(ValueError, match="truncate_dim"):
+            truncate_embeddings(embeddings, dim)

@@ -34,7 +34,7 @@ from sentence_transformers.util import batch_to_device, load_file_path
 from sentence_transformers.util.kernels import _split_kernel_config
 from sentence_transformers.util.misc import _to_list, import_from_string
 from sentence_transformers.util.similarity import SimilarityFunction
-from sentence_transformers.util.tensor import _tensor_to_numpy
+from sentence_transformers.util.tensor import _tensor_to_numpy, _validate_truncate_dim
 
 if TYPE_CHECKING:
     from transformers import KernelConfig
@@ -125,9 +125,9 @@ class MultiVectorEncoder(BaseModel):
             Transformers. Kernel configuration is runtime-only. Defaults to None.
         token_pooling (BaseTokenPooling, optional): Default pooling for encoding, applied before truncation.
             A per-call pooler overrides this default, which is not saved with the model. Defaults to None.
-        truncate_dim (int, optional): Default token embedding dimension for the encode methods. Truncated
-            vectors are L2-normalized, and a per-call value overrides this default. If None, uses the
-            saved setting or the model's full embedding dimension.
+        truncate_dim (int, optional): Maximum number of dimensions to keep per token vector. Must be positive.
+            Truncated vectors are L2-normalized. A per-call value overrides this default. If None, uses
+            the saved setting or the model's full embedding dimension.
 
     Note:
         Length / expansion / masking knobs (``query_length``, ``document_length``, ``query_expansion``,
@@ -862,8 +862,8 @@ class MultiVectorEncoder(BaseModel):
             token_pooling (BaseTokenPooling, optional): Pooling applied after the forward pipeline, to
                 inputs selected by the pooler's ``tasks`` (documents by default). If None, uses the
                 model's default pooler.
-            truncate_dim (int, optional): Truncate and L2-normalize token embeddings after pooling.
-                If None, uses the model's default dimension.
+            truncate_dim (int, optional): Maximum number of dimensions to keep per token vector. Must be positive.
+                Vectors are truncated and L2-normalized after pooling. If None, uses the model's default.
             pool (dict, optional): A multi-process pool created via :meth:`start_multi_process_pool`.
             chunk_size (int, optional): Chunk size for multi-process encoding.
             task (str, optional): One of ``"query"``, ``"document"``. Sets the prefix / length /
@@ -882,7 +882,7 @@ class MultiVectorEncoder(BaseModel):
         if batch_size <= 0:
             raise ValueError(f"batch_size must be a positive integer, got {batch_size}.")
 
-        truncate_dim = truncate_dim if truncate_dim is not None else self.truncate_dim
+        truncate_dim = self.truncate_dim if truncate_dim is None else _validate_truncate_dim(truncate_dim)
         if token_pooling is None:
             token_pooling = self.token_pooling
 
@@ -1689,6 +1689,14 @@ class MultiVectorEncoder(BaseModel):
             revision=revision,
             local_files_only=local_files_only,
         )
+
+    @property
+    def truncate_dim(self) -> int | None:
+        return self._truncate_dim
+
+    @truncate_dim.setter
+    def truncate_dim(self, value: int | None) -> None:
+        self._truncate_dim = _validate_truncate_dim(value)
 
     def get_embedding_dimension(self) -> int | None:
         """The dimensionality of each token vector returned by :meth:`encode`."""

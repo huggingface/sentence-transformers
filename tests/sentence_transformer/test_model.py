@@ -721,6 +721,15 @@ def test_encode_truncate(
     test(model, expected_dim=original_output_dim)
 
 
+def test_invalid_truncate_dim_context(stsb_bert_tiny_model: SentenceTransformer) -> None:
+    model = stsb_bert_tiny_model
+    model.truncate_dim = 8
+    with pytest.raises(ValueError, match="truncate_dim"):
+        with model.truncate_embeddings(0):
+            pytest.fail("Entered context with an invalid truncate_dim")
+    assert model.truncate_dim == 8
+
+
 # MaxSim is for multi-vector (3D) embeddings. SentenceTransformer is single-vector so it's not applicable.
 @pytest.mark.parametrize(
     "similarity_fn_name",

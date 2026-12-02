@@ -40,6 +40,35 @@ def test_encode_output_value_none_keeps_modality(model_class, modality) -> None:
     assert all(output["token_embeddings"].ndim == 2 for output in outputs)
 
 
+@pytest.mark.parametrize("model_class", [SentenceTransformer, MultiVectorEncoder])
+@pytest.mark.parametrize("truncate_dim", [0, -1])
+def test_invalid_truncate_dim(model_class, truncate_dim: int) -> None:
+    with pytest.raises(ValueError, match="truncate_dim"):
+        model_class(truncate_dim=truncate_dim)
+
+    model = model_class(modules=[Dense(16, 16)], truncate_dim=8, device="cpu")
+    with pytest.raises(ValueError, match="truncate_dim"):
+        model.truncate_dim = truncate_dim
+    assert model.get_embedding_dimension() == 8
+    with pytest.raises(ValueError, match="truncate_dim"):
+        model.encode([], truncate_dim=truncate_dim)
+
+
+@pytest.mark.parametrize("model_class", [SentenceTransformer, MultiVectorEncoder])
+@pytest.mark.parametrize(("truncate_dim", "error"), [(-1, ValueError), (8.5, TypeError)])
+def test_invalid_saved_truncate_dim(model_class, truncate_dim, error, tmp_path: Path) -> None:
+    model = model_class(modules=[Dense(16, 16)], device="cpu")
+    model.save_pretrained(tmp_path, create_model_card=False)
+    config_path = tmp_path / "config_sentence_transformers.json"
+    config = json.loads(config_path.read_text(encoding="utf-8"))
+    config["truncate_dim"] = truncate_dim
+    config_path.write_text(json.dumps(config), encoding="utf-8")
+
+    with pytest.raises(error):
+        model_class(tmp_path)
+    assert model_class(tmp_path, truncate_dim=8).get_embedding_dimension() == 8
+
+
 def test_set_base_model_uses_resolved_revision_without_hub_lookup(monkeypatch: pytest.MonkeyPatch) -> None:
     class ResolvedRevision(str):
         initial = "main"
