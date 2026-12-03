@@ -37,7 +37,7 @@ Sentence Transformers supports 3 backends for computing embeddings, each with it
 PyTorch
 -------
 
-The PyTorch backend is the default backend for Sentence Transformers. If you don't specify a device, it will use the first available option among "cuda", "mps", "npu", "xpu", "hpu", "neuron", and "cpu". Its default usage looks like this:
+The PyTorch backend is the default backend for Sentence Transformers. If you don't specify a device, it will use the first available option among "cuda", "mps", "npu", "xpu", "hpu", "neuron", "tpu", and "cpu". Its default usage looks like this:
 
 .. code-block:: python
 
@@ -237,6 +237,46 @@ the worker processes can acquire the Neuron cores, and pass the visible logical 
 ``start_multi_process_pool()`` also detects Neuron devices automatically, using one worker per logical device
 (respecting ``NEURON_RT_VISIBLE_CORES`` if set). Multi-device inference uses independent model replicas. Since
 Neuron cores are reserved per process, start the pool before the parent process uses Neuron.
+
+Google Cloud TPU
+~~~~~~~~~~~~~~~~
+
+`Cloud TPUs <https://cloud.google.com/tpu>`_ are machine learning accelerators designed by Google, available on Google Cloud TPU VMs. Sentence Transformers runs on TPUs through `TorchTPU <https://torchtpu.readthedocs.io/>`_, the native PyTorch backend for TPU devices. In PyTorch, TPU devices use the device name ``"tpu"``.
+
+To get started, install TorchTPU on your TPU VM with ``pip install torch_tpu --extra-index-url https://download.pytorch.org/whl/cpu``. Once installed, the ``"tpu"`` device is registered automatically when PyTorch is imported:
+
+.. code-block:: python
+
+   from sentence_transformers import SentenceTransformer
+
+   model = SentenceTransformer("Qwen/Qwen3-Embedding-0.6B", device="tpu")
+   embeddings = model.encode(["This is an example sentence", "Each sentence is converted"])
+
+You can also move a loaded model with ``model.to("tpu")`` or pass ``device="tpu"`` to ``encode``.
+Without an explicit device, Sentence Transformers selects the TPU when it is available and no higher-priority
+accelerator is available. The first call for a new input shape can take longer while TPU operations are compiled,
+after which they are cached. Be sure to warm up representative batches before measuring throughput.
+TorchTPU runs float32 matrix multiplications in bfloat16 by default. Call
+``torch.set_float32_matmul_precision("highest")`` before inference if you need results that closely match the CPU.
+This setting applies per process, so multi-process workers use the bfloat16 default.
+To limit the number of distinct shapes, you can pad every batch to a fixed length, e.g. with
+``model.encode(sentences, processing_kwargs={"text": {"padding": "max_length", "max_length": 128}})``.
+
+For multi-device inference, run the following example in a fresh Python process. Load the model on CPU so that
+the worker processes can acquire the TPU chips, and pass the visible logical device indices to ``encode``:
+
+.. code-block:: python
+
+   from sentence_transformers import SentenceTransformer
+
+   if __name__ == "__main__":
+       model = SentenceTransformer("Qwen/Qwen3-Embedding-0.6B", device="cpu")
+       sentences = ["This is an example sentence", "Each sentence is converted"]
+       embeddings = model.encode(sentences, device=["tpu:0", "tpu:1", "tpu:2", "tpu:3"])
+
+``start_multi_process_pool()`` also detects TPU devices automatically, using one worker per chip (respecting
+``TPU_VISIBLE_DEVICES`` if set). Multi-device inference uses independent model replicas. Since TPU chips are
+reserved per process, start the pool before the parent process uses the TPU.
 
 ONNX
 ----

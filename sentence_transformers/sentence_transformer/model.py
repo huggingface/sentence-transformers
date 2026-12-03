@@ -50,8 +50,8 @@ class SentenceTransformer(BaseModel, FitMixin):
             from the Hugging Face Hub with that name. Defaults to None.
         modules (list[nn.Module], optional): A list of torch modules that are called sequentially. Can be used to
             create custom SentenceTransformer models from scratch. Defaults to None.
-        device (str, optional): Device (like ``"cuda"``, ``"cpu"``, ``"mps"``, ``"npu"``, ``"neuron"``) that should be used for
-            computation. If None, checks if a GPU can be used. If a ``device_map`` is provided via
+        device (str, optional): Device (like ``"cuda"``, ``"cpu"``, ``"mps"``, ``"npu"``, ``"neuron"``, ``"tpu"``) that should be
+            used for computation. If None, checks if a GPU can be used. If a ``device_map`` is provided via
             ``model_kwargs``, that controls device placement and this argument is ignored. Defaults to None.
         prompts (dict[str, str], optional): A dictionary with prompts for the model. The key is the prompt name,
             the value is the prompt text. The prompt text will be prepended before any text to encode. For example:
