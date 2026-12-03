@@ -239,10 +239,9 @@ class FitMixin:
             weight_decay: Weight decay for model parameters
             evaluation_steps: If > 0, evaluate the model using evaluator
                 after each number of training steps
-            output_path: Directory for evaluation files and the best model. With ``evaluator=None``, call
-                ``model.save(output_path)`` after training to save the final model.
-            save_best_model: Whether to save the best model according to the evaluator. Requires both
-                ``evaluator`` and ``output_path``.
+            output_path: Directory for evaluation results and the best model. Without an evaluator, call
+                ``model.save_pretrained(output_path)`` after training to save the final model.
+            save_best_model: If True and ``output_path`` is set, save the model whenever its evaluation score improves.
             max_grad_norm: Used for gradient normalization.
             use_amp: Use Automatic Mixed Precision (AMP). Only for
                 Pytorch >= 1.6.0
