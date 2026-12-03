@@ -64,7 +64,6 @@ class InformationRetrievalEvaluator(BaseEvaluator):
             from datasets import load_dataset
             from sentence_transformers import SentenceTransformer
             from sentence_transformers.sentence_transformer.evaluation import InformationRetrievalEvaluator
-            from datasets import load_dataset
 
             logging.basicConfig(format="%(asctime)s - %(message)s", datefmt="%Y-%m-%d %H:%M:%S", level=logging.INFO)
 
@@ -79,7 +78,7 @@ class InformationRetrievalEvaluator(BaseEvaluator):
             # For this dataset, we want to concatenate the title and texts for the corpus
             corpus = corpus.map(lambda x: {"text": (x["title"] + " " + x["text"]).strip()}, remove_columns=["title"])
 
-            # Shrink the corpus size heavily to only the relevant documents + 30,000 random documents
+            # Keep all judged documents, including those judged non-relevant, plus a random sample of the corpus.
             required_corpus_ids = set(map(str, relevant_docs_data["corpus-id"]))
             required_corpus_ids |= set(random.sample(corpus["_id"], k=30_000))
             corpus = corpus.filter(lambda x: x["_id"] in required_corpus_ids)
@@ -87,13 +86,13 @@ class InformationRetrievalEvaluator(BaseEvaluator):
             # Convert the datasets to dictionaries
             corpus = dict(zip(corpus["_id"], corpus["text"]))  # Our corpus (cid => document)
             queries = dict(zip(queries["_id"], queries["text"]))  # Our queries (qid => question)
-            relevant_docs = {}  # Query ID to relevant documents (qid => set([relevant_cids])
-            for qid, corpus_ids in zip(relevant_docs_data["query-id"], relevant_docs_data["corpus-id"]):
-                qid = str(qid)
-                corpus_ids = str(corpus_ids)
-                if qid not in relevant_docs:
-                    relevant_docs[qid] = set()
-                relevant_docs[qid].add(corpus_ids)
+            # The evaluator uses binary relevance. Only positive judgments count as relevant.
+            relevant_docs = {}  # Our relevance judgments (qid => set of relevant cids)
+            for judgment in relevant_docs_data:
+                if judgment["score"] > 0:
+                    qid = str(judgment["query-id"])
+                    cid = str(judgment["corpus-id"])
+                    relevant_docs.setdefault(qid, set()).add(cid)
 
             # Given queries, a corpus and a mapping with relevant documents, the InformationRetrievalEvaluator computes different IR metrics.
             ir_evaluator = InformationRetrievalEvaluator(
@@ -103,32 +102,9 @@ class InformationRetrievalEvaluator(BaseEvaluator):
                 name="mteb-touche2020-subset-test",
             )
             results = ir_evaluator(model)
-            '''
-            Information Retrieval Evaluation of the model on the mteb-touche2020-subset-test dataset:
-            Queries: 49
-            Corpus: 32446
-
-            Score-Function: cosine
-            Accuracy@1: 100.00%
-            Accuracy@3: 100.00%
-            Accuracy@5: 100.00%
-            Accuracy@10: 100.00%
-            Precision@1: 100.00%
-            Precision@3: 93.88%
-            Precision@5: 91.84%
-            Precision@10: 91.63%
-            Recall@1: 1.76%
-            Recall@3: 4.98%
-            Recall@5: 8.14%
-            Recall@10: 16.25%
-            MRR@10: 1.0000
-            NDCG@10: 0.9295
-            MAP@100: 0.4844
-            '''
             print(ir_evaluator.primary_metric)
             # => "mteb-touche2020-subset-test_cosine_ndcg@10"
             print(results[ir_evaluator.primary_metric])
-            # => 0.9294944073850905
     """
 
     def __init__(
