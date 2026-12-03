@@ -234,3 +234,53 @@ def test_metrics(test_data, mock_model, tmp_path: Path):
 
     for key, expected_value in expected_results.items():
         assert results[key] == pytest.approx(expected_value, abs=1e-9)
+
+
+def test_map_at_k_divides_by_all_relevant_docs():
+    """MAP@k must divide by all known relevant docs, not min(k, #relevant).
+
+    With 200 relevant docs and a perfect ranking at k=100, only the first 100
+    relevant docs are inside the cutoff, so MAP@100 must be 0.5 — the same
+    value Recall@100 reports — not a perfect 1.0.
+    """
+    queries = {"q0": "query"}
+    corpus = {f"d{i}": f"doc {i}" for i in range(250)}
+    relevant_docs = {"q0": {f"d{i}" for i in range(200)}}
+    ir_evaluator = InformationRetrievalEvaluator(
+        queries=queries,
+        corpus=corpus,
+        relevant_docs=relevant_docs,
+        name="test",
+        accuracy_at_k=[100],
+        precision_recall_at_k=[100],
+        mrr_at_k=[100],
+        ndcg_at_k=[100],
+        map_at_k=[100],
+        write_csv=False,
+    )
+    ranking = [{"corpus_id": f"d{i}", "score": 1.0 - i * 0.001} for i in range(250)]
+    metrics = ir_evaluator.compute_metrics([ranking])
+    assert metrics["map@k"][100] == pytest.approx(0.5, abs=1e-9)
+    assert metrics["recall@k"][100] == pytest.approx(0.5, abs=1e-9)
+
+
+def test_map_at_k_with_fewer_relevant_docs_than_k():
+    """When #relevant < k, a perfect ranking still scores MAP@k = 1.0."""
+    queries = {"q0": "query"}
+    corpus = {f"d{i}": f"doc {i}" for i in range(10)}
+    relevant_docs = {"q0": {"d0", "d1", "d2"}}
+    ir_evaluator = InformationRetrievalEvaluator(
+        queries=queries,
+        corpus=corpus,
+        relevant_docs=relevant_docs,
+        name="test",
+        accuracy_at_k=[10],
+        precision_recall_at_k=[10],
+        mrr_at_k=[10],
+        ndcg_at_k=[10],
+        map_at_k=[10],
+        write_csv=False,
+    )
+    ranking = [{"corpus_id": f"d{i}", "score": 1.0 - i * 0.001} for i in range(10)]
+    metrics = ir_evaluator.compute_metrics([ranking])
+    assert metrics["map@k"][10] == pytest.approx(1.0, abs=1e-9)
