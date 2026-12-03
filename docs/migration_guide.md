@@ -105,7 +105,7 @@ The v5.4 release restructures the codebase into a shared ``base`` package and re
 .. warning::
     If you only use :meth:`SentenceTransformer.encode <sentence_transformers.sentence_transformer.model.SentenceTransformer.encode>` or :meth:`CrossEncoder.predict <sentence_transformers.cross_encoder.model.CrossEncoder.predict>` with text inputs, you likely do not need to make any changes. The sections below cover the specific APIs that have changed.
 
-Before v5.4, the ``Transformer`` and ``MLMTransformer`` modules stripped leading and trailing whitespace after prepending any prompt. They now pass that whitespace to the tokenizer, so a trailing newline can change a RoBERTa embedding. For unprompted text, ``model.encode(text.strip())`` reproduces the earlier whitespace handling.
+Since v5.4, ``Transformer`` and ``MLMTransformer`` have preserved surrounding whitespace before tokenization, so a trailing newline can now change the embedding. For unprompted text, ``model.encode(text.strip())`` reproduces the earlier whitespace handling.
 ```
 
 ### Updated import paths
