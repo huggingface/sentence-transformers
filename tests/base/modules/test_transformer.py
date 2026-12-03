@@ -15,25 +15,34 @@ import torch
 from packaging.version import Version
 from packaging.version import parse as parse_version
 from tokenizers.normalizers import NFC, Lowercase, Sequence
+from tokenizers.pre_tokenizers import ByteLevel
 from transformers import (
     AutoConfig,
     AutoModel,
     AutoModelForMaskedLM,
     AutoProcessor,
+    BertConfig,
+    BertModel,
+    BertTokenizer,
     MimiConfig,
     PretrainedConfig,
     Qwen3Config,
     Qwen3VLConfig,
+    RobertaConfig,
+    RobertaModel,
+    RobertaTokenizer,
 )
 from transformers import __version__ as transformers_version
 from transformers.utils import is_peft_available, is_torchvision_available, is_vision_available
 
+from sentence_transformers import SentenceTransformer
 from sentence_transformers.base.modules import Transformer
 from sentence_transformers.base.modules.transformer import (
     TRANSFORMER_TASK_DEFAULTS,
     _count_media_per_sample,
     set_temporary_class_attrs,
 )
+from sentence_transformers.sentence_transformer.modules import Pooling
 from sentence_transformers.util import batch_to_device
 
 transformer_module = sys.modules[Transformer.__module__]
@@ -274,6 +283,62 @@ class TestTransformerInit:
             "tokenizer_name_or_path" in record.message and "deprecated" in record.message for record in caplog.records
         )
         assert transformer is not None
+
+
+@pytest.fixture(params=["roberta", "bert"])
+def local_cased_model(tmp_path, request):
+    """A tiny, locally built model with a cased tokenizer, so no Hub download is needed."""
+    path = tmp_path / "base"
+    torch.manual_seed(0)
+    config_kwargs = dict(hidden_size=8, num_hidden_layers=1, num_attention_heads=2, intermediate_size=16)
+    if request.param == "roberta":
+        tokens = ["<s>", "<pad>", "</s>", "<unk>", "<mask>", *sorted(ByteLevel.alphabet())]
+        tokenizer = RobertaTokenizer(vocab={token: index for index, token in enumerate(tokens)}, merges=[])
+        config = RobertaConfig(vocab_size=len(tokens), max_position_embeddings=66, **config_kwargs)
+        model = RobertaModel(config)
+    else:
+        tokens = ["[PAD]", "[UNK]", "[CLS]", "[SEP]", "[MASK]", "HELLO", "Hello", "hello", "World", "world"]
+        tokenizer = BertTokenizer(vocab={token: index for index, token in enumerate(tokens)}, do_lower_case=False)
+        config = BertConfig(vocab_size=len(tokens), max_position_embeddings=64, **config_kwargs)
+        model = BertModel(config)
+    tokenizer.model_max_length = 64
+    tokenizer.save_pretrained(path)
+    model.save_pretrained(path)
+    return path
+
+
+@pytest.mark.parametrize("do_lower_case", [False, True])
+@pytest.mark.parametrize("legacy_config", [False, True])
+def test_do_lower_case_survives_save_load(tmp_path, local_cased_model, do_lower_case, legacy_config):
+    """Regression test for #4508: ``do_lower_case`` must survive repeated save/load round trips."""
+    transformer = Transformer(str(local_cased_model), do_lower_case=do_lower_case)
+    model = SentenceTransformer(modules=[transformer, Pooling(8, "mean")], device="cpu")
+    if legacy_config:
+        # Simulate a model saved by an older version, which always wrote ``do_lower_case`` to the config
+        legacy_path = tmp_path / "legacy"
+        model.save(str(legacy_path))
+        config_path = legacy_path / "sentence_bert_config.json"
+        config = json.loads(config_path.read_text())
+        config["do_lower_case"] = do_lower_case
+        config_path.write_text(json.dumps(config))
+        model = SentenceTransformer(str(legacy_path), device="cpu")
+
+    inputs = ["HELLO World", "Hello world"]
+    expected_ids = model[0].tokenizer(inputs)["input_ids"]
+    expected_embeddings = model.encode(inputs, convert_to_tensor=True, show_progress_bar=False)
+    for iteration in range(2):
+        path = tmp_path / f"roundtrip-{iteration}"
+        model.save(str(path))
+        saved_config = json.loads((path / "sentence_bert_config.json").read_text())
+        model = SentenceTransformer(str(path), device="cpu")
+        assert model[0].tokenizer(inputs)["input_ids"] == expected_ids
+        actual_embeddings = model.encode(inputs, convert_to_tensor=True, show_progress_bar=False)
+        torch.testing.assert_close(actual_embeddings, expected_embeddings, rtol=0, atol=0)
+        assert model[0].do_lower_case is do_lower_case
+        if do_lower_case:
+            assert saved_config["do_lower_case"] is True
+        else:
+            assert "do_lower_case" not in saved_config
 
 
 class TestUseCache:

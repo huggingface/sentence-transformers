@@ -804,14 +804,18 @@ class Transformer(InputModule):
         "query_length",
         "document_length",
         "query_expansion",
+        "do_lower_case",
     ]
     # Config keys held at their default for dense / sparse / cross-encoder use are omitted from the
     # saved ``sentence_bert_config.json`` (see :meth:`get_config_dict`). The multi-vector machinery is
     # paid-for only when a model actually opts into it.
+    # ``do_lower_case`` must be saved when enabled: the ``Lowercase`` normalizer it adds is written to
+    # ``tokenizer.json``, but Transformers v5 tokenizer classes rebuild their normalizer on load and drop it.
     _DEFAULT_CONFIG_VALUES: dict[str, Any] = {
         "query_length": None,
         "document_length": None,
         "query_expansion": None,
+        "do_lower_case": False,
     }
     save_in_root: bool = True
     _VALID_PROCESSING_KWARGS_KEYS: set[str] = {"common", "text", "audio", "image", "video", "chat_template"}
