@@ -19,6 +19,8 @@ from sentence_transformers.util.kernels import _configure_kernel, _resolve_use_k
 if TYPE_CHECKING:
     from transformers import KernelConfig
 
+    from sentence_transformers.base.model import BaseModel
+
 
 # Targeting 128 MiB of temporary pooling memory.
 _POOLING_MEMORY_BUDGET = 128 * 1024 * 1024
@@ -383,19 +385,23 @@ class HierarchicalTokenPooling(BaseTokenPooling):
 
         self.clustering = _WardClustering(distance_threshold)
         self._inherit_kernel_settings = use_kernels is None and kernel_config is None
-        self.use_kernels = _resolve_use_kernels(True if kernel_config is not None else use_kernels)
+        self.use_kernels = _resolve_use_kernels(use_kernels, kernel_config)
         self.kernel_config = deepcopy(kernel_config)
         self._kernel_device = None
 
-    def _set_kernel_settings(self, use_kernels: bool, kernel_config: KernelConfig | None) -> None:
+    def on_model_ready(self, model: BaseModel) -> None:
+        self._inherit_model_kernels(model)
+
+    def _inherit_model_kernels(self, model: BaseModel) -> None:
         if not getattr(self, "_inherit_kernel_settings", self.use_kernels is None):
             return
 
-        if self._kernel_device is not None and (not use_kernels or kernel_config is not None):
+        kernel_config = getattr(model, "_token_pooling_kernel_config", None)
+        if self._kernel_device is not None and (not model.use_kernels or kernel_config is not None):
             self.clustering = _WardClustering(self.distance_threshold)
             self._kernel_device = None
-        self.use_kernels = use_kernels
-        self._inherit_kernel_settings = not use_kernels
+        self.use_kernels = model.use_kernels
+        self._inherit_kernel_settings = not self.use_kernels
         self.kernel_config = deepcopy(kernel_config)
 
     def _configure_clustering(self, device: torch.device) -> None:

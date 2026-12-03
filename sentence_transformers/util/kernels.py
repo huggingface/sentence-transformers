@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import inspect
 import os
 from contextlib import nullcontext
 from copy import deepcopy
@@ -11,6 +12,7 @@ from typing import TYPE_CHECKING
 import torch
 from packaging.version import Version
 from torch import nn
+from transformers import PreTrainedModel
 from transformers import __version__ as transformers_version
 from transformers.utils import is_kernels_available
 from transformers.utils.import_utils import is_env_variable_true
@@ -28,14 +30,32 @@ if TYPE_CHECKING:
 
 
 _TRANSFORMERS_DEFAULTS_TO_KERNELS = Version(transformers_version) >= Version("5.25.0")
+_SUPPORTS_KERNEL_DEVICE_MAP = "device_map" in inspect.signature(PreTrainedModel.set_use_kernels).parameters
 
 
-def _resolve_use_kernels(use_kernels: bool | None) -> bool:
+def _resolve_use_kernels(use_kernels: bool | None, kernel_config: KernelConfig | None = None) -> bool:
     if "USE_HUB_KERNELS" in os.environ and not is_env_variable_true("USE_HUB_KERNELS"):
         return False
+    if kernel_config is not None:
+        return True
     if use_kernels is None:
         return _TRANSFORMERS_DEFAULTS_TO_KERNELS and is_kernels_available()
     return use_kernels
+
+
+def _enable_backbone_kernels(
+    backbone: PreTrainedModel,
+    kernel_config: KernelConfig | None = None,
+    *,
+    device_map: dict | None = None,
+) -> None:
+    if device_map is None and getattr(backbone, "_kernels_device", None) is not None:
+        # A regular device move can leave Transformers' cached execution device stale.
+        device_map = {"": backbone.device}
+    if device_map is not None and _SUPPORTS_KERNEL_DEVICE_MAP:
+        backbone.set_use_kernels(True, kernel_config, device_map=device_map)
+    else:
+        backbone.set_use_kernels(True, kernel_config)
 
 
 def _split_kernel_config(config: KernelConfig, targets: set[str]) -> tuple[KernelConfig, KernelConfig]:
