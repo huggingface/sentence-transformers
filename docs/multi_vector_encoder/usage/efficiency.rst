@@ -33,7 +33,7 @@ Sentence Transformers supports 3 backends for computing multi-vector embeddings 
 PyTorch
 -------
 
-The PyTorch backend is the default backend for Multi-Vector Encoders. If you don't specify a device, it will use the first available option among "cuda", "mps", "npu", "xpu", "hpu", "neuron", and "cpu". Its default usage looks like this:
+The PyTorch backend is the default backend for Multi-Vector Encoders. If you don't specify a device, it will use the first available option among "cuda", "mps", "npu", "xpu", "hpu", "neuron", "tpu", and "cpu". Its default usage looks like this:
 
 .. code-block:: python
 
@@ -206,6 +206,48 @@ the worker processes can acquire the Neuron cores, and pass the visible logical 
 ``start_multi_process_pool()`` also detects Neuron devices automatically, using one worker per logical device
 (respecting ``NEURON_RT_VISIBLE_CORES`` if set). Multi-device inference uses independent model replicas. Since
 Neuron cores are reserved per process, start the pool before the parent process uses Neuron.
+
+Google TPU
+~~~~~~~~~~
+
+`Google TPUs <https://cloud.google.com/tpu>`_ (Tensor Processing Units) are machine learning accelerators designed by Google. Sentence Transformers runs on TPUs through `TorchTPU <https://torchtpu.readthedocs.io/>`_, the native PyTorch backend for TPU devices. In PyTorch, TPU devices use the device name ``"tpu"``.
+
+To get started, install TorchTPU with ``pip install torch_tpu --extra-index-url https://download.pytorch.org/whl/cpu``. Once installed, the ``"tpu"`` device is registered automatically when PyTorch is imported:
+
+.. code-block:: python
+
+   from sentence_transformers import MultiVectorEncoder
+
+   model = MultiVectorEncoder("answerdotai/answerai-colbert-small-v1", device="tpu")
+   query_embeddings = model.encode_query(["Which planet is known as the Red Planet?"])
+   document_embeddings = model.encode_document(
+       ["Mars is known as the Red Planet.", "Venus is often called Earth's twin."]
+   )
+   scores = model.similarity(query_embeddings, document_embeddings)
+
+You can also move a loaded model with ``model.to("tpu")`` or pass ``device="tpu"`` to ``encode_query`` or ``encode_document``.
+Without an explicit device, Sentence Transformers selects the TPU when it is available and no higher-priority
+accelerator is available. The first call for a new input shape can take longer while TPU operations are compiled,
+after which they are cached. Be sure to warm up representative batches before measuring throughput.
+TorchTPU runs float32 matrix multiplications in bfloat16 by default. Call
+``torch.set_float32_matmul_precision("highest")`` before inference if you need results that closely match the CPU.
+This setting applies per process, so multi-process workers use the bfloat16 default.
+
+For multi-device inference, run the following example in a fresh Python process. Load the model on CPU so that
+the worker processes can acquire the TPU chips, and pass the visible logical device indices to ``encode_document``:
+
+.. code-block:: python
+
+   from sentence_transformers import MultiVectorEncoder
+
+   if __name__ == "__main__":
+       model = MultiVectorEncoder("answerdotai/answerai-colbert-small-v1", device="cpu")
+       documents = ["Mars is known as the Red Planet.", "Venus is often called Earth's twin."]
+       document_embeddings = model.encode_document(documents, device=["tpu:0", "tpu:1"])
+
+``start_multi_process_pool()`` also detects TPU devices automatically, using one worker per chip (respecting
+``TPU_VISIBLE_DEVICES`` if set). Multi-device inference uses independent model replicas. Since TPU chips are
+reserved per process, start the pool before the parent process uses the TPU.
 
 ONNX
 ----

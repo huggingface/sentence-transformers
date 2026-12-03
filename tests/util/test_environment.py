@@ -29,6 +29,24 @@ def test_get_device_name_cuda_without_distributed_is_initialized(monkeypatch: py
     assert get_device_name() == "cuda:0"
 
 
+@pytest.mark.parametrize(("local_rank", "expected"), [(None, "tpu"), ("2", "tpu:2")])
+def test_get_device_name_tpu(monkeypatch: pytest.MonkeyPatch, local_rank: str | None, expected: str) -> None:
+    module = "sentence_transformers.util.environment"
+    monkeypatch.setattr(f"{module}.torch.cuda.is_available", lambda: False)
+    monkeypatch.setattr(f"{module}.torch.backends.mps.is_available", lambda: False)
+    monkeypatch.setattr(f"{module}.is_torch_npu_available", lambda: False)
+    monkeypatch.setattr(f"{module}.torch.xpu", SimpleNamespace(is_available=lambda: False), raising=False)
+    monkeypatch.setattr(f"{module}.torch.neuron", SimpleNamespace(is_available=lambda: False), raising=False)
+    monkeypatch.setattr(f"{module}.importlib.util.find_spec", lambda name: None)
+    monkeypatch.setattr(f"{module}.is_torch_tpu_available", lambda: True)
+    if local_rank is None:
+        monkeypatch.delenv("LOCAL_RANK", raising=False)
+    else:
+        monkeypatch.setenv("LOCAL_RANK", local_rank)
+
+    assert get_device_name() == expected
+
+
 def test_is_dist_initialized_returns_false_when_distributed_unavailable(monkeypatch: pytest.MonkeyPatch) -> None:
     # ROCm / CPU-only builds expose is_available() but do not define is_initialized. The helper must short-circuit.
     monkeypatch.setattr(

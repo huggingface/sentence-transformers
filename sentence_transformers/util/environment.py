@@ -61,7 +61,7 @@ def get_device_name() -> str:
     In distributed mode for cuda device, it uses the rank to assign a specific CUDA device.
 
     Returns:
-        str: Device name, like 'cuda:2', 'mps', 'npu', 'xpu', 'hpu', 'neuron:0', or 'cpu'
+        str: Device name, like 'cuda:2', 'mps', 'npu', 'xpu', 'hpu', 'neuron:0', 'tpu:0', or 'cpu'
     """
     if torch.cuda.is_available():
         if "LOCAL_RANK" in os.environ:
@@ -86,7 +86,44 @@ def get_device_name() -> str:
         if "LOCAL_RANK" in os.environ:
             return f"neuron:{int(os.environ['LOCAL_RANK'])}"
         return "neuron"
+    if is_torch_tpu_available():
+        if "LOCAL_RANK" in os.environ:
+            return f"tpu:{int(os.environ['LOCAL_RANK'])}"
+        return "tpu"
     return "cpu"
+
+
+def is_torch_tpu_available() -> bool:
+    """
+    Checks whether a Google TPU is available through TorchTPU.
+
+    TorchTPU registers the ``"tpu"`` device when PyTorch is imported. Its ``torch.tpu.is_available`` and
+    ``torch.tpu.device_count`` are internal to PyTorch, so availability is checked through ``torch.accelerator``.
+
+    Returns:
+        bool: True if the current accelerator is a TPU, False otherwise.
+    """
+    if not hasattr(torch, "tpu") or not hasattr(torch, "accelerator"):
+        return False
+    accelerator = torch.accelerator.current_accelerator(check_available=True)
+    return accelerator is not None and accelerator.type == "tpu"
+
+
+def get_device_count(device_type: str) -> int:
+    """
+    Returns the number of visible devices of a given type, e.g. ``"cuda"``, ``"npu"``, ``"xpu"``, ``"neuron"`` or
+    ``"tpu"``.
+
+    Args:
+        device_type (str): The PyTorch device type.
+
+    Returns:
+        int: The number of visible devices of that type.
+    """
+    if device_type == "tpu":
+        # TorchTPU only exposes the device count through the generic accelerator API.
+        return torch.accelerator.device_count() if is_torch_tpu_available() else 0
+    return getattr(torch, device_type).device_count()
 
 
 def check_package_availability(package_name: str, owner: str) -> bool:
