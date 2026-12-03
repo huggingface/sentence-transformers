@@ -65,36 +65,28 @@ class InformationRetrievalEvaluator(BaseEvaluator):
             from sentence_transformers import SentenceTransformer
             from sentence_transformers.sentence_transformer.evaluation import InformationRetrievalEvaluator
 
-            logging.basicConfig(format="%(asctime)s - %(message)s", datefmt="%Y-%m-%d %H:%M:%S", level=logging.INFO)
+            logging.basicConfig(format="%(message)s", level=logging.INFO)
 
             # Load a model
             model = SentenceTransformer("sentence-transformers/all-MiniLM-L6-v2")
 
-            # Load the Touche-2020 IR dataset (https://huggingface.co/datasets/mteb/webis-touche2020-v3)
+            # Load the Touché 2020 IR dataset (https://huggingface.co/datasets/mteb/webis-touche2020-v3)
             corpus = load_dataset("mteb/webis-touche2020-v3", "corpus", split="corpus")
             queries = load_dataset("mteb/webis-touche2020-v3", "queries", split="train")
-            relevant_docs_data = load_dataset("mteb/webis-touche2020-v3", "default", split="test")
+            judgments = load_dataset("mteb/webis-touche2020-v3", "default", split="test")
 
-            # For this dataset, we want to concatenate the title and texts for the corpus
-            corpus = corpus.map(lambda x: {"text": (x["title"] + " " + x["text"]).strip()}, remove_columns=["title"])
-
-            # Keep all judged documents, including those judged non-relevant, plus a random sample of the corpus.
-            required_corpus_ids = set(map(str, relevant_docs_data["corpus-id"]))
-            required_corpus_ids |= set(random.sample(corpus["_id"], k=30_000))
-            corpus = corpus.filter(lambda x: x["_id"] in required_corpus_ids)
-
-            # Convert the datasets to dictionaries
-            corpus = dict(zip(corpus["_id"], corpus["text"]))  # Our corpus (cid => document)
-            queries = dict(zip(queries["_id"], queries["text"]))  # Our queries (qid => question)
-            # The evaluator uses binary relevance. Only positive judgments count as relevant.
-            relevant_docs = {}  # Our relevance judgments (qid => set of relevant cids)
-            for judgment in relevant_docs_data:
+            # Keep all judged documents, including negatives, in the sample.
+            corpus_ids = set(judgments["corpus-id"])
+            corpus_ids.update(random.sample(corpus["_id"], k=30_000))
+            corpus = {
+                doc["_id"]: f"{doc['title']} {doc['text']}".strip() for doc in corpus if doc["_id"] in corpus_ids
+            }
+            queries = dict(zip(queries["_id"], queries["text"]))
+            relevant_docs = {}
+            for judgment in judgments:
                 if judgment["score"] > 0:
-                    qid = str(judgment["query-id"])
-                    cid = str(judgment["corpus-id"])
-                    relevant_docs.setdefault(qid, set()).add(cid)
+                    relevant_docs.setdefault(judgment["query-id"], set()).add(judgment["corpus-id"])
 
-            # Given queries, a corpus and a mapping with relevant documents, the InformationRetrievalEvaluator computes different IR metrics.
             ir_evaluator = InformationRetrievalEvaluator(
                 queries=queries,
                 corpus=corpus,
@@ -102,9 +94,32 @@ class InformationRetrievalEvaluator(BaseEvaluator):
                 name="mteb-touche2020-subset-test",
             )
             results = ir_evaluator(model)
+            '''
+            InformationRetrievalEvaluator: Evaluating the model on the mteb-touche2020-subset-test dataset:
+            Queries: 49
+            Corpus: 32497
+
+            Score-Function: cosine
+            Accuracy@1: 73.47%
+            Accuracy@3: 95.92%
+            Accuracy@5: 97.96%
+            Accuracy@10: 97.96%
+            Precision@1: 73.47%
+            Precision@3: 77.55%
+            Precision@5: 77.55%
+            Precision@10: 76.53%
+            Recall@1: 2.42%
+            Recall@3: 7.79%
+            Recall@5: 12.98%
+            Recall@10: 25.53%
+            MRR@10: 0.8418
+            NDCG@10: 0.7654
+            MAP@100: 0.5578
+            '''
             print(ir_evaluator.primary_metric)
             # => "mteb-touche2020-subset-test_cosine_ndcg@10"
-            print(results[ir_evaluator.primary_metric])
+            print(round(results[ir_evaluator.primary_metric], 4))
+            # => 0.7654
     """
 
     def __init__(
