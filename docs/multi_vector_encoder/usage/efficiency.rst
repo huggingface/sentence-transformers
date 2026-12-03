@@ -207,12 +207,12 @@ the worker processes can acquire the Neuron cores, and pass the visible logical 
 (respecting ``NEURON_RT_VISIBLE_CORES`` if set). Multi-device inference uses independent model replicas. Since
 Neuron cores are reserved per process, start the pool before the parent process uses Neuron.
 
-Google Cloud TPU
-~~~~~~~~~~~~~~~~
+Google TPU
+~~~~~~~~~~
 
-`Cloud TPUs <https://cloud.google.com/tpu>`_ are machine learning accelerators designed by Google, available on Google Cloud TPU VMs. Sentence Transformers runs on TPUs through `TorchTPU <https://torchtpu.readthedocs.io/>`_, the native PyTorch backend for TPU devices. In PyTorch, TPU devices use the device name ``"tpu"``.
+`Google TPUs <https://cloud.google.com/tpu>`_ (Tensor Processing Units) are machine learning accelerators designed by Google. Sentence Transformers runs on TPUs through `TorchTPU <https://torchtpu.readthedocs.io/>`_, the native PyTorch backend for TPU devices. In PyTorch, TPU devices use the device name ``"tpu"``.
 
-To get started, install TorchTPU on your TPU VM with ``pip install torch_tpu --extra-index-url https://download.pytorch.org/whl/cpu``. Once installed, the ``"tpu"`` device is registered automatically when PyTorch is imported:
+To get started, install TorchTPU with ``pip install torch_tpu --extra-index-url https://download.pytorch.org/whl/cpu``. Once installed, the ``"tpu"`` device is registered automatically when PyTorch is imported:
 
 .. code-block:: python
 
