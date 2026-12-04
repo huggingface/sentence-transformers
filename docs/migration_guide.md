@@ -763,34 +763,25 @@ The :meth:`~sentence_transformers.sentence_transformer.model.SentenceTransformer
       * - v4.x
         - v5.x (recommended)
       * - .. code-block:: python
-           :emphasize-lines: 4
+           :emphasize-lines: 3
 
-           from sentence_transformers import SentenceTransformer
            import torch
 
            class MyModule(torch.nn.Module):
-               def __init__(self):
-                   super().__init__()
-                   # Custom code here
-
-           model = SentenceTransformer(modules=[MyModule()])
+               ...
         - .. code-block:: python
-           :emphasize-lines: 4-9
+           :emphasize-lines: 3,8
 
-           from sentence_transformers import SentenceTransformer
-           from sentence_transformers.base.modules import Module, InputModule
+           from sentence_transformers.models import Module, InputModule
 
-           # The new Module and InputModule superclasses provide convenience methods
-           # like 'load', 'load_file_path', 'load_dir_path', 'load_torch_weights',
-           # 'save_config', 'save_torch_weights', 'get_config_dict'
-           # InputModule is meant to be used as the first module, is requires the
-           # 'tokenize' method to be implemented
            class MyModule(Module):
-               def __init__(self):
-                   super().__init__()
-                   # Custom initialization code here
+               # Implement forward and save. Module provides helpers
+               # such as save_config and save_torch_weights.
+               ...
 
-           model = SentenceTransformer(modules=[MyModule()])
+           class MyInputModule(InputModule):
+               # Also implement tokenize (v5.0 to v5.3) or preprocess (v5.4+).
+               ...
 
 .. collapse:: Custom batch samplers via class or function
 
