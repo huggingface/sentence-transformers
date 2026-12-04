@@ -26,7 +26,13 @@ from sentence_transformers.util.decorators import deprecated_kwargs
 from sentence_transformers.util.misc import _to_list
 from sentence_transformers.util.quantization import quantize_embeddings
 from sentence_transformers.util.similarity import SimilarityFunction
-from sentence_transformers.util.tensor import _tensor_to_numpy, _validate_truncate_dim
+from sentence_transformers.util.tensor import (
+    _tensor_to_numpy,
+    _validate_truncate_dim,
+)
+from sentence_transformers.util.tensor import (
+    normalize_embeddings as _normalize_embeddings,
+)
 
 from .fit_mixin import FitMixin
 from .model_card import SentenceTransformerModelCardData
@@ -999,7 +1005,7 @@ class SentenceTransformer(BaseModel, FitMixin):
             else:
                 embeddings = out_features[output_value]
                 if normalize_embeddings:
-                    embeddings = torch.nn.functional.normalize(embeddings, p=2, dim=1)
+                    embeddings = _normalize_embeddings(embeddings)
                 if save_to_cpu:
                     embeddings = embeddings.cpu()
 

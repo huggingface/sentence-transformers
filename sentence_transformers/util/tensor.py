@@ -137,7 +137,8 @@ def normalize_embeddings(embeddings: Tensor) -> Tensor:
     indices, values = embeddings.indices(), embeddings.values()
 
     if embeddings.dim() == 1:
-        normalized_values = torch.nn.functional.normalize(values, p=2, dim=0)
+        eps = 2**-24 if values.dtype == torch.float16 else 1e-12
+        normalized_values = torch.nn.functional.normalize(values, p=2, dim=0, eps=eps)
         return torch.sparse_coo_tensor(indices, normalized_values, embeddings.size())
 
     if values.dtype in (torch.float16, torch.bfloat16):
