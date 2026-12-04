@@ -22,6 +22,8 @@ class ReciprocalRankFusionEvaluator(BaseEvaluator):
     it combines them using the RRF formula and computes metrics like MRR@k, NDCG@k, and MAP.
     MRR and NDCG average over ties in fused scores.
     MAP and NDCG are normalized using all known positives, including those absent from the retrieved lists.
+    Within each retriever's ranked list, duplicate documents are removed before evaluation, preserving the order of
+    their first occurrences.
 
     Args:
         dense_samples (list): A list of dictionaries for dense retriever results. Each dictionary should have:
@@ -155,9 +157,9 @@ class ReciprocalRankFusionEvaluator(BaseEvaluator):
             if isinstance(positive, str):
                 positive = [positive]
 
-            # Get documents from both retrievers
-            dense_docs = dense_sample["documents"]
-            sparse_docs = sparse_sample["documents"]
+            # Keep only the first occurrence of each document before assigning ranks.
+            dense_docs = list(dict.fromkeys(dense_sample["documents"]))
+            sparse_docs = list(dict.fromkeys(sparse_sample["documents"]))
 
             # Calculate base metrics for dense retriever
             dense_is_relevant = [int(sample in positive) for sample in dense_docs]
