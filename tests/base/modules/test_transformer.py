@@ -226,20 +226,15 @@ class TestTransformerInit:
         else:
             assert str(norm_default) == str(norm_none)
 
-    def test_do_lower_case_tokenizer_persisted_after_save_load(self, tmp_path):
-        """The Lowercase normalizer added to the tokenizer should persist after save/load."""
-        transformer = Transformer(TINY_BERT, do_lower_case=True)
+    def test_do_lower_case_survives_save_load(self, tmp_path):
+        transformer = Transformer(TINY_BERT, do_lower_case=True, processor_kwargs={"do_lower_case": False})
         tokens_before = transformer.tokenizer.tokenize("Hello WORLD")
-        assert all(t == t.lower() for t in tokens_before)
+        assert tokens_before == ["hello", "world"]
 
-        save_dir = str(tmp_path / "model")
-        transformer.save(save_dir)
-        reloaded = Transformer.load(save_dir)
-
-        # The tokenizer normalizer is saved with the tokenizer, so lowercasing still works
-        tokens_after = reloaded.tokenizer.tokenize("Hello WORLD")
-        assert tokens_before == tokens_after
-        assert all(t == t.lower() for t in tokens_after)
+        transformer.save(str(tmp_path))
+        reloaded = Transformer.load(str(tmp_path))
+        assert reloaded.tokenizer.tokenize("Hello WORLD") == tokens_before
+        assert reloaded.do_lower_case is True
 
     def test_processing_kwargs_default_empty(self):
         """processing_kwargs should default to an empty dict when not provided."""
@@ -1982,6 +1977,7 @@ class TestSerialization:
         config = bert_tiny_transformer.get_config_dict()
         assert "modality_config" in config
         assert isinstance(config["modality_config"], dict)
+        assert "do_lower_case" not in config
 
     def test_get_config_dict_tuple_keys_serialized(self, bert_tiny_transformer):
         """Tuple modality keys should be serialized to plus-separated strings."""

@@ -804,14 +804,14 @@ class Transformer(InputModule):
         "query_length",
         "document_length",
         "query_expansion",
+        "do_lower_case",
     ]
-    # Config keys held at their default for dense / sparse / cross-encoder use are omitted from the
-    # saved ``sentence_bert_config.json`` (see :meth:`get_config_dict`). The multi-vector machinery is
-    # paid-for only when a model actually opts into it.
+    # Omit these keys from sentence_bert_config.json when they match their defaults.
     _DEFAULT_CONFIG_VALUES: dict[str, Any] = {
         "query_length": None,
         "document_length": None,
         "query_expansion": None,
+        "do_lower_case": False,
     }
     save_in_root: bool = True
     _VALID_PROCESSING_KWARGS_KEYS: set[str] = {"common", "text", "audio", "image", "video", "chat_template"}
@@ -2865,8 +2865,6 @@ class Transformer(InputModule):
             config_dict.pop("processing_kwargs", None)
         if self.unpad_inputs is None:
             config_dict.pop("unpad_inputs", None)
-        # Drop multi-vector knobs held at their dense/sparse/cross-encoder defaults so
-        # ``sentence_bert_config.json`` for non-multi-vector models stays uncluttered.
         for key, default in self._DEFAULT_CONFIG_VALUES.items():
             if config_dict.get(key) == default:
                 config_dict.pop(key, None)
