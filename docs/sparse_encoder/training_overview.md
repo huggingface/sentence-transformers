@@ -801,7 +801,7 @@ The :class:`~sentence_transformers.sparse_encoder.trainer.SparseEncoderTrainer` 
         mlm_transformer = Transformer(
             "distilbert/distilbert-base-uncased",
             transformer_task="fill-mask",
-            tokenizer_args={"model_max_length": 512},
+            processor_kwargs={"model_max_length": 512},
             model_kwargs={"torch_dtype": "float32"},
         )
         splade_pooling = SpladePooling(
