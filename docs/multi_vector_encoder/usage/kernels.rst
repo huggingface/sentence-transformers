@@ -144,7 +144,7 @@ On CUDA, this mapping disables the default Triton MaxSim kernel, so keep
 ``use_kernels=True`` without this configuration.
 
 The kernel converts its inputs to ``float16`` and accumulates in ``float32``, so
-scores can differ from PyTorch's by a few thousandths. When document tokens are
+scores can differ slightly from PyTorch's. When document tokens are
 nearly tied, a different token may be selected, which can also affect training
 gradients.
 
