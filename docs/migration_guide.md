@@ -778,7 +778,7 @@ The :meth:`~sentence_transformers.sentence_transformer.model.SentenceTransformer
            :emphasize-lines: 4-9
 
            from sentence_transformers import SentenceTransformer
-           from sentence_transformers.base.models import Module, InputModule
+           from sentence_transformers.base.modules import Module, InputModule
 
            # The new Module and InputModule superclasses provide convenience methods
            # like 'load', 'load_file_path', 'load_dir_path', 'load_torch_weights',
