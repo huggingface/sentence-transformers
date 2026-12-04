@@ -300,6 +300,7 @@ def get_sample_audio(n: int = 2, sampling_rate: int = 16000) -> dict[str, list[A
         Dict with format names as keys:
         - 'url': List of audio URLs (16kHz)
         - 'array': List of numpy arrays
+        - 'tensor': List of PyTorch tensors
         - 'dict': List of dicts with 'array' and 'sampling_rate' keys
         - 'path': List of local file paths
     """
@@ -311,9 +312,7 @@ def get_sample_audio(n: int = 2, sampling_rate: int = 16000) -> dict[str, list[A
     arrays = [
         np.random.randn(random.randint(sampling_rate // 16, sampling_rate // 8)).astype(np.float32) for _ in range(n)
     ]
-    # tensors = [torch.from_numpy(arr) for arr in arrays]
-    # max_length = max(tensor.shape[0] for tensor in tensors)
-    # tensors = [torch.nn.functional.pad(tensor, (0, max_length - tensor.shape[0])) for tensor in tensors]
+    tensors = [torch.from_numpy(arr) for arr in arrays]
 
     # Generate dicts with array and sampling_rate
     audio_dicts = [{"array": arr, "sampling_rate": sampling_rate} for arr in arrays]
@@ -335,7 +334,7 @@ def get_sample_audio(n: int = 2, sampling_rate: int = 16000) -> dict[str, list[A
     result = {
         # "url": urls,  # Rarely supported currently
         "array": arrays,
-        # "tensor": tensors,  # Tensors is not supported in the generic transformers feature_extraction
+        "tensor": tensors,
         "dict": audio_dicts,
         # "path": paths,  # Rarely supported currently
     }
