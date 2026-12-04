@@ -32,6 +32,40 @@ def test_encode_token_embeddings(stsb_bert_tiny_model: SentenceTransformer, padd
         assert len(model.preprocess([s])["input_ids"][0]) == e.shape[0]
 
 
+@pytest.mark.parametrize(
+    ("model_name", "inputs"),
+    [
+        (
+            "hf-internal-testing/tiny-random-ViTModel",
+            [np.zeros((30, 30, 3), dtype=np.uint8), np.full((30, 30, 3), 255, dtype=np.uint8)],
+        ),
+        (
+            "hf-internal-testing/tiny-random-Wav2Vec2Model",
+            [
+                {"array": np.linspace(-1, 1, 16000, dtype=np.float32), "sampling_rate": 16000},
+                {"array": np.linspace(1, -1, 8000, dtype=np.float32), "sampling_rate": 16000},
+            ],
+        ),
+    ],
+    ids=["image", "audio"],
+)
+def test_encode_token_embeddings_without_attention_mask(model_name: str, inputs: list) -> None:
+    """
+    Image and audio inputs carry no attention_mask, so every token embedding is returned, as Pooling uses them all
+    """
+    from PIL import Image
+
+    inputs = [Image.fromarray(item) if isinstance(item, np.ndarray) else item for item in inputs]
+    model = SentenceTransformer(model_name)
+    raw = model.encode(inputs, output_value=None)
+    assert "attention_mask" not in raw[0]
+
+    emb = model.encode(inputs, output_value="token_embeddings")
+    assert len(emb) == len(inputs)
+    for e, r in zip(emb, raw):
+        torch.testing.assert_close(e, r["token_embeddings"])
+
+
 def test_encode_single_sentences(stsb_bert_tiny_model: SentenceTransformer) -> None:
     model = stsb_bert_tiny_model
     dimension = model.get_embedding_dimension()

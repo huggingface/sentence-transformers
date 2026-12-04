@@ -412,6 +412,40 @@ def test_mask_repads_flash_attention_flattened_features(mve_bert_tiny_model: Mul
     assert out["attention_mask"].tolist() == [[True, False, True], [True, False, False]]
 
 
+def test_mask_without_attention_mask_scores_every_token() -> None:
+    """Image and audio batches have no ``input_ids`` and may have no ``attention_mask``, or one over the
+    raw input instead of the output tokens. The mask then scores every token, so encode() and the losses
+    can read it."""
+    mask = MultiVectorMask()
+    token_embeddings = torch.randn(2, 4, 3)
+
+    out = mask.forward({"token_embeddings": token_embeddings})
+    assert out["attention_mask"].tolist() == [[True] * 4] * 2
+
+    out = mask.forward({"token_embeddings": token_embeddings, "attention_mask": torch.ones(2, 16000)})
+    assert out["attention_mask"].tolist() == [[True] * 4] * 2
+
+    matching = torch.tensor([[1, 1, 1, 0], [1, 1, 0, 0]])
+    out = mask.forward({"token_embeddings": token_embeddings, "attention_mask": matching})
+    assert out["attention_mask"] is matching
+
+
+def test_encode_and_loss_on_image_model_without_attention_mask() -> None:
+    from sentence_transformers.multi_vector_encoder.losses import MultiVectorMultipleNegativesRankingLoss
+    from sentence_transformers.util import batch_to_device
+
+    model = MultiVectorEncoder("hf-internal-testing/tiny-random-ViTModel")
+    images = [Image.new("RGB", (30, 30), color=color) for color in ("black", "white", "red", "blue")]
+
+    embeddings = model.encode(images)
+    num_tokens = model.encode(images, output_value=None)[0]["token_embeddings"].shape[0]
+    assert [emb.shape[0] for emb in embeddings] == [num_tokens] * len(images)
+
+    loss = MultiVectorMultipleNegativesRankingLoss(model)
+    features = [batch_to_device(model.preprocess(batch), model.device) for batch in (images[:2], images[2:])]
+    assert torch.isfinite(loss(features, labels=None))
+
+
 def test_mask_skiplist_tasks_round_trips_through_config(tmp_path) -> None:
     # A bare string coerces to a one-element list, and the key persists.
     MultiVectorMask(skiplist_words=["."], skiplist_tasks="query").save(str(tmp_path))

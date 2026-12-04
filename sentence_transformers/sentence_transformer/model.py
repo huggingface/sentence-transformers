@@ -983,9 +983,20 @@ class SentenceTransformer(BaseModel, FitMixin):
                 out_features["sentence_embedding"] = out_features["sentence_embedding"][..., :truncate_dim]
 
             if output_value == "token_embeddings":
-                embeddings = []
-                for token_emb, attention in zip(out_features[output_value], out_features["attention_mask"]):
-                    embeddings.append(token_emb[attention.bool()])
+                token_embeddings = out_features[output_value]
+                attention_mask = out_features.get("attention_mask")
+                # Image and audio inputs can come without an attention_mask, or with one over the raw
+                # input rather than the output tokens. As in Pooling, every token is kept then. A
+                # flattened FA2 batch has no attention_mask either, but is not one sequence per row.
+                if "cu_seq_lens_q" not in out_features and (
+                    attention_mask is None or attention_mask.shape != token_embeddings.shape[:-1]
+                ):
+                    embeddings = list(token_embeddings)
+                else:
+                    embeddings = [
+                        token_emb[attention.bool()]
+                        for token_emb, attention in zip(token_embeddings, out_features["attention_mask"])
+                    ]
             elif output_value is None:
                 embeddings = []
                 for idx in range(len(inputs_batch)):

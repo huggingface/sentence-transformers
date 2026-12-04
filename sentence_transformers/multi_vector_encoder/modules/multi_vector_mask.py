@@ -34,7 +34,8 @@ class MultiVectorMask(Module):
       to those IDs (typically the image-patch token id for ColPali-style image documents, roughly
       halving index storage by zeroing out text-prefix token embeddings).
     - When the batch has no ``input_ids`` (e.g. raw image tensors with no text), the
-      ``attention_mask`` is used unchanged.
+      ``attention_mask`` is used unchanged. If there is none, or it does not match
+      ``token_embeddings`` (e.g. an audio mask over the raw samples), every token counts.
 
     Reusing the ``attention_mask`` key means downstream consumers (encode(), losses, and any future
     module that respects ``attention_mask``, e.g. :class:`~sentence_transformers.sentence_transformer.modules.Pooling`
@@ -129,6 +130,16 @@ class MultiVectorMask(Module):
 
         # If there's no token IDs, then we don't have to match against the skiplist
         if "input_ids" not in features:
+            token_embeddings = features.get("token_embeddings")
+            attention_mask = features.get("attention_mask")
+            # Image and audio inputs can come without an attention_mask, or with one over the raw
+            # input rather than the output tokens. Every token is scored then.
+            if token_embeddings is not None and (
+                attention_mask is None or attention_mask.shape != token_embeddings.shape[:-1]
+            ):
+                features["attention_mask"] = torch.ones(
+                    token_embeddings.shape[:-1], dtype=torch.bool, device=token_embeddings.device
+                )
             return features
 
         input_ids = features["input_ids"]
