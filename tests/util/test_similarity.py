@@ -10,6 +10,7 @@ from sentence_transformers.sparse_encoder import SparseEncoder
 from sentence_transformers.util import similarity
 from sentence_transformers.util.similarity import (
     _chunk_ranges,
+    _maxsim_score_documents,
     cos_sim,
     dot_score,
     euclidean_sim,
@@ -354,6 +355,73 @@ def test_maxsim_query_mask_excludes_query_tokens() -> None:
     assert torch.allclose(maxsim(query, document), torch.tensor([[1.0]]))
     mask = torch.tensor([[0.0, 1.0]])  # keep only the second (zero-similarity) query token
     assert torch.allclose(maxsim(query, document, a_mask=mask), torch.tensor([[0.0]]))
+
+
+def test_maxsim_broadcasts_an_embedding_dimension_of_one() -> None:
+    """One side with embedding dimension 1 broadcasts against the other side's dimension, as in einsum."""
+    generator = torch.Generator().manual_seed(0)
+    wide = torch.randn(2, 3, 4, generator=generator)
+    narrow = torch.randn(5, 6, 1, generator=generator)
+    for queries, documents in ((wide, narrow), (narrow, wide)):
+        document_mask = torch.arange(documents.shape[1]) <= torch.arange(len(documents)).unsqueeze(1)
+        similarities = torch.einsum("ash,bth->abst", queries, documents)
+        similarities = similarities.masked_fill(~document_mask[None, :, None], torch.finfo(similarities.dtype).min)
+        expected = similarities.max(dim=-1).values.sum(dim=-1)
+        assert torch.equal(maxsim(queries, documents, b_mask=document_mask), expected)
+
+
+def test_maxsim_gradients_with_an_embedding_dimension_of_one_on_both_sides() -> None:
+    """With one-number embeddings on both sides, the gradients round as einsum's do."""
+    generator = torch.Generator().manual_seed(0)
+    queries = torch.randn(5, 8, 1, generator=generator)
+    documents = torch.randn(7, 11, 1, generator=generator)
+    weights = torch.rand(5, 7, generator=generator)
+    inputs = [queries.clone().requires_grad_(), documents.clone().requires_grad_()]
+    expected_inputs = [queries.clone().requires_grad_(), documents.clone().requires_grad_()]
+    (maxsim(*inputs) * weights).sum().backward()
+    expected = torch.einsum("ash,bth->abst", *expected_inputs).max(dim=-1).values.sum(dim=-1)
+    (expected * weights).sum().backward()
+    for tensor, expected_tensor in zip(inputs, expected_inputs):
+        assert torch.equal(tensor.grad, expected_tensor.grad)
+
+
+@pytest.mark.parametrize("dim", [1, 4])
+@pytest.mark.parametrize("mask_shape", [(1, 6), (1, 1)])
+def test_maxsim_score_documents_broadcasts_the_document_mask(mask_shape: tuple[int, int], dim: int) -> None:
+    """A document mask of shape (1, d_tokens) or (1, 1) applies to every document, as if expanded."""
+    generator = torch.Generator().manual_seed(0)
+    queries = torch.randn(2, 3, 4, generator=generator)
+    documents = torch.randn(5, 6, dim, generator=generator)
+    document_mask = torch.arange(mask_shape[1]).expand(mask_shape) < 4
+    expected = _maxsim_score_documents(queries, documents, None, document_mask.expand(5, 6))
+    assert torch.equal(_maxsim_score_documents(queries, documents, None, document_mask), expected)
+
+
+@pytest.mark.parametrize(
+    "mask_shape, error",
+    [
+        ((1, 5, 6), RuntimeError),
+        ((6,), RuntimeError),
+        ((), IndexError),
+    ],
+)
+def test_maxsim_score_documents_rejects_a_document_mask_that_is_not_2d(
+    mask_shape: tuple[int, ...], error: type[Exception]
+) -> None:
+    """These 3D, 1D and 0-d document masks raise here instead of being expanded or reshaped into place."""
+    with pytest.raises(error):
+        _maxsim_score_documents(
+            torch.randn(2, 3, 4), torch.randn(5, 6, 4), None, torch.ones(mask_shape, dtype=torch.bool)
+        )
+
+
+@pytest.mark.parametrize("query_shape, document_shape", [((3, 4), (5, 6, 4)), ((2, 3, 4, 1), (5, 6, 4))])
+def test_maxsim_score_documents_rejects_embeddings_that_are_not_3d(
+    query_shape: tuple[int, ...], document_shape: tuple[int, ...]
+) -> None:
+    """Embeddings with the wrong number of axes raise the einsum's RuntimeError."""
+    with pytest.raises(RuntimeError):
+        _maxsim_score_documents(torch.randn(query_shape), torch.randn(document_shape), None, None)
 
 
 def test_maxsim_pairwise_matches_maxsim_diagonal() -> None:
@@ -923,8 +991,7 @@ def test_maxsim_takes_no_data_dependent_branch() -> None:
     b_mask = torch.ones(3, 5, dtype=torch.bool)
     b_mask[1] = False
 
-    # backend="eager" keeps this about graph capture. Lowering maxsim is a separate concern: inductor
-    # rejects the in-place masked_fill_ against a broadcast mask in _maxsim_score_documents.
+    # backend="eager" keeps this about graph capture, not about lowering maxsim.
     compiled = torch.compile(maxsim, fullgraph=True, backend="eager")
     scores = compiled(queries, documents, b_mask=b_mask)
     assert torch.allclose(scores, maxsim(queries, documents, b_mask=b_mask))
