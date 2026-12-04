@@ -14,10 +14,12 @@ import torch
 from torch import Tensor, nn
 
 from sentence_transformers.base.modules.module import Module
-from sentence_transformers.util.kernels import _configure_kernel, use_kernel_forward_from_hub
+from sentence_transformers.util.kernels import _configure_kernel, _resolve_use_kernels, use_kernel_forward_from_hub
 
 if TYPE_CHECKING:
     from transformers import KernelConfig
+
+    from sentence_transformers.base.model import BaseModel
 
 
 # Targeting 128 MiB of temporary pooling memory.
@@ -323,10 +325,9 @@ class HierarchicalTokenPooling(BaseTokenPooling):
             to preserve compatibility with existing indexes.
         tasks: Task names this pooling applies to. Defaults to ``["document"]`` (only compress
             documents).
-        use_kernels: Enable default Ward kernels. Defaults to None, which inherits the model's
-            setting when used with MultiVectorEncoder and starts with reference clustering
-            standalone. Inherited settings remain on the pooler. Set False to opt out of the
-            model's kernels.
+        use_kernels: Enable Ward kernels. By default (``None``), a new pooler follows the Transformers default
+            when used standalone and inherits the model's settings when used with a ``MultiVectorEncoder``.
+            Once a model enables kernels on the pooler, the pooler keeps those settings when reused.
         kernel_config: Optional Ward kernel mappings. Providing a configuration enables kernels
             and overrides the model's Ward configuration. Kernel settings are runtime-only.
     """
@@ -383,15 +384,24 @@ class HierarchicalTokenPooling(BaseTokenPooling):
         self.normalize_embeddings = normalize_embeddings
 
         self.clustering = _WardClustering(distance_threshold)
-        self.use_kernels = True if kernel_config is not None else use_kernels
+        self._inherit_kernel_settings = use_kernels is None and kernel_config is None
+        self.use_kernels = _resolve_use_kernels(use_kernels, kernel_config)
         self.kernel_config = deepcopy(kernel_config)
         self._kernel_device = None
 
-    def _set_kernel_settings(self, use_kernels: bool, kernel_config: KernelConfig | None) -> None:
-        if self.use_kernels is not None or not use_kernels:
+    def on_model_ready(self, model: BaseModel) -> None:
+        self._inherit_model_kernels(model)
+
+    def _inherit_model_kernels(self, model: BaseModel) -> None:
+        if not getattr(self, "_inherit_kernel_settings", self.use_kernels is None):
             return
 
-        self.use_kernels = True
+        kernel_config = getattr(model, "_token_pooling_kernel_config", None)
+        if self._kernel_device is not None and (not model.use_kernels or kernel_config is not None):
+            self.clustering = _WardClustering(self.distance_threshold)
+            self._kernel_device = None
+        self.use_kernels = model.use_kernels
+        self._inherit_kernel_settings = not self.use_kernels
         self.kernel_config = deepcopy(kernel_config)
 
     def _configure_clustering(self, device: torch.device) -> None:

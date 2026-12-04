@@ -8,14 +8,16 @@ and leave more GPU memory available for larger batches.
 
 Sentence Transformers can load kernels from the Hugging Face Hub and use them in
 place of the corresponding operations. You keep using the same encoding, scoring,
-and training APIs. Start with ``use_kernels=True`` to let the library choose its
-default kernels. You only need ``kernel_config`` if you want to choose providers
-yourself.
+and training APIs. With Transformers 5.25.0 or later, compatible kernels are
+installed with Transformers and enabled by default on the torch backend. This
+default applies to the backbone, MaxSim scoring, and Ward pooling. Pass
+``use_kernels=False`` to opt out or set ``USE_HUB_KERNELS=0`` to disable Hub
+kernels globally.
 
 Enabling kernels
 ----------------
 
-Install the optional dependencies:
+With earlier Transformers releases, install the optional dependencies:
 
 .. code-block:: bash
 
@@ -126,7 +128,8 @@ to opt out.
 
 This enables the default
 `sentence-transformers/ward-clustering <https://huggingface.co/kernels/sentence-transformers/ward-clustering>`_
-kernel on the pooler. Alternatively, for standalone pooling of existing embeddings, you can also enable kernels on the pooler itself:
+kernel on the pooler. A standalone pooler follows the same Transformers default.
+You can override it when pooling existing embeddings:
 
 .. code-block:: python
 
@@ -226,8 +229,8 @@ original implementations.
 Reloading a model
 -----------------
 
-Kernel choices are runtime settings. They are not stored in ordinary model
-checkpoints, so enable kernels again when loading:
+Kernel choices are runtime settings. Reloading a checkpoint uses the installed
+Transformers version's default. To override it, pass your settings again:
 
 .. code-block:: python
 
