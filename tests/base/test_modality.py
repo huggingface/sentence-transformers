@@ -5,6 +5,7 @@ import pytest
 import torch
 from jinja2 import Environment
 from PIL import Image
+from transformers import Wav2Vec2FeatureExtractor
 from transformers.video_utils import make_batched_videos
 
 from sentence_transformers.base.modality import (
@@ -729,6 +730,18 @@ class TestParseInputs:
         modality, inputs, extra = self.fmt.parse_inputs(audio_dicts)
         assert modality == "audio"
         assert extra["audio"]["sampling_rate"] == 16000
+
+    @pytest.mark.parametrize("wrapped", [True, False])
+    def test_audio_tensors_match_numpy_arrays(self, wrapped):
+        feature_extractor = Wav2Vec2FeatureExtractor()
+        rng = np.random.default_rng(0)
+        arrays = [rng.standard_normal(length).astype(np.float32) for length in (1600, 3200)]
+        expected = feature_extractor(arrays, sampling_rate=16000, padding=True, return_tensors="pt")
+        tensors = [torch.from_numpy(array) for array in arrays]
+        samples = [{"array": tensor, "sampling_rate": 16000} for tensor in tensors] if wrapped else tensors
+        _, inputs, _ = self.fmt.parse_inputs(samples)
+        result = feature_extractor(inputs["audio"], sampling_rate=16000, padding=True, return_tensors="pt")
+        torch.testing.assert_close(result["input_values"], expected["input_values"])
 
     def test_message_dict_inputs(self):
         messages = [
