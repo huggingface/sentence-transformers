@@ -241,3 +241,24 @@ def test_loading_model2vec() -> None:
     assert embeddings.shape == (2, 256)
     similarity = model.similarity(embeddings[0], embeddings[1])
     assert similarity.item() > 0.7
+
+
+def test_no_silent_truncation_from_tokenizer_json() -> None:
+    """StaticEmbedding must disable truncation loaded from tokenizer.json (issue #4366).
+
+    Popular tokenizers such as all-MiniLM-L6-v2 ship with truncation enabled in
+    tokenizer.json. StaticEmbedding reports max_seq_length as infinity and calls
+    no_padding(); it must also call no_truncation() so long inputs are not
+    silently cut to the tokenizer's max_length.
+    """
+    tokenizer = Tokenizer.from_pretrained("sentence-transformers/all-MiniLM-L6-v2")
+    assert tokenizer.truncation is not None, "precondition: tokenizer.json enables truncation"
+    assert tokenizer.truncation["max_length"] == 128
+
+    model = StaticEmbedding(tokenizer, embedding_dim=32)
+    assert model.tokenizer.truncation is None
+    assert model.max_seq_length == math.inf
+
+    long_text = "word " * 200
+    encodings = model.tokenizer.encode_batch([long_text], add_special_tokens=False)
+    assert len(encodings[0].ids) == 200

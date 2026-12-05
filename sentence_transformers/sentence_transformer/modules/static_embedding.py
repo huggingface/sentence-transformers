@@ -105,6 +105,9 @@ class StaticEmbedding(InputModule):
 
         self.tokenizer: Tokenizer = tokenizer
         self.tokenizer.no_padding()
+        # Disable any truncation that may have been loaded from tokenizer.json.
+        # max_seq_length is reported as infinity; callers should not be silently truncated.
+        self.tokenizer.no_truncation()
 
         # For the model card
         self.base_model = kwargs.get("base_model", None)
