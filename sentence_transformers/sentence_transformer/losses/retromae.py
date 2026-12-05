@@ -113,9 +113,9 @@ class RetroMAELoss(nn.Module):
         Args:
             model (SentenceTransformer): The SentenceTransformer model. It must use a transformer-based first module
                 whose sentence embedding has the same dimension as its token embeddings. CLS pooling is recommended.
-            encoder_mask_ratio (float): Fraction of tokens masked in the encoder input. The paper uses 0.15-0.30.
+            encoder_mask_ratio (float): Fraction of tokens masked in the encoder input. The original implementation defaults to 0.3.
                 Defaults to 0.3.
-            decoder_mask_ratio (float): Fraction of tokens each decoder position cannot see. The paper uses 0.5-0.7.
+            decoder_mask_ratio (float): Fraction of tokens each decoder position cannot see. The original implementation defaults to 0.5.
                 Defaults to 0.5.
             bow_loss_weight (float): Weight of the DupMAE bag-of-words loss. 0 disables it (RetroMAE v1). Defaults to 0.
             decoder_num_heads (int, optional): Attention heads of the decoder layer. Defaults to the encoder's
