@@ -467,7 +467,7 @@ def test_get_embedding_dimension_before_first_forward(splade_bert_tiny_model: Sp
     assert embedding_dimension == model.get_embedding_dimension() == embeddings.shape[-1] == 30522
 
 
-@pytest.mark.parametrize("inference_device", ["cpu", "cuda"], indirect=True)
+@pytest.mark.parametrize("inference_device", ["cpu", "cuda", "mps"], indirect=True)
 def test_batched_intersection(inference_device: str) -> None:
     query = torch.sparse_coo_tensor([[3, 1, 3]], [1.0, 2.0, 3.0], (8,), device=inference_device)
     docs = torch.sparse_coo_tensor(
