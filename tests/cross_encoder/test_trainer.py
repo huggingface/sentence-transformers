@@ -497,6 +497,17 @@ def test_old_fit_callback_receives_primary_score(
     assert (output_path / "modules.json").exists()
 
 
+def test_old_fit_batch_size_larger_than_max_seq_length(reranker_bert_tiny_model: CrossEncoder) -> None:
+    # Regression test: the old_fit collate function used to compare the batch size against max_length
+    model = reranker_bert_tiny_model
+    model.max_seq_length = 8
+    examples = [
+        InputExample(texts=[f"query {idx}", f"a longer passage {idx} " * 10], label=float(idx % 2))
+        for idx in range(16)
+    ]
+    model.old_fit(DataLoader(examples, batch_size=16), epochs=1, warmup_steps=0, show_progress_bar=False)
+
+
 @pytest.mark.parametrize("model_fixture", ["reranker_bert_tiny_model", "multiclass_bert_tiny_model"])
 def test_fit_with_loss_fct(
     model_fixture: str, request: pytest.FixtureRequest, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
