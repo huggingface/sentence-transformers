@@ -266,3 +266,30 @@ def test_truncate_embeddings(embeddings: np.ndarray | torch.Tensor) -> None:
     for dim in (0, -1):
         with pytest.raises(ValueError, match="truncate_dim"):
             truncate_embeddings(embeddings, dim)
+
+
+def test_select_max_active_dims_sparse() -> None:
+    sparse_2d = torch.sparse_coo_tensor(
+        torch.tensor([[0, 0, 0, 1, 1], [0, 2, 3, 1, 3]]),
+        torch.tensor([0.2, -0.9, 0.5, 0.4, -0.8]),
+        (2, 4),
+    )
+    res_2d = select_max_active_dims(sparse_2d, max_active_dims=2)
+    assert res_2d.is_sparse
+    assert res_2d.shape == (2, 4)
+    torch.testing.assert_close(
+        res_2d.to_dense(),
+        torch.tensor([[0.0, 0.0, -0.9, 0.5], [0.0, 0.4, 0.0, -0.8]]),
+    )
+
+    sparse_1d = torch.sparse_coo_tensor(torch.tensor([[0, 2, 3]]), torch.tensor([0.1, -0.7, 0.3]), (4,))
+    res_1d = select_max_active_dims(sparse_1d, max_active_dims=1)
+    assert res_1d.is_sparse
+    torch.testing.assert_close(res_1d.to_dense(), torch.tensor([0.0, 0.0, -0.7, 0.0]))
+
+    sparse_empty = torch.sparse_coo_tensor(
+        torch.empty((2, 0), dtype=torch.long), torch.empty(0), (2, 4)
+    )
+    res_empty = select_max_active_dims(sparse_empty, max_active_dims=2)
+    assert res_empty.is_sparse
+    assert res_empty._nnz() == 0
