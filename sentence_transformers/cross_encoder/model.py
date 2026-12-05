@@ -666,9 +666,11 @@ class CrossEncoder(BaseModel, FitMixin):
 
         if convert_to_tensor:
             if not isinstance(pred_scores, torch.Tensor):
-                pred_scores = torch.tensor([], device="cpu" if use_multi_process else self.device)
+                pred_scores = self._empty_scores("cpu" if use_multi_process else self.device)
         elif convert_to_numpy:
-            pred_scores = pred_scores.float().cpu().numpy() if len(pred_scores) else np.array([])
+            if not isinstance(pred_scores, torch.Tensor):
+                pred_scores = self._empty_scores("cpu" if use_multi_process else self.device)
+            pred_scores = pred_scores.float().cpu().numpy()
         else:
             pred_scores = list(pred_scores)
 
@@ -676,6 +678,14 @@ class CrossEncoder(BaseModel, FitMixin):
             pred_scores = pred_scores[0]
 
         return pred_scores
+
+    def _empty_scores(self, device: str | torch.device) -> torch.Tensor:
+        """Create the result for empty input: ``(0,)`` for single-label models, ``(0, num_labels)`` otherwise.
+
+        The scores are float32, the dtype non-empty scores are upcast to. ``activation_fn`` is not called.
+        """
+        shape = (0,) if self.num_labels == 1 else (0, self.num_labels)
+        return torch.empty(shape, dtype=torch.float32, device=device)
 
     @torch.inference_mode()
     def _inference(
@@ -727,7 +737,7 @@ class CrossEncoder(BaseModel, FitMixin):
 
         pred_scores = [pred_scores[idx] for idx in np.argsort(length_sorted_idx)]
 
-        return torch.stack(pred_scores) if pred_scores else torch.tensor([], device=device)
+        return torch.stack(pred_scores) if pred_scores else self._empty_scores(device)
 
     @cross_encoder_predict_rank_args_decorator
     def rank(

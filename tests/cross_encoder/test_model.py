@@ -384,6 +384,56 @@ def test_empty_predict(reranker_bert_tiny_model: CrossEncoder, convert_to_numpy:
         assert result == []
 
 
+@pytest.mark.parametrize("convert_to_tensor", [False, True])
+@pytest.mark.parametrize(
+    ("model_fixture", "apply_softmax"),
+    [
+        ("reranker_bert_tiny_model", False),
+        ("multiclass_bert_tiny_model", False),
+        ("multiclass_bert_tiny_model", True),
+    ],
+)
+def test_empty_predict_matches_non_empty_shape_and_dtype(
+    model_fixture: str, apply_softmax: bool, convert_to_tensor: bool, request: FixtureRequest
+) -> None:
+    model = request.getfixturevalue(model_fixture)
+    kwargs = {"convert_to_tensor": convert_to_tensor, "apply_softmax": apply_softmax}
+
+    empty_scores = model.predict([], **kwargs)
+    scores = model.predict([["A man is eating pasta.", "A man is eating food."]], **kwargs)
+
+    expected_shape = (0,) if model.num_labels == 1 else (0, model.num_labels)
+    assert empty_scores.shape == expected_shape
+    assert empty_scores.shape[1:] == scores.shape[1:]
+    assert empty_scores.dtype == scores.dtype
+    if convert_to_tensor:
+        assert empty_scores.dtype == torch.float32
+        assert torch.cat([empty_scores, scores]).shape == scores.shape
+    else:
+        assert empty_scores.dtype == np.float32
+        assert np.concatenate([empty_scores, scores]).shape == scores.shape
+
+
+@pytest.mark.parametrize("convert_to_tensor", [False, True])
+def test_empty_predict_does_not_call_activation_fn(
+    multiclass_bert_tiny_model: CrossEncoder, convert_to_tensor: bool
+) -> None:
+    model = multiclass_bert_tiny_model
+
+    def activation_fn(scores: torch.Tensor) -> torch.Tensor:
+        raise AssertionError("activation_fn must not be called for empty input")
+
+    kwargs = {"activation_fn": activation_fn, "convert_to_tensor": convert_to_tensor}
+
+    empty_scores = model.predict([], **kwargs)
+
+    assert empty_scores.shape == (0, model.num_labels)
+    if convert_to_tensor:
+        assert isinstance(empty_scores, torch.Tensor)
+    else:
+        assert isinstance(empty_scores, np.ndarray)
+
+
 @pytest.mark.parametrize("convert_to_tensor", [True, False])
 @pytest.mark.parametrize("convert_to_numpy", [True, False])
 def test_predict_output_types(
