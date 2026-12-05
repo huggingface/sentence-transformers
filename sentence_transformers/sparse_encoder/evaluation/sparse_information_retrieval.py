@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import logging
 from collections import defaultdict
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from typing import TYPE_CHECKING, Any
 
 import torch
@@ -32,7 +32,9 @@ class SparseInformationRetrievalEvaluator(InformationRetrievalEvaluator):
     Args:
         queries (Dict[str, str]): A dictionary mapping query IDs to queries.
         corpus (Dict[str, str]): A dictionary mapping document IDs to documents.
-        relevant_docs (Dict[str, Set[str]]): A dictionary mapping query IDs to a set of relevant document IDs.
+        relevant_docs: For each query ID, a set of relevant document IDs or a mapping of document IDs to
+            finite, non-negative relevance grades. NDCG uses the grades as gains. All other metrics treat
+            positive grades as relevant and zero as irrelevant.
         corpus_chunk_size (int): The size of each chunk of the corpus. Defaults to 50000.
         mrr_at_k (List[int]): A list of integers representing the values of k for MRR calculation. Defaults to [10].
         ndcg_at_k (List[int]): A list of integers representing the values of k for NDCG calculation. Defaults to [10].
@@ -139,7 +141,7 @@ class SparseInformationRetrievalEvaluator(InformationRetrievalEvaluator):
         self,
         queries: dict[str, str],  # qid => query
         corpus: dict[str, str],  # cid => doc
-        relevant_docs: dict[str, set[str]],  # qid => Set[cid]
+        relevant_docs: Mapping[str, set[str] | Mapping[str, float]],
         corpus_chunk_size: int = 50000,
         mrr_at_k: list[int] = [10],
         ndcg_at_k: list[int] = [10],

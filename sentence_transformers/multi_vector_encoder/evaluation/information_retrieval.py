@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from functools import partial
 from typing import TYPE_CHECKING, Any
 
@@ -34,7 +34,9 @@ class MultiVectorInformationRetrievalEvaluator(InformationRetrievalEvaluator):
     Args:
         queries (Dict[str, str]): Mapping of query IDs to query text.
         corpus (Dict[str, str]): Mapping of document IDs to document text.
-        relevant_docs (Dict[str, Set[str]]): Mapping of query ID to the set of relevant document IDs.
+        relevant_docs: For each query ID, a set of relevant document IDs or a mapping of document IDs to
+            finite, non-negative relevance grades. NDCG uses the grades as gains. All other metrics treat
+            positive grades as relevant and zero as irrelevant.
         corpus_chunk_size (int): How many documents to encode and score per round-trip. Larger values
             mean more encoded doc embeddings live in memory at once but fewer encode-pass round-trips.
             Defaults to 5000.
@@ -113,7 +115,7 @@ class MultiVectorInformationRetrievalEvaluator(InformationRetrievalEvaluator):
         self,
         queries: dict[str, SingleInput],
         corpus: dict[str, SingleInput],
-        relevant_docs: dict[str, set[str]],
+        relevant_docs: Mapping[str, set[str] | Mapping[str, float]],
         *,
         corpus_chunk_size: int = 5000,
         chunk_elements: int | None = None,

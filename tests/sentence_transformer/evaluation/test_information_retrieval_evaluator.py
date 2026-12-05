@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from math import log2
 from pathlib import Path
 
 import pytest
@@ -7,6 +8,7 @@ import torch
 
 from sentence_transformers import SentenceTransformer
 from sentence_transformers.sentence_transformer.evaluation import InformationRetrievalEvaluator
+from sentence_transformers.sentence_transformer.modules import BoW
 from sentence_transformers.util import cos_sim
 
 
@@ -265,3 +267,103 @@ def test_metrics(test_data, mock_model, tmp_path: Path):
 def test_information_retrieval_rejects_zero_usable_queries(queries, corpus, relevant_docs) -> None:
     with pytest.raises(ValueError, match="needs at least one query with at least one relevant document"):
         InformationRetrievalEvaluator(queries=queries, corpus=corpus, relevant_docs=relevant_docs)
+
+
+@pytest.fixture
+def bow_model() -> SentenceTransformer:
+    return SentenceTransformer(
+        modules=[BoW(["lithium", "battery", "recycling", "safety"])], similarity_fn_name="dot", device="cpu"
+    )
+
+
+@pytest.mark.parametrize("corpus_chunk_size", [1, 4])
+def test_graded_ndcg_counts_unretrieved_judgments(bow_model: SentenceTransformer, corpus_chunk_size: int) -> None:
+    # In dot-product order: an explicitly irrelevant result, a partial answer, an unjudged
+    # result, and the most relevant answer. Only the first three are retrieved.
+    evaluator = InformationRetrievalEvaluator(
+        queries={"q": "lithium battery recycling"},
+        corpus={
+            "warranty": "lithium battery recycling warranty",
+            "schedule": "battery recycling schedule",
+            "charging": "battery charging guide",
+            "instructions": "take used cells to a collection point",
+        },
+        relevant_docs={"q": {"warranty": 0, "schedule": 1.5, "instructions": 3}},
+        corpus_chunk_size=corpus_chunk_size,
+        accuracy_at_k=[1, 3],
+        precision_recall_at_k=[1, 3],
+        mrr_at_k=[3],
+        ndcg_at_k=[1, 3],
+        map_at_k=[3],
+    )
+    scores = evaluator(bow_model)
+
+    second_rank_gain = 1.5 / log2(3)
+    assert scores == pytest.approx(
+        {
+            "dot_accuracy@1": 0,
+            "dot_accuracy@3": 1,
+            "dot_precision@1": 0,
+            "dot_precision@3": 1 / 3,
+            "dot_recall@1": 0,
+            "dot_recall@3": 1 / 2,
+            "dot_mrr@3": 1 / 2,
+            "dot_ndcg@1": 0,
+            "dot_ndcg@3": second_rank_gain / (3 + second_rank_gain),
+            "dot_map@3": 1 / 4,
+        }
+    )
+
+
+@pytest.mark.parametrize("scale", [1, 5.5e307], ids=["ordinary", "large-finite-gains"])
+def test_graded_order_distinguishes_two_positive_results(bow_model: SentenceTransformer, scale: float) -> None:
+    def evaluate(query: str) -> dict[str, float]:
+        evaluator = InformationRetrievalEvaluator(
+            queries={"q": query},
+            corpus={"guide": "lithium battery recycling", "notice": "lithium battery safety"},
+            relevant_docs={"q": {"guide": 3 * scale, "notice": scale}},
+            ndcg_at_k=[1, 2],
+        )
+        return evaluator(bow_model)
+
+    best_first = evaluate("battery recycling")
+    best_second = evaluate("battery safety")
+
+    assert best_first["dot_ndcg@1"] == best_first["dot_ndcg@2"] == 1.0
+    assert best_second["dot_ndcg@1"] == pytest.approx(1 / 3)
+    assert best_second["dot_ndcg@2"] == pytest.approx((1 + 3 / log2(3)) / (3 + 1 / log2(3)))
+    for metric in best_first:
+        if "ndcg" not in metric:
+            assert best_first[metric] == best_second[metric]
+
+
+def test_graded_binary_gains_match_sets_in_mixed_queries(bow_model: SentenceTransformer) -> None:
+    queries = {"recycle": "battery recycling", "hazards": "battery safety", "unjudged": "lithium"}
+    corpus = {"guide": "battery recycling", "notice": "battery safety"}
+    binary = {"recycle": {"guide"}, "hazards": {"notice"}}
+    mixed = {"recycle": {"guide": 1, "notice": 0}, "hazards": {"notice"}, "unjudged": {"guide": 0}}
+
+    baseline = InformationRetrievalEvaluator(queries, corpus, binary)(bow_model)
+    assert InformationRetrievalEvaluator(queries, corpus, mixed)(bow_model) == baseline
+
+
+@pytest.mark.parametrize("judgments", [{}, {"guide": 0}])
+def test_graded_queries_require_some_positive_gain(judgments: dict[str, int]) -> None:
+    with pytest.raises(ValueError, match="needs at least one query with at least one relevant document"):
+        InformationRetrievalEvaluator(
+            queries={"q": "battery safety"},
+            corpus={"guide": "battery transport guide"},
+            relevant_docs={"q": judgments},
+        )
+
+
+@pytest.mark.parametrize("score", [-1, float("nan"), float("inf"), "2"], ids=["negative", "nan", "inf", "string"])
+def test_graded_invalid_score_identifies_the_judgment(score: float | str) -> None:
+    with pytest.raises(ValueError, match="finite, non-negative") as exc:
+        InformationRetrievalEvaluator(
+            queries={"disposal": "how do I recycle a battery"},
+            corpus={"guide": "recycling instructions"},
+            relevant_docs={"disposal": {"guide": score}},
+        )
+    assert "disposal" in str(exc.value)
+    assert "guide" in str(exc.value)

@@ -2,8 +2,10 @@ from __future__ import annotations
 
 import json
 import logging
+import math
 import os
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
+from numbers import Real
 from typing import TYPE_CHECKING
 
 import numpy as np
@@ -31,7 +33,11 @@ class InformationRetrievalEvaluator(BaseEvaluator):
     Args:
         queries (Dict[str, str]): A dictionary mapping query IDs to queries.
         corpus (Dict[str, str]): A dictionary mapping document IDs to documents.
-        relevant_docs (Dict[str, Set[str]]): A dictionary mapping query IDs to a set of relevant document IDs.
+        relevant_docs: A mapping from each query ID to a set of relevant document IDs or a mapping of document IDs
+            to finite, non-negative relevance grades. NDCG uses each grade as its gain and normalizes against the
+            ideal ranking of all judged documents for that query, including documents missing from the results.
+            Set members have gain 1. The other metrics count documents with positive gain as relevant.
+            Queries without any relevant documents are skipped.
         corpus_chunk_size (int): The size of each chunk of the corpus. Defaults to 50000.
         mrr_at_k (List[int]): A list of integers representing the values of k for MRR calculation. Defaults to [10].
         ndcg_at_k (List[int]): A list of integers representing the values of k for NDCG calculation. Defaults to [10].
@@ -126,7 +132,7 @@ class InformationRetrievalEvaluator(BaseEvaluator):
         self,
         queries: dict[str, SingleInput],  # qid => query
         corpus: dict[str, SingleInput],  # cid => doc
-        relevant_docs: dict[str, set[str]],  # qid => Set[cid]
+        relevant_docs: Mapping[str, set[str] | Mapping[str, float]],
         corpus_chunk_size: int = 50000,
         mrr_at_k: list[int] = [10],
         ndcg_at_k: list[int] = [10],
@@ -149,8 +155,19 @@ class InformationRetrievalEvaluator(BaseEvaluator):
         super().__init__()
         self.queries_ids = []
         for qid in queries:
-            if qid in relevant_docs and len(relevant_docs[qid]) > 0:
-                self.queries_ids.append(qid)
+            judgments = relevant_docs.get(qid)
+            if judgments is None or len(judgments) == 0:
+                continue
+            if isinstance(judgments, Mapping):
+                for doc_id, grade in judgments.items():
+                    if not isinstance(grade, Real) or not 0 <= grade < math.inf:
+                        raise ValueError(
+                            f"Expected a finite, non-negative relevance grade for query {qid!r}, "
+                            f"document {doc_id!r}, got {grade!r}."
+                        )
+                if not any(judgments.values()):
+                    continue
+            self.queries_ids.append(qid)
         if not self.queries_ids:
             raise ValueError(
                 "InformationRetrievalEvaluator needs at least one query with at least one relevant document."
@@ -454,6 +471,7 @@ class InformationRetrievalEvaluator(BaseEvaluator):
         MRR = {k: 0 for k in self.mrr_at_k}
         ndcg = {k: [] for k in self.ndcg_at_k}
         AveP_at_k = {k: [] for k in self.map_at_k}
+        max_ndcg_k = max(self.ndcg_at_k, default=0)
 
         # Compute scores on results
         for query_itr in range(len(queries_result_list)):
@@ -461,42 +479,43 @@ class InformationRetrievalEvaluator(BaseEvaluator):
 
             # Sort scores in descending order, breaking ties by ascending corpus_id
             top_hits = sorted(queries_result_list[query_itr], key=lambda x: (-x["score"], x["corpus_id"]))
-            query_relevant_docs = self.relevant_docs[query_id]
+            judgments = self.relevant_docs[query_id]
+            if isinstance(judgments, Mapping):
+                ranked_grades = [judgments.get(hit["corpus_id"], 0) for hit in top_hits]
+                relevant_hits = [grade > 0 for grade in ranked_grades]
+                ideal_grades = sorted((grade for grade in judgments.values() if grade > 0), reverse=True)
+                num_relevant = len(ideal_grades)
+                # A common scale cancels in NDCG and keeps the DCG sums in range.
+                max_grade = ideal_grades[0]
+                ranked_gains = [grade / max_grade for grade in ranked_grades[:max_ndcg_k]]
+                ideal_gains = [grade / max_grade for grade in ideal_grades[:max_ndcg_k]]
+            else:
+                relevant_hits = [hit["corpus_id"] in judgments for hit in top_hits]
+                ranked_gains = relevant_hits
+                num_relevant = len(judgments)
+                ideal_gains = [1] * min(num_relevant, max_ndcg_k)
 
             # Accuracy@k - We count the result correct, if at least one relevant doc is across the top-k documents
             for k_val in self.accuracy_at_k:
-                for hit in top_hits[0:k_val]:
-                    if hit["corpus_id"] in query_relevant_docs:
-                        num_hits_at_k[k_val] += 1
-                        break
+                if any(relevant_hits[:k_val]):
+                    num_hits_at_k[k_val] += 1
 
             # Precision and Recall@k
             for k_val in self.precision_recall_at_k:
-                num_correct = 0
-                for hit in top_hits[0:k_val]:
-                    if hit["corpus_id"] in query_relevant_docs:
-                        num_correct += 1
-
+                num_correct = sum(relevant_hits[:k_val])
                 precisions_at_k[k_val].append(num_correct / k_val)
-                recall_at_k[k_val].append(num_correct / len(query_relevant_docs))
+                recall_at_k[k_val].append(num_correct / num_relevant)
 
             # MRR@k
             for k_val in self.mrr_at_k:
-                for rank, hit in enumerate(top_hits[0:k_val]):
-                    if hit["corpus_id"] in query_relevant_docs:
+                for rank, is_relevant in enumerate(relevant_hits[:k_val]):
+                    if is_relevant:
                         MRR[k_val] += 1.0 / (rank + 1)
                         break
 
             # NDCG@k
             for k_val in self.ndcg_at_k:
-                predicted_relevance = [
-                    1 if top_hit["corpus_id"] in query_relevant_docs else 0 for top_hit in top_hits[0:k_val]
-                ]
-                true_relevances = [1] * len(query_relevant_docs)
-
-                ndcg_value = self.compute_dcg_at_k(predicted_relevance, k_val) / self.compute_dcg_at_k(
-                    true_relevances, k_val
-                )
+                ndcg_value = self.compute_dcg_at_k(ranked_gains, k_val) / self.compute_dcg_at_k(ideal_gains, k_val)
                 ndcg[k_val].append(ndcg_value)
 
             # MAP@k
@@ -504,11 +523,11 @@ class InformationRetrievalEvaluator(BaseEvaluator):
                 num_correct = 0
                 sum_precisions = 0
 
-                for rank, hit in enumerate(top_hits[0:k_val]):
-                    if hit["corpus_id"] in query_relevant_docs:
+                for rank, is_relevant in enumerate(relevant_hits[:k_val]):
+                    if is_relevant:
                         num_correct += 1
                         sum_precisions += num_correct / (rank + 1)
-                avg_precision = sum_precisions / min(k_val, len(query_relevant_docs))
+                avg_precision = sum_precisions / min(k_val, num_relevant)
                 AveP_at_k[k_val].append(avg_precision)
 
         # Compute averages

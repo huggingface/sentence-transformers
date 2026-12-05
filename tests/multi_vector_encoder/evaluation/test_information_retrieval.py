@@ -44,6 +44,25 @@ def test_information_retrieval_evaluator(mve_bert_tiny_model: MultiVectorEncoder
     assert 0.0 <= results[evaluator.primary_metric] <= 1.0
 
 
+def test_graded_relevance_with_maxsim(word_embeddings_model) -> None:
+    from sentence_transformers.sentence_transformer.modules import Normalize
+
+    model = MultiVectorEncoder(
+        modules=[word_embeddings_model[0], Normalize(module_input_name="token_embeddings")], device="cpu"
+    )
+    evaluator = MultiVectorInformationRetrievalEvaluator(
+        queries={"q": "hello world"},
+        corpus={"literal": "hello world", "related": "hello"},
+        relevant_docs={"q": {"literal": 1, "related": 3}},
+        ndcg_at_k=[1],
+        precision_recall_at_k=[1],
+    )
+    metrics = evaluator(model)
+    # Both query tokens have an exact match in the lower-graded document.
+    assert metrics["maxsim_ndcg@1"] == pytest.approx(1 / 3)
+    assert metrics["maxsim_recall@1"] == 0.5
+
+
 def test_information_retrieval_evaluator_rejects_xtr_scoring() -> None:
     """XTR's global top-k is incompatible with the evaluator's per-chunk corpus scoring, so an XTR
     scorer in ``score_functions`` must raise at construction rather than emit per-chunk-wrong metrics.
