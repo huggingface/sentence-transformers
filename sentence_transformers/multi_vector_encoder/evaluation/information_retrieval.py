@@ -12,6 +12,7 @@ from sentence_transformers.multi_vector_encoder.evaluation.utils import pooling_
 from sentence_transformers.multi_vector_encoder.modules import BaseTokenPooling
 from sentence_transformers.sentence_transformer.evaluation.information_retrieval import (
     InformationRetrievalEvaluator,
+    _score_function_name,
 )
 from sentence_transformers.util.similarity import SimilarityFunction
 
@@ -185,7 +186,11 @@ class MultiVectorInformationRetrievalEvaluator(InformationRetrievalEvaluator):
         # Resolve from similarity_fn_name instead of taking bare model.similarity, so that an explicit
         # chunk_elements bounds the scoring intermediate. Without one, maxsim's default element budget
         # bounds it on its own.
-        name = self.main_score_function.value if self.main_score_function is not None else model.similarity_fn_name
+        name = (
+            _score_function_name(self.main_score_function)
+            if self.main_score_function is not None
+            else model.similarity_fn_name
+        )
         scoring_fn: Callable[..., Tensor] = SimilarityFunction.to_similarity_fn(name)
         if self.chunk_elements is not None:
             scoring_fn = partial(scoring_fn, chunk_elements=self.chunk_elements)
