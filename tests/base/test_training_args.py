@@ -67,6 +67,17 @@ def test_checkpointing_cli_arguments(name, value, expected):
     assert args.gradient_checkpointing_kwargs == {"use_reentrant": False}
 
 
+@pytest.mark.parametrize(
+    "value, expected", [("64", 64), ('{"query": 32, "document": 256}', {"query": 32, "document": 256})]
+)
+def test_max_length_cli_arguments(value, expected):
+    parser = HfArgumentParser(MultiVectorEncoderTrainingArguments)
+    (args,) = parser.parse_args_into_dataclasses(
+        ["--output_dir", "unused", "--report_to", "none", "--max_length", value]
+    )
+    assert args.max_length == expected
+
+
 @pytest.mark.parametrize("name", ["activation_checkpointing_kwargs", "gradient_checkpointing_kwargs"])
 @pytest.mark.parametrize("value", [{"use_reentrant": False}, '{"use_reentrant": false}', {}])
 def test_checkpointing_kwargs(name, value):
