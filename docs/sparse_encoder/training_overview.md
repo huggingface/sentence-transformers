@@ -613,7 +613,7 @@ Sometimes you don't have the required evaluation data to prepare one of these ev
             anchors=eval_dataset["anchor"],
             positives=eval_dataset["positive"],
             negatives=eval_dataset["negative"],
-            main_distance_function=SimilarityFunction.DOT,
+            main_similarity_function=SimilarityFunction.DOT,
             name="all-nli-dev",
         )
         # You can run evaluation like so:
