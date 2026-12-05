@@ -45,6 +45,10 @@ See **[CT_In-Batch_Negatives](CT_In-Batch_Negatives/README.md)** for more inform
 
 BERT showed that Masked Language Model (MLM) is a powerful pre-training approach. It is advisable to first run MLM a large dataset from your domain before you do fine-tuning. See **[MLM](MLM/README.md)** for more information and training examples.
 
+## RetroMAE
+
+[RetroMAE](https://huggingface.co/papers/2205.12035) pre-trains the sentence embedding of an encoder (e.g. for retrieval) by asking a tiny decoder to reconstruct the text from it. See **[RetroMAE](RetroMAE/README.md)** for more information and training examples.
+
 ## GenQ
 
 In our paper [BEIR: A Heterogeneous Benchmark for Zero-shot Evaluation of Information Retrieval Models](https://huggingface.co/papers/2104.08663) we present a method to learn a semantic search method by generating queries for given passages. This method has been improved in [GPL: Generative Pseudo Labeling for Unsupervised Domain Adaptation of Dense Retrieval](https://huggingface.co/papers/2112.07577).
