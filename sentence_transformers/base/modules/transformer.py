@@ -872,6 +872,9 @@ class Transformer(InputModule):
         self.backend = backend
         self.do_lower_case = do_lower_case
         self._prompt_length_mapping = {}
+        # Unpadded prompt-only ids, keyed like ``_prompt_length_mapping``. Used to shorten that
+        # length when concatenation merges the prompt and the text into one token.
+        self._prompt_input_ids_mapping: dict[Any, tuple[int, ...] | None] = {}
         self._method_signature_cache: dict[str, set[str]] = {}
         self._chat_template_suffix_cache: dict[Any, list[int]] = {}
         # Per-task max-length overrides applied to the text modality. When ``task`` reaches
@@ -1296,6 +1299,8 @@ class Transformer(InputModule):
         Returns:
             Dictionary containing preprocessed tensors with a ``modality`` key indicating the
             input type and optionally a ``prompt_length`` key for prompt-aware pooling.
+            ``prompt_length`` is an int when every row excludes the same number of tokens, and a
+            1-D tensor when tokenization merged the prompt into the text on only some rows.
         """
         if not inputs:
             return {}
@@ -1447,6 +1452,18 @@ class Transformer(InputModule):
                 chat_template_kwargs=chat_template_kwargs,
             )
         processor_output.pop("labels", None)  # ST uses its own losses without these labels
+
+        # Do this before flattening packs the rows into one sequence. The prompt-only length
+        # counts tokens of the prompt by itself; concatenation can merge the last prompt piece
+        # with the first text piece, and that shared token has to stay in the pool.
+        if prompt_length is not None and prompt:
+            prompt_length = self._prompt_lengths_from_common_prefix(
+                prompt,
+                prompt_length,
+                processor_output.get("input_ids"),
+                processor_output.get("attention_mask"),
+                **kwargs,
+            )
 
         if modality == "message" and ("pixel_values" in processor_output or "video_grid_thw" in processor_output):
             num_images, num_videos = _count_media_per_sample(processor_inputs["message"])
@@ -2236,24 +2253,113 @@ class Transformer(InputModule):
             ids = ids[0]
         return ids
 
+    def _prompt_length_cache_key(self, prompt: str, kwargs: dict[str, Any]) -> tuple[Any, ...]:
+        """Cache key for a prompt length. ``task`` is omitted: see :meth:`_get_prompt_length`."""
+        filtered = {key: value for key, value in kwargs.items() if key != "task"}
+        return (prompt, *sorted(filtered.items()))
+
+    def _real_token_rows(self, input_ids: Any, attention_mask: Any) -> list[list[int]] | None:
+        """Token ids per row, with padding removed. None when the layout is not a text batch."""
+        if isinstance(input_ids, torch.Tensor):
+            if input_ids.ndim == 1:
+                input_ids = input_ids.unsqueeze(0)
+            if input_ids.ndim != 2:
+                return None
+            mask = attention_mask if isinstance(attention_mask, torch.Tensor) else None
+            if mask is not None:
+                if mask.ndim == 1:
+                    mask = mask.unsqueeze(0)
+                if mask.shape != input_ids.shape:
+                    mask = None
+            rows: list[list[int]] = []
+            for index in range(input_ids.shape[0]):
+                row = input_ids[index]
+                if mask is not None:
+                    row = row[mask[index].bool()]
+                rows.append([int(token_id) for token_id in row.tolist()])
+            return rows
+
+        if isinstance(input_ids, list):
+            if not input_ids:
+                return []
+            if isinstance(input_ids[0], int):
+                return [[int(token_id) for token_id in input_ids]]
+            if isinstance(input_ids[0], list):
+                rows = []
+                for row in input_ids:
+                    if not isinstance(row, list) or not all(isinstance(token_id, int) for token_id in row):
+                        return None
+                    rows.append([int(token_id) for token_id in row])
+                return rows
+        return None
+
+    def _prompt_lengths_from_common_prefix(
+        self,
+        prompt: str,
+        prompt_length: int,
+        input_ids: Any,
+        attention_mask: Any,
+        **kwargs: Any,
+    ) -> int | torch.Tensor:
+        """Leading token count to treat as the prompt on each row.
+
+        The prompt is concatenated onto the text before tokenization, so WordPiece or BPE can
+        merge the two into one token. The prompt-only length then reaches into the text and
+        pooling drops it. The tokens that are actually the prompt are the common prefix of the
+        prompt-only ids and that row, and never more than ``prompt_length`` (the trailing
+        special token that also closes the text stays out of the count).
+
+        Returns an int when every row agrees, which is the historical shape, and a 1-D long
+        tensor when fusion makes the length differ inside the batch.
+        """
+        cache_key = self._prompt_length_cache_key(prompt, kwargs)
+        prompt_ids = self._prompt_input_ids_mapping.get(cache_key)
+        if not prompt_ids:
+            self._get_prompt_length(prompt, **kwargs)
+            prompt_ids = self._prompt_input_ids_mapping.get(cache_key)
+        if not prompt_ids:
+            return prompt_length
+
+        rows = self._real_token_rows(input_ids, attention_mask)
+        if not rows:
+            return prompt_length
+
+        lengths: list[int] = []
+        for row in rows:
+            common = 0
+            for prompt_id, row_id in zip(prompt_ids, row):
+                if prompt_id != row_id:
+                    break
+                common += 1
+            lengths.append(min(common, prompt_length))
+
+        if all(length == lengths[0] for length in lengths):
+            return lengths[0]
+        return torch.tensor(lengths, dtype=torch.long)
+
     def _get_prompt_length(self, prompt: str, **kwargs) -> int | None:
         """Return the length of the prompt in tokens, excluding any trailing special token.
 
+        This is the prompt tokenized on its own. :meth:`preprocess` may report a shorter
+        per-row length when concatenation merges the prompt and the text into one token.
+        See :meth:`_prompt_lengths_from_common_prefix`.
+
         Returns None if the processor does not produce ``input_ids``.
         """
-        # TODO: Perhaps mirror the _chat_template_suffix_ids implementation with 2 forwards and then checking the common prefix
         # The prompt is measured under plain tokenization: with the task kept, query expansion would pad
         # the lone prompt to the expansion length and report that width instead of the prompt's own size.
         # Task is also excluded from the cache key so the same prompt is measured once across tasks.
-        kwargs = {key: value for key, value in kwargs.items() if key != "task"}
-        cache_key = (prompt, *sorted(kwargs.items()))
+        filtered = {key: value for key, value in kwargs.items() if key != "task"}
+        cache_key = (prompt, *sorted(filtered.items()))
         if cache_key in self._prompt_length_mapping:
             return self._prompt_length_mapping[cache_key]
 
-        tokenized_prompt = self.preprocess([prompt], **kwargs)
+        tokenized_prompt = self.preprocess([prompt], **filtered)
         if "input_ids" not in tokenized_prompt:
             self._prompt_length_mapping[cache_key] = None
+            self._prompt_input_ids_mapping[cache_key] = None
             return None
+        prompt_ids = self._real_token_rows(tokenized_prompt["input_ids"], tokenized_prompt.get("attention_mask"))
         prompt_length = tokenized_prompt["input_ids"].shape[-1]
         # If the tokenizer adds a trailing special token (EOS, SEP, etc.), exclude it from the prompt length
         tokenizer = self.tokenizer
@@ -2261,6 +2367,7 @@ class Transformer(InputModule):
         if tokenizer is not None and hasattr(tokenizer, "all_special_ids") and last_token in tokenizer.all_special_ids:
             prompt_length -= 1
         self._prompt_length_mapping[cache_key] = prompt_length
+        self._prompt_input_ids_mapping[cache_key] = tuple(prompt_ids[0]) if prompt_ids else None
         return prompt_length
 
     def _load_config(

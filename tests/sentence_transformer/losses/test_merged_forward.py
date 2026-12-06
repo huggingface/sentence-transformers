@@ -256,6 +256,22 @@ def test_merge_treats_tensor_prompt_lengths_as_metadata() -> None:
     assert int(merged["prompt_length"][0]) == 3
 
 
+def test_merge_concatenates_distinct_per_row_prompt_lengths() -> None:
+    """Per-row lengths that differ inside a column have to follow the rows into a merged batch.
+
+    Pooling applies one entry per row. Keeping a single copy of ``[1, 2]`` would describe only
+    the first column after the rows are concatenated.
+    """
+    left = {**_text_column(4, seed=1), "prompt_length": torch.tensor([1, 2])}
+    right = {**_text_column(4, seed=2), "prompt_length": torch.tensor([1, 2])}
+    merged = merge_feature_batches([left, right])
+    assert merged is not None
+    assert merged["prompt_length"].tolist() == [1, 2, 1, 2]
+
+    different = {**_text_column(4, seed=3), "prompt_length": torch.tensor([1, 3])}
+    assert merge_feature_batches([left, different]) is None
+
+
 @pytest.mark.parametrize(
     ("build_loss", "build_labels"),
     [
