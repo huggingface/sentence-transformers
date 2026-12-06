@@ -415,23 +415,90 @@ def test_empty_predict_matches_non_empty_shape_and_dtype(
 
 
 @pytest.mark.parametrize("convert_to_tensor", [False, True])
-def test_empty_predict_does_not_call_activation_fn(
+def test_empty_predict_dtype_with_float64_default_dtype(
+    multiclass_bert_tiny_model: CrossEncoder, convert_to_tensor: bool
+) -> None:
+    model = multiclass_bert_tiny_model
+    default_dtype = torch.get_default_dtype()
+    torch.set_default_dtype(torch.float64)
+    try:
+        empty_scores = model.predict([], convert_to_tensor=convert_to_tensor)
+        scores = model.predict(
+            [["A man is eating pasta.", "A man is eating food."]], convert_to_tensor=convert_to_tensor
+        )
+    finally:
+        torch.set_default_dtype(default_dtype)
+
+    assert empty_scores.dtype == scores.dtype
+
+
+@pytest.mark.parametrize("convert_to_tensor", [False, True])
+def test_empty_predict_with_activation_that_fails_on_empty_input(
     multiclass_bert_tiny_model: CrossEncoder, convert_to_tensor: bool
 ) -> None:
     model = multiclass_bert_tiny_model
 
     def activation_fn(scores: torch.Tensor) -> torch.Tensor:
-        raise AssertionError("activation_fn must not be called for empty input")
+        if scores.numel() == 0:
+            raise RuntimeError("cannot normalize an empty batch")
+        return scores / scores.max()
 
     kwargs = {"activation_fn": activation_fn, "convert_to_tensor": convert_to_tensor}
 
     empty_scores = model.predict([], **kwargs)
+    scores = model.predict([["A man is eating pasta.", "A man is eating food."]], **kwargs)
 
-    assert empty_scores.shape == (0, model.num_labels)
+    assert empty_scores.shape == (0,)
+    assert scores.shape == (1, model.num_labels)
     if convert_to_tensor:
         assert isinstance(empty_scores, torch.Tensor)
     else:
         assert isinstance(empty_scores, np.ndarray)
+
+
+@pytest.mark.parametrize("activation_fn", [lambda scores: scores.mean(dim=0), lambda scores: scores.sum()])
+def test_empty_predict_with_row_reducing_activation_stays_empty(
+    multiclass_bert_tiny_model: CrossEncoder, activation_fn: Callable
+) -> None:
+    empty_scores = multiclass_bert_tiny_model.predict([], activation_fn=activation_fn, convert_to_tensor=True)
+
+    assert empty_scores.shape == (0,)
+
+
+@pytest.mark.parametrize("convert_to_tensor", [False, True])
+def test_empty_predict_with_shape_changing_activation_concatenates(
+    multiclass_bert_tiny_model: CrossEncoder, convert_to_tensor: bool
+) -> None:
+    model = multiclass_bert_tiny_model
+    act = lambda scores: scores.mean(dim=-1)
+    kwargs = {"activation_fn": act, "convert_to_tensor": convert_to_tensor}
+
+    empty_scores = model.predict([], **kwargs)
+    scores = model.predict([["A man is eating pasta.", "A man is eating food."]], **kwargs)
+
+    assert empty_scores.shape == (0,)
+    if convert_to_tensor:
+        assert torch.cat([empty_scores, scores]).shape == (1,)
+    else:
+        assert np.concatenate([empty_scores, scores]).shape == (1,)
+
+
+@pytest.mark.parametrize("convert_to_tensor", [False, True])
+@pytest.mark.parametrize("activation_fn", [torch.nn.Sigmoid(), torch.sigmoid])
+def test_empty_predict_with_sigmoid_activation_keeps_class_dimension(
+    multiclass_bert_tiny_model: CrossEncoder, convert_to_tensor: bool, activation_fn: Callable
+) -> None:
+    model = multiclass_bert_tiny_model
+    kwargs = {"activation_fn": activation_fn, "convert_to_tensor": convert_to_tensor}
+
+    empty_scores = model.predict([], **kwargs)
+    scores = model.predict([["A man is eating pasta.", "A man is eating food."]], **kwargs)
+
+    assert empty_scores.shape == (0, model.num_labels)
+    if convert_to_tensor:
+        assert torch.cat([empty_scores, scores]).shape == scores.shape
+    else:
+        assert np.concatenate([empty_scores, scores]).shape == scores.shape
 
 
 @pytest.mark.parametrize("convert_to_tensor", [True, False])
