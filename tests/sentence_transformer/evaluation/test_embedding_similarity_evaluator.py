@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import numpy as np
 import pytest
+from scipy.stats import ConstantInputWarning
 
 from sentence_transformers import SentenceTransformer
 from sentence_transformers.sentence_transformer.evaluation import EmbeddingSimilarityEvaluator
@@ -63,6 +64,29 @@ def test_embedding_similarity_evaluator_shared_quantization_ranges(precision: st
     )
 
     assert reversed_evaluator(model) == pytest.approx(metrics)
+
+
+@pytest.mark.parametrize("similarities", [["cosine", "manhattan"], ["manhattan", "cosine"], ["cosine", "dot"]])
+def test_embedding_similarity_evaluator_max_ignores_undefined_correlations(similarities: list[str]) -> None:
+    model = SentenceTransformer(modules=[BoW(["apple", "banana", "orange", "plum"])], device="cpu")
+    evaluator = EmbeddingSimilarityEvaluator(
+        sentences1=["apple", "apple banana", "apple banana orange"],
+        sentences2=["plum"] * 3,
+        scores=[3.0, 2.0, 1.0],
+        similarity_fn_names=similarities,
+        write_csv=False,
+    )
+
+    # Every pair has zero cosine similarity, while the Manhattan distances vary.
+    with pytest.warns(ConstantInputWarning):
+        metrics = evaluator(model)
+
+    for correlation in ("pearson", "spearman"):
+        assert np.isnan(metrics[f"{correlation}_cosine"])
+        if "manhattan" in similarities:
+            assert metrics[f"{correlation}_max"] == pytest.approx(1.0)
+        else:
+            assert np.isnan(metrics[f"{correlation}_max"])
 
 
 @pytest.mark.parametrize("evaluator_cls", [EmbeddingSimilarityEvaluator, SparseEmbeddingSimilarityEvaluator])
