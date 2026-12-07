@@ -198,10 +198,12 @@ def test_csr_encode_does_not_update_dead_feature_stats(csr_bert_tiny_model: Spar
     )
 
 
-def test_csr_4k_latents_contain_the_k_latents() -> None:
-    # Masking the dead latents for the auxiliary loss must not leak into the 4k latents
+@pytest.mark.parametrize(("k", "k_aux"), [(4, 32), (32, 128)])
+def test_csr_4k_latents_contain_the_k_latents(k: int, k_aux: int) -> None:
+    # Masking the dead latents for the auxiliary loss must not leak into the 4k latents.
+    # 4 * k and k_aux may exceed the 64 latents, in which case every latent is kept.
     torch.manual_seed(0)
-    module = SparseAutoEncoder(input_dim=16, hidden_dim=64, k=4, k_aux=32)
+    module = SparseAutoEncoder(input_dim=16, hidden_dim=64, k=k, k_aux=k_aux)
     module.train()
 
     features = module({"sentence_embedding": torch.randn(8, 16)})
@@ -214,6 +216,18 @@ def test_csr_4k_latents_contain_the_k_latents() -> None:
     assert torch.equal(
         features["sentence_embedding_encoded"], module.encode_pre_act(features["sentence_embedding_backbone"])
     )
+
+
+def test_csr_max_active_dims_above_hidden_dim_keeps_every_latent() -> None:
+    torch.manual_seed(0)
+    module = SparseAutoEncoder(input_dim=16, hidden_dim=64, k=4)
+    embeddings = torch.randn(8, 16)
+
+    with torch.inference_mode():
+        every_latent = module({"sentence_embedding": embeddings}, max_active_dims=64)["sentence_embedding"]
+        above_hidden_dim = module({"sentence_embedding": embeddings}, max_active_dims=65)["sentence_embedding"]
+
+    assert torch.equal(above_hidden_dim, every_latent)
 
 
 def test_csr_pickle_roundtrip() -> None:
