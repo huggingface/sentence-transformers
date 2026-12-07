@@ -924,9 +924,11 @@ class Transformer(InputModule):
                 and hasattr(self.config, "max_position_embeddings")
                 and self.config.max_position_embeddings != -1
             ):
-                self.tokenizer.model_max_length = min(
-                    self.tokenizer.model_max_length, self.config.max_position_embeddings
-                )
+                max_positions = self.config.max_position_embeddings
+                # RoBERTa-family models number positions from padding_idx + 1, so fewer tokens fit
+                if self.backend == "torch":
+                    max_positions -= self._infer_flatten_position_offset()
+                self.tokenizer.model_max_length = min(self.tokenizer.model_max_length, max_positions)
 
             if do_lower_case:
                 # NOTE: All Transformers v5 tokenizers are fast tokenizers, but we keep the v4 branch for compatibility
