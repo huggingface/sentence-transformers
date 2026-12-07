@@ -39,6 +39,29 @@ def test_semantic_search() -> None:
             assert np.abs(hits[qid][hit_num]["score"] - cos_scores_values[qid][hit_num]) < 0.001
 
 
+@pytest.mark.parametrize("corpus_chunk_size", [1, 2, 3, 4, 5, 6, 100])
+def test_semantic_search_ties_do_not_depend_on_corpus_chunk_size(corpus_chunk_size: int) -> None:
+    # Documents 1, 3, 4 and 5 tie for the best score; tied hits are ranked by corpus_id
+    corpus = torch.tensor([[0.0, 1.0], [1.0, 0.0], [0.5, 0.5], [1.0, 0.0], [1.0, 0.0], [1.0, 0.0]])
+    query = torch.tensor([[1.0, 0.0]])
+    hits = semantic_search(query, corpus, top_k=3, corpus_chunk_size=corpus_chunk_size)
+    assert [hit["corpus_id"] for hit in hits[0]] == [1, 3, 4]
+
+
+def test_semantic_search_ties_with_untied_queries() -> None:
+    # The first query ties documents 0, 2 and 3 at the cutoff; the second has no ties
+    corpus = torch.tensor([[1.0, 0.0], [0.0, 1.0], [1.0, 0.0], [1.0, 0.0], [0.6, 0.8]])
+    queries = torch.tensor([[1.0, 0.0], [0.0, 1.0]])
+    hits = semantic_search(queries, corpus, top_k=2, corpus_chunk_size=3)
+    assert [(hit["corpus_id"], round(hit["score"], 4)) for hit in hits[0]] == [(0, 1.0), (2, 1.0)]
+    assert [(hit["corpus_id"], round(hit["score"], 4)) for hit in hits[1]] == [(1, 1.0), (4, 0.8)]
+
+
+def test_semantic_search_top_k_zero() -> None:
+    corpus = torch.tensor([[1.0, 0.0], [1.0, 0.0]])
+    assert semantic_search(torch.tensor([[1.0, 0.0]]), corpus, top_k=0) == [[]]
+
+
 @pytest.mark.parametrize(
     "query_format", ["tensor", "numpy", "tensor_list", "numpy_list", "single_tensor", "single_numpy"]
 )

@@ -4,7 +4,6 @@ import heapq
 import logging
 from collections.abc import Callable
 from itertools import islice
-from operator import itemgetter
 from typing import TYPE_CHECKING
 
 import numpy as np
@@ -241,18 +240,33 @@ def semantic_search(
                 cos_scores = score_function(query_chunk, corpus_chunk)
 
             # Get top-k scores
+            num_docs = cos_scores.shape[1]
+            chunk_top_k = min(top_k, num_docs)
             cos_scores_top_k_values, cos_scores_top_k_idx = torch.topk(
-                cos_scores, min(top_k, len(cos_scores[0])), dim=1, largest=True, sorted=False
+                cos_scores, chunk_top_k, dim=1, largest=True, sorted=False
             )
+            # torch.topk breaks score ties arbitrarily. Rows with ties at the top_k-th score are reselected
+            # under the (-score, corpus_id) order used for the final ranking, so equal scores are ranked by
+            # corpus_id whatever the corpus_chunk_size.
+            if 0 < chunk_top_k < num_docs:
+                thresholds = cos_scores_top_k_values.min(dim=1, keepdim=True).values
+                has_boundary_ties = (cos_scores >= thresholds).sum(dim=1) > chunk_top_k
+                if has_boundary_ties.any():
+                    positions = torch.arange(num_docs, device=cos_scores.device)
+                    tie_keys = torch.where(cos_scores > thresholds, positions, 2 * num_docs)
+                    tie_keys = torch.where(cos_scores == thresholds, positions + num_docs, tie_keys)
+                    tie_idx = tie_keys.topk(chunk_top_k, dim=1, largest=False).indices
+                    cos_scores_top_k_idx = torch.where(has_boundary_ties.unsqueeze(1), tie_idx, cos_scores_top_k_idx)
+                    cos_scores_top_k_values = cos_scores.gather(1, cos_scores_top_k_idx)
             cos_scores_top_k_values = cos_scores_top_k_values.cpu().tolist()
             cos_scores_top_k_idx = (cos_scores_top_k_idx + corpus_start_idx).cpu().tolist()
 
             for query_results, corpus_ids, scores in zip(
                 queries_result_list[query_start_idx:query_end_idx], cos_scores_top_k_idx, cos_scores_top_k_values
             ):
-                # The heap tracks the quantity of the first element in the tuple. Fill it up to top_k, then only
-                # keep a new candidate if it beats the current minimum.
-                candidates = zip(scores, corpus_ids)
+                # The heap tracks (score, -corpus_id), so among tied scores the lowest corpus_id is kept. Fill it
+                # up to top_k, then only keep a new candidate if it beats the current minimum.
+                candidates = zip(scores, (-corpus_id for corpus_id in corpus_ids))
                 for candidate in islice(candidates, top_k - len(query_results)):
                     heapq.heappush(query_results, candidate)
                 for candidate in candidates:
@@ -260,8 +274,8 @@ def semantic_search(
 
     for query_id, query_results in enumerate(queries_result_list):
         queries_result_list[query_id] = [
-            {"corpus_id": corpus_id, "score": score}
-            for score, corpus_id in sorted(query_results, key=itemgetter(0), reverse=True)
+            {"corpus_id": -neg_corpus_id, "score": score}
+            for score, neg_corpus_id in sorted(query_results, reverse=True)
         ]
     return queries_result_list
 
