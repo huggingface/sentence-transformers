@@ -31,6 +31,7 @@ from sentence_transformers import SentenceTransformer, util
 from sentence_transformers.sentence_transformer.modules import (
     CNN,
     LSTM,
+    BoW,
     CLIPModel,
     Dense,
     LayerNorm,
@@ -1225,6 +1226,31 @@ def test_encode_advanced_parameters(stsb_bert_tiny_model: SentenceTransformer, m
     assert kwargs["truncate_dim"] == 128
     assert kwargs["chunk_size"] == 10
     assert kwargs["custom_param"] == "value"
+
+
+@pytest.mark.parametrize(
+    ("inputs", "batch_size", "show_progress_bar", "show_eta_note"),
+    [
+        (["red", "blue " * 32, "blue"], 2, True, True),
+        (["red", "blue " * 32, "blue"], 2, False, False),
+        (["red", "blue " * 32, "blue"], 3, True, False),
+        (["red", "blue", "blue"], 2, True, False),
+        (["red", "blue " * 32, "blue " * 32, "blue " * 32], 2, True, False),
+    ],
+    ids=["varied", "disabled", "single-batch", "similar", "short-input-in-long-batch"],
+)
+def test_encode_progress_eta_note(
+    inputs: list[str], batch_size: int, show_progress_bar: bool, show_eta_note: bool, capsys: pytest.CaptureFixture[str]
+) -> None:
+    model = SentenceTransformer(modules=[BoW(["red", "blue"])], device="cpu")
+    expected = model.encode(inputs, batch_size=1, show_progress_bar=False)
+
+    embeddings = model.encode(inputs, batch_size=batch_size, show_progress_bar=show_progress_bar)
+
+    progress = capsys.readouterr().err
+    assert ("Batches" in progress) == show_progress_bar
+    assert ("early ETA may be too high" in progress) == show_eta_note
+    np.testing.assert_array_equal(embeddings, expected)
 
 
 @pytest.mark.parametrize("inputs", ["test sentence", ["test sentence"]])

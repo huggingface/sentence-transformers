@@ -818,6 +818,8 @@ class SentenceTransformer(BaseModel, FitMixin):
             batch_size (int, optional): The batch size used for the computation. Defaults to 32.
             show_progress_bar (bool, optional): Whether to output a progress bar when encoding. Defaults to None,
                 in which case the progress bar will be shown if the logger's effective level is INFO or DEBUG.
+                When batches are processed longest first, the initial time estimate may be too high if input lengths
+                vary widely.
             output_value (Optional[Literal["sentence_embedding", "token_embeddings"]], optional): The type of embeddings to return.
             precision (Literal["float32", "int8", "uint8", "binary", "ubinary"], optional): The precision to use for the embeddings.
             convert_to_numpy (bool, optional): Whether the output should be a list of numpy vectors.
@@ -961,11 +963,21 @@ class SentenceTransformer(BaseModel, FitMixin):
 
         all_embeddings = []
         length_sorted_idx = np.argsort([-self._input_length(sen) for sen in inputs])
+        progress_description = "Batches"
         if self._can_flatten_inputs():
             length_sorted_idx = self._interleave_sorted_indices(length_sorted_idx)
+        elif show_progress_bar and len(inputs) > batch_size:
+            # Use the longest input in each batch as a proxy for padded batch length.
+            last_batch_start = ((len(inputs) - 1) // batch_size) * batch_size
+            first_batch_length = self._input_length(inputs[length_sorted_idx[0]])
+            last_batch_length = self._input_length(inputs[length_sorted_idx[last_batch_start]])
+            if first_batch_length > 2 * last_batch_length:
+                progress_description = "Batches (early ETA may be too high)"
         inputs_sorted = [inputs[idx] for idx in length_sorted_idx]
 
-        for start_index in trange(0, len(inputs_sorted), batch_size, desc="Batches", disable=not show_progress_bar):
+        for start_index in trange(
+            0, len(inputs_sorted), batch_size, desc=progress_description, disable=not show_progress_bar
+        ):
             inputs_batch = inputs_sorted[start_index : start_index + batch_size]
             features = self.preprocess(inputs_batch, prompt=prompt, **kwargs)
 
