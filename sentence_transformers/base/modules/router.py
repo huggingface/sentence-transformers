@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import json
 import os
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -527,8 +527,19 @@ class Router(InputModule):
                     module.on_model_ready(model)
 
     def get_embedding_dimension(self) -> int | None:
+        return self._get_embedding_dimension_for_routes(self.sub_modules.values())
+
+    def _get_route_embedding_dimension(self, task: str | None, modality: Modality | None) -> int | None:
+        try:
+            route = self._resolve_route(task=task, modality=modality)
+        except ValueError:
+            return None
+        return self._get_embedding_dimension_for_routes([self.sub_modules[route]])
+
+    @staticmethod
+    def _get_embedding_dimension_for_routes(routes: Iterable[nn.ModuleList]) -> int | None:
         dims = []
-        for sub_modules in self.sub_modules.values():
+        for sub_modules in routes:
             for module in reversed(sub_modules):
                 # Fallback names for third-party modules that only define a deprecated name
                 for name in (

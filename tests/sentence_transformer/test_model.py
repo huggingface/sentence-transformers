@@ -31,6 +31,7 @@ from sentence_transformers import SentenceTransformer, util
 from sentence_transformers.sentence_transformer.modules import (
     CNN,
     LSTM,
+    BoW,
     CLIPModel,
     Dense,
     LayerNorm,
@@ -948,6 +949,21 @@ def test_empty_encode_matches_nonempty_output(
         assert torch.equal(torch.cat([empty, nonempty]), nonempty)
     else:
         np.testing.assert_array_equal(np.concatenate([empty, nonempty]), nonempty)
+
+
+def test_empty_encode_uses_router_embedding_dimension() -> None:
+    router = Router.for_query_document(
+        query_modules=[BoW(["hello", "world"])],
+        document_modules=[BoW(["hello", "world", "document"])],
+    )
+    model = SentenceTransformer(modules=[router], device="cpu")
+
+    documents = model.encode_document(["hello"])
+    empty_documents = model.encode_document([])
+
+    assert documents.shape == (1, 3)
+    assert empty_documents.shape == (0, documents.shape[1])
+    np.testing.assert_array_equal(np.concatenate([empty_documents, documents]), documents)
 
 
 @pytest.mark.skipif(not is_peft_available(), reason="PEFT must be available to test adapter methods.")
