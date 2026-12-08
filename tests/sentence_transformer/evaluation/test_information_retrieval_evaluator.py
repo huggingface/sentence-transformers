@@ -108,6 +108,32 @@ def test_simple(test_data, stsb_bert_tiny_model: SentenceTransformer, tmp_path: 
     assert set(results.keys()) == set(expected_keys)
 
 
+@pytest.mark.parametrize("reuse", [False, True])
+def test_compute_all_metrics_with_cached_corpus(word_embeddings_model: SentenceTransformer, reuse: bool) -> None:
+    model = word_embeddings_model
+    model.similarity_fn_name = "cosine"
+    queries = {"q": "hello"}
+    corpus = {"a": "hello", "b": "model"}
+    relevant_docs = {"q": {"a"}}
+    evaluator = InformationRetrievalEvaluator(queries, corpus, relevant_docs, corpus_chunk_size=1)
+    if reuse:
+        evaluator(model)
+        model.similarity_fn_name = "dot"
+
+    corpus_embeddings = model.encode_document(list(corpus.values()), convert_to_tensor=True)
+    cached_metrics = evaluator.compute_all_metrics(model, corpus_embeddings=corpus_embeddings)
+
+    reference = InformationRetrievalEvaluator(queries, corpus, relevant_docs, corpus_chunk_size=1)(model)
+    actual = {
+        f"{name}_{metric.replace('@k', '@' + str(k))}": value
+        for name, metrics in cached_metrics.items()
+        for metric, values in metrics.items()
+        for k, value in values.items()
+    }
+    assert set(cached_metrics) == {model.similarity_fn_name}
+    assert actual == reference
+
+
 def test_reused_evaluator_follows_the_model_similarity(
     test_data, stsb_bert_tiny_model: SentenceTransformer, tmp_path: Path
 ):
