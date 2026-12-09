@@ -18,7 +18,7 @@ import pytest
 import torch
 from huggingface_hub import CommitInfo, HfApi, RepoUrl
 from torch import Tensor, nn
-from transformers import BertConfig, BertModel, BertTokenizer
+from transformers import AutoModel, BertConfig, BertModel, BertTokenizer, T5Config, T5EncoderModel
 
 from sentence_transformers import CrossEncoder, MultiVectorEncoder, SentenceTransformer, SparseEncoder
 from sentence_transformers.base.evaluation import BaseEvaluator
@@ -731,31 +731,46 @@ def test_load_module_class_from_ref_trust_remote_code_fallback(
     assert cls is nn.ReLU
 
 
-def test_load_module_class_from_ref_code_revision(
-    stsb_bert_tiny_model: SentenceTransformer, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """With trust_remote_code=True and code_revision in model_kwargs, it should pop code_revision."""
-    captured_kwargs = {}
-
-    def mock_get_class(class_ref, model_name_or_path, **kwargs):
-        captured_kwargs.update(kwargs)
-        raise ValueError("not found")
-
-    monkeypatch.setattr(
-        "transformers.dynamic_module_utils.get_class_from_dynamic_module",
-        mock_get_class,
-    )
-
+def test_load_module_class_from_ref_code_revision(stsb_bert_tiny_model: SentenceTransformer) -> None:
     model_kwargs = {"code_revision": "v1.0", "other": "value"}
-    stsb_bert_tiny_model._load_module_class_from_ref(
-        "torch.nn.ReLU",
-        model_name_or_path="nonexistent_path_12345",
-        trust_remote_code=True,
-        revision="main",
-        model_kwargs=model_kwargs,
-    )
-    assert "code_revision" not in model_kwargs
-    assert captured_kwargs.get("code_revision") == "v1.0"
+    with patch("transformers.dynamic_module_utils.get_class_from_dynamic_module", return_value=nn.ReLU) as load_class:
+        stsb_bert_tiny_model._load_module_class_from_ref(
+            "torch.nn.ReLU",
+            model_name_or_path="unused",
+            trust_remote_code=True,
+            revision="main",
+            model_kwargs=model_kwargs,
+        )
+    assert load_class.call_args.kwargs["code_revision"] == "v1.0"
+    assert model_kwargs == {"code_revision": "v1.0", "other": "value"}
+
+
+def test_code_revision_reaches_backbone(stsb_bert_tiny_model: SentenceTransformer, tmp_path: Path) -> None:
+    stsb_bert_tiny_model.save_pretrained(tmp_path, create_model_card=False)
+    with patch.object(AutoModel, "from_pretrained", wraps=AutoModel.from_pretrained) as load_backbone:
+        SentenceTransformer(
+            tmp_path,
+            revision="model-rev",
+            model_kwargs={"code_revision": "code-rev"},
+            trust_remote_code=True,
+            local_files_only=True,
+        )
+    assert load_backbone.call_args.kwargs["revision"] == "model-rev"
+    assert load_backbone.call_args.kwargs["code_revision"] == "code-rev"
+
+
+def test_t5_loads_with_code_revision(tmp_path: Path) -> None:
+    config = T5Config(vocab_size=5, d_model=8, d_ff=16, d_kv=4, num_heads=2, num_layers=1)
+    T5EncoderModel(config).save_pretrained(tmp_path)
+    BertTokenizer().save_pretrained(tmp_path)
+    model_kwargs = {"code_revision": "code-rev"}
+    model = SentenceTransformer(tmp_path, model_kwargs=model_kwargs, local_files_only=True)
+    saved_path = tmp_path / "saved"
+    model.save_pretrained(saved_path, create_model_card=False)
+
+    reloaded = SentenceTransformer(saved_path, model_kwargs=model_kwargs, local_files_only=True)
+    assert isinstance(reloaded.transformers_model, T5EncoderModel)
+    assert model_kwargs == {"code_revision": "code-rev"}
 
 
 @pytest.mark.parametrize("model_class", [SentenceTransformer, CrossEncoder, SparseEncoder])
