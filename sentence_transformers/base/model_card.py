@@ -275,6 +275,7 @@ IGNORED_FIELDS = [
     "model",
     "trainer",
     "eval_results_dict",
+    "_eval_results_per_step",
     "save_dir",
     "usage_examples_display",
     "_asset_cache",
@@ -399,6 +400,9 @@ class BaseModelCardData(CardData):
     non_default_hyperparameters: dict[str, Any] = field(default_factory=dict, init=False)
     all_hyperparameters: dict[str, Any] = field(default_factory=dict, init=False)
     eval_results_dict: dict[BaseEvaluator, dict[str, Any]] | None = field(default_factory=dict, init=False)
+    _eval_results_per_step: dict[int, dict[BaseEvaluator, dict[str, Any]]] = field(
+        default_factory=dict, init=False, repr=False
+    )
     training_logs: list[dict[str, float]] = field(default_factory=list, init=False)
     widget: list[dict[str, str]] = field(default_factory=list, init=False)
     usage_examples: list | None = field(default=None, init=False)
@@ -528,6 +532,8 @@ class BaseModelCardData(CardData):
 
     def set_best_model_step(self, step: int) -> None:
         self.best_model_step = step
+        # The model now holds the weights of this step, so report its evaluation results instead of the last ones
+        self.eval_results_dict.update(self._eval_results_per_step.get(step, {}))
 
     def set_widget_examples(self, dataset: Dataset | DatasetDict) -> None:
         if isinstance(dataset, (IterableDataset, IterableDatasetDict)):
@@ -949,6 +955,8 @@ class BaseModelCardData(CardData):
         from sentence_transformers.base.evaluation import SequentialEvaluator
 
         self.eval_results_dict[evaluator] = copy(metrics)
+        # Kept per step, so that loading the best checkpoint can restore the results that describe it
+        self._eval_results_per_step.setdefault(step, {})[evaluator] = self.eval_results_dict[evaluator]
 
         # If the evaluator has a primary metric and we have a trainer, then add the primary metric to the training logs
         if hasattr(evaluator, "primary_metric") and (primary_metrics := evaluator.primary_metric):
