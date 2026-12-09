@@ -759,6 +759,19 @@ def test_code_revision_reaches_backbone(stsb_bert_tiny_model: SentenceTransforme
     assert load_backbone.call_args.kwargs["code_revision"] == "code-rev"
 
 
+def test_onnx_loads_with_code_revision(stsb_bert_tiny_model: SentenceTransformer, tmp_path: Path) -> None:
+    pytest.importorskip("optimum.onnxruntime.modeling", exc_type=ImportError)
+    stsb_bert_tiny_model.save_pretrained(tmp_path, create_model_card=False)
+    model_kwargs = {"provider": "CPUExecutionProvider"}
+    model = SentenceTransformer(tmp_path, backend="onnx", device="cpu", model_kwargs=model_kwargs)
+    model.save_pretrained(tmp_path, create_model_card=False)
+
+    reloaded = SentenceTransformer(
+        tmp_path, backend="onnx", device="cpu", model_kwargs={**model_kwargs, "code_revision": "code-rev"}
+    )
+    np.testing.assert_allclose(reloaded.encode("hello"), model.encode("hello"))
+
+
 def test_t5_loads_with_code_revision(tmp_path: Path) -> None:
     config = T5Config(vocab_size=5, d_model=8, d_ff=16, d_kv=4, num_heads=2, num_layers=1)
     T5EncoderModel(config).save_pretrained(tmp_path)

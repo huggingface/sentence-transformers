@@ -70,6 +70,8 @@ def load_onnx_model(model_name_or_path: str, config: PretrainedConfig, task_name
     # If we're exporting, then there's no need for a file_name to load the model from
     if export:
         model_kwargs.pop("file_name", None)
+    else:
+        model_kwargs.pop("code_revision", None)
 
     # Either load an exported model, or export the model to ONNX
     model = model_cls.from_pretrained(
