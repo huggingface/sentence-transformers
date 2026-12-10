@@ -157,6 +157,23 @@ def test_duplicates_dict_accepts_plain_dict(add_transitive_closure: bool) -> Non
     assert duplicates == {"a": {"b": True}, "b": {"a": True}}
 
 
+@pytest.mark.parametrize("add_transitive_closure", [False, True])
+def test_duplicates_dict_accepts_false_label_in_one_direction(add_transitive_closure: bool) -> None:
+    model = SentenceTransformer(modules=[BoW(["red", "blue"])], device="cpu")
+    texts = {"a": "red", "b": "red", "c": "blue"}
+    evaluator = ParaphraseMiningEvaluator(
+        texts,
+        duplicates_dict={"a": {"b": True, "c": False}, "b": {"a": True}},
+        add_transitive_closure=add_transitive_closure,
+        write_csv=False,
+    )
+    assert evaluator.total_num_duplicates == 1
+
+    metrics = evaluator(model)
+    assert metrics["average_precision"] == pytest.approx(1.0)
+    assert metrics["f1"] == pytest.approx(1.0)
+
+
 def test_model_can_be_pickled_for_workers_after_paraphrase_evaluation() -> None:
     model = SentenceTransformer(modules=[BoW(["red", "blue"])], device="cpu")
     evaluator = ParaphraseMiningEvaluator({"a": "red", "b": "red", "c": "blue"}, duplicates_list=[("a", "b")])

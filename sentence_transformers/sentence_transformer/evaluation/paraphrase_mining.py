@@ -143,7 +143,7 @@ class ParaphraseMiningEvaluator(BaseEvaluator):
                 if (
                     key1 in sentences_map
                     and key2 in sentences_map
-                    and (self.duplicates[key1][key2] or self.duplicates[key2][key1])
+                    and (self.duplicates[key1][key2] or self.duplicates.get(key2, {}).get(key1))
                 ):
                     positive_key_pairs.add(tuple(sorted([key1, key2])))
 
