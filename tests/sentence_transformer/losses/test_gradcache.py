@@ -560,3 +560,13 @@ class TestFlattenedMinibatchSlicing:
     def test_end_is_clamped_to_the_sequence_count(self) -> None:
         features = self._flattened([4, 6])
         assert _create_minibatch(features, 0, 99)["input_ids"].tolist() == [list(range(10))]
+
+    def test_slices_per_row_prompt_length_with_the_sequences(self) -> None:
+        features = self._flattened([3, 5, 2])
+        features["prompt_length"] = torch.tensor([1, 4, 0])
+        middle = _create_minibatch(features, 1, 3)
+        assert middle["prompt_length"].tolist() == [4, 0]
+
+        # A shared length is an int and is not sliced down to a one-element tensor.
+        features["prompt_length"] = 2
+        assert _create_minibatch(features, 1, 3)["prompt_length"] == 2

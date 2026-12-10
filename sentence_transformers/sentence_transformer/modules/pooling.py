@@ -84,6 +84,8 @@ class Pooling(Module):
         include_prompt: If ``False``, prompt tokens are excluded from pooling. Useful for
             models like `INSTRUCTOR <https://huggingface.co/hkunlp/instructor-large>`_ that
             should not include the prompt in the pooled representation. Defaults to ``True``.
+            A token the tokenizer fused from the prompt and the text stays in the pool,
+            because that token also carries the text.
     """
 
     POOLING_MODES = ("cls", "max", "mean", "mean_sqrt_len_tokens", "weightedmean", "lasttoken")
@@ -122,14 +124,12 @@ class Pooling(Module):
 
     def forward(self, features: dict[str, Tensor | Any], **kwargs) -> dict[str, Tensor | Any]:
         token_embeddings = features["token_embeddings"]
-        prompt_length: int | None = None
+        prompt_length: int | Tensor | None = None
 
         if not self.include_prompt and "prompt_length" in features:
-            # prompt_length is either an int (inference), a tensor of shape (bs) with all
-            # the same value (training with IterableDataset), or a tensor of shape (1)
-            # (training with Dataset). We normalize all to a plain int.
-            pl = features["prompt_length"]
-            prompt_length = int(pl[0].item()) if isinstance(pl, torch.Tensor) else int(pl)
+            # An int during inference, a tensor of one repeated length during training, or a
+            # 1-D tensor of per-row lengths when the prompt fused with the text on only some rows.
+            prompt_length = self._coerce_prompt_length(features["prompt_length"])
 
         if "cu_seq_lens_q" in features:
             # FA2 unpadding kept the encoder output flat (`(1, sum_lens, D)`). Reduce over the flat
@@ -151,13 +151,45 @@ class Pooling(Module):
         return features
 
     @staticmethod
-    def _exclude_prompt_from_mask(attention_mask: Tensor, prompt_length: int) -> Tensor:
+    def _coerce_prompt_length(prompt_length: int | Tensor) -> int | Tensor | None:
+        """One shared length stays an int. Differing values stay a 1-D long tensor.
+
+        A tensor whose entries are all equal is the same exclusion on every row (an
+        IterableDataset yields that shape), so it keeps the scalar path, including under
+        ``torch.compile``. An empty tensor means there is nothing to exclude.
+        """
+        if isinstance(prompt_length, torch.Tensor):
+            flat = prompt_length.detach().reshape(-1)
+            if flat.numel() == 0:
+                return None
+            if bool(torch.all(flat == flat[0]).item()):
+                return int(flat[0].item())
+            return flat.to(dtype=torch.long)
+        return int(prompt_length)
+
+    @staticmethod
+    def _per_row_prompt_length(prompt_length: Tensor, num_seqs: int, like: Tensor) -> Tensor:
+        per_row = prompt_length.reshape(-1).to(device=like.device, dtype=like.dtype)
+        if per_row.numel() == 1:
+            return per_row.expand(num_seqs)
+        if per_row.numel() != num_seqs:
+            raise ValueError(f"prompt_length has {per_row.numel()} entries, but the batch has {num_seqs} sequences.")
+        return per_row
+
+    @staticmethod
+    def _exclude_prompt_from_mask(attention_mask: Tensor, prompt_length: int | Tensor) -> Tensor:
         """Zero out prompt token positions in the attention mask so they are excluded from pooling.
 
         Operates on a copy: the gradient-cached losses re-embed the caller's features in their backward
         pass, so zeroing the mask in place would change their attention between the two forward passes.
+        ``prompt_length`` is one int for the whole batch, or a 1-D tensor of per-row lengths.
         """
-        prompt_end = attention_mask.to(torch.int32).argmax(dim=1, keepdim=True) + prompt_length
+        prompt_end = attention_mask.to(torch.int32).argmax(dim=1, keepdim=True)
+        if isinstance(prompt_length, torch.Tensor):
+            offset = prompt_length.reshape(-1, 1).to(device=attention_mask.device, dtype=prompt_end.dtype)
+            prompt_end = prompt_end + offset
+        else:
+            prompt_end = prompt_end + prompt_length
         positions = torch.arange(attention_mask.size(1), device=attention_mask.device)
         return attention_mask.masked_fill(positions < prompt_end, 0)
 
@@ -166,10 +198,10 @@ class Pooling(Module):
         token_embeddings: Tensor,
         attention_mask: Tensor,
         features: dict[str, Tensor],
-        prompt_length: int | None = None,
+        prompt_length: int | Tensor | None = None,
     ) -> list[Tensor]:
         original_mask = attention_mask
-        if prompt_length:
+        if isinstance(prompt_length, torch.Tensor) or (isinstance(prompt_length, int) and prompt_length != 0):
             attention_mask = self._exclude_prompt_from_mask(attention_mask, prompt_length)
 
         modes = (self.pooling_mode,) if isinstance(self.pooling_mode, str) else self.pooling_mode
@@ -253,7 +285,7 @@ class Pooling(Module):
         self,
         token_embeddings: Tensor,
         features: dict[str, Tensor],
-        prompt_length: int | None = None,
+        prompt_length: int | Tensor | None = None,
     ) -> list[Tensor]:
         all_embeddings = token_embeddings.squeeze(0)  # (total_tokens, hidden_dim)
         cu_seq_lens_q = features["cu_seq_lens_q"]  # (num_seqs + 1,)
@@ -271,6 +303,9 @@ class Pooling(Module):
         token_positions: Tensor | None = None
 
         needs_scatter = any(m not in ("cls", "lasttoken") for m in modes)
+        # A tensor here already has differing per-row lengths (equal values were coerced to an int).
+        # ``or bool(prompt_length)`` is only evaluated for the int / None case, never for a tensor.
+        exclude_prompt = isinstance(prompt_length, torch.Tensor) or bool(prompt_length)
         if needs_scatter:
             # Segment IDs map each token to its sequence index: [0, 0, .., 1, 1, .., 2, 2, ..]
             if "seq_idx" in features:
@@ -278,11 +313,19 @@ class Pooling(Module):
             else:
                 segment_ids = torch.repeat_interleave(torch.arange(num_seqs, device=device), seq_lengths)
 
-            if prompt_length or "weightedmean" in modes:
+            if exclude_prompt or "weightedmean" in modes:
                 offsets = torch.repeat_interleave(cu_seq_lens_q[:-1], seq_lengths)
                 token_positions = torch.arange(all_embeddings.shape[0], device=device) - offsets
 
-            if prompt_length:
+            if isinstance(prompt_length, torch.Tensor):
+                per_row = self._per_row_prompt_length(prompt_length, num_seqs, seq_lengths)
+                effective_lengths = seq_lengths - per_row
+                per_token = torch.repeat_interleave(per_row, seq_lengths)
+                valid = token_positions >= per_token
+                embeddings = all_embeddings[valid]
+                segment_ids = segment_ids[valid]
+                token_positions = token_positions[valid]
+            elif prompt_length:
                 effective_lengths = seq_lengths - prompt_length
                 valid = token_positions >= prompt_length
                 embeddings = all_embeddings[valid]
@@ -299,7 +342,11 @@ class Pooling(Module):
                     output_vectors.append(features["cls_token_embeddings"])
                 else:
                     first_indices = cu_seq_lens_q[:-1]
-                    if prompt_length:
+                    if isinstance(prompt_length, torch.Tensor):
+                        per_row = self._per_row_prompt_length(prompt_length, num_seqs, first_indices)
+                        step = torch.where(seq_lengths > per_row, per_row, torch.zeros_like(per_row))
+                        first_indices = first_indices + step
+                    elif prompt_length:
                         first_indices = first_indices + torch.where(seq_lengths > prompt_length, prompt_length, 0)
                     output_vectors.append(all_embeddings[first_indices])
 

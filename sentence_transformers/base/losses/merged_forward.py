@@ -81,9 +81,29 @@ def merge_feature_batches(features_list: list[dict[str, Any]]) -> dict[str, Any]
     merged: dict[str, Any] = {}
     for key, first_value in first.items():
         values = [features[key] for features in features_list]
-        # prompt_length is batch metadata in every form Pooling supports (int, shape-1 tensor, or
-        # per-row tensor read as one value), so it must compare equal rather than concatenate.
-        # The per-row form is what an IterableDataset yields, so it has to merge, not just refuse.
+        # A uniform prompt_length (int, shape-1 tensor, or a per-row tensor of one repeated
+        # value, which is what an IterableDataset yields) is one length for the whole batch.
+        # Pooling reads that single value, so the key has to compare equal rather than concatenate.
+        # A tensor whose values differ is a real per-row length: the prompt fused with the text on
+        # only some rows. Those lengths have to be concatenated with the rows or a merged forward
+        # would apply one column's pattern to every column.
+        if key == "prompt_length" and isinstance(first_value, Tensor):
+            flat = first_value.reshape(-1)
+            per_row = flat.numel() == rows and flat.numel() > 1 and not bool(torch.all(flat == flat[0]))
+            if per_row:
+                try:
+                    flats = []
+                    for value in values:
+                        if not isinstance(value, Tensor):
+                            return _separate_forwards("the columns disagree on 'prompt_length'")
+                        other = value.reshape(-1)
+                        if other.shape != flat.shape or not torch.equal(other, flat):
+                            return _separate_forwards("the columns disagree on 'prompt_length'")
+                        flats.append(other)
+                except (RuntimeError, ValueError):
+                    return _separate_forwards("the columns cannot be compared on 'prompt_length'")
+                merged[key] = torch.cat(flats, dim=0)
+                continue
         if isinstance(first_value, Tensor) and key != "prompt_length":
             if any(not isinstance(value, Tensor) or value.ndim != first_value.ndim for value in values):
                 return _separate_forwards(f"the columns give {key!r} a different shape each")
