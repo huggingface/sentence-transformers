@@ -17,9 +17,9 @@ from tqdm.autonotebook import trange
 from transformers.utils import logging as transformers_logging
 from typing_extensions import TypeIs, deprecated
 
-from sentence_transformers.base.modality_types import SingleInput
+from sentence_transformers.base.modality_types import Modality, SingleInput
 from sentence_transformers.base.model import BaseModel
-from sentence_transformers.base.modules import Transformer
+from sentence_transformers.base.modules import Router, Transformer
 from sentence_transformers.sentence_transformer.modules import Pooling
 from sentence_transformers.util import batch_to_device
 from sentence_transformers.util.decorators import deprecated_kwargs
@@ -909,18 +909,28 @@ class SentenceTransformer(BaseModel, FitMixin):
         else:
             all_embeddings = self._inference(inputs, device=device, **inference_kwargs)
 
-        if len(all_embeddings) and precision and precision != "float32":
+        if output_value == "sentence_embedding" and not len(all_embeddings):
+            dimension = self._get_untruncated_embedding_dimension(
+                task=kwargs.get("task"), modality=kwargs.get("modality")
+            )
+            if dimension is not None and truncate_dim is not None:
+                dimension = min(dimension, truncate_dim)
+            shape = (0, dimension) if dimension is not None else (0,)
+            all_embeddings = torch.empty(
+                shape, dtype=self.dtype, device="cpu" if convert_to_numpy or use_multi_process else self.device
+            )
+
+        if (
+            precision
+            and precision != "float32"
+            and (len(all_embeddings) or (isinstance(all_embeddings, Tensor) and all_embeddings.ndim == 2))
+        ):
             all_embeddings = quantize_embeddings(all_embeddings, precision=precision)
 
         if convert_to_tensor:
-            if isinstance(all_embeddings, Tensor) or len(all_embeddings):
-                all_embeddings = torch.as_tensor(all_embeddings)
-            else:
-                all_embeddings = torch.tensor([], device="cpu" if use_multi_process else self.device)
+            all_embeddings = torch.as_tensor(all_embeddings)
         elif convert_to_numpy:
-            if not len(all_embeddings):
-                all_embeddings = np.array([])
-            elif isinstance(all_embeddings, Tensor):
+            if isinstance(all_embeddings, Tensor):
                 all_embeddings = _tensor_to_numpy(all_embeddings)
         else:
             all_embeddings = list(
@@ -1180,9 +1190,16 @@ class SentenceTransformer(BaseModel, FitMixin):
             return min(output_dim, self.truncate_dim)
         return output_dim
 
-    def _get_untruncated_embedding_dimension(self) -> int | None:
+    def _get_untruncated_embedding_dimension(
+        self, *, task: str | None = None, modality: Modality | None = None
+    ) -> int | None:
         output_dim = None
         for module in reversed(self._modules.values()):
+            if isinstance(module, Router) and (task is not None or modality is not None):
+                output_dim = module._get_route_embedding_dimension(task=task, modality=modality)
+                if output_dim is not None:
+                    return output_dim
+                continue
             for name in (
                 "get_embedding_dimension",
                 "get_sentence_embedding_dimension",

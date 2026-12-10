@@ -607,7 +607,8 @@ def test_empty_encode(
 
     if convert_to_tensor:
         assert isinstance(embeddings, torch.Tensor)
-        assert embeddings.numel() == 0
+        assert embeddings.shape == (0, model.get_embedding_dimension())
+        assert embeddings.dtype == model.dtype
         if save_to_cpu:
             assert embeddings.device == torch.device("cpu")
         else:
@@ -619,6 +620,19 @@ def test_empty_encode(
             assert not embeddings.is_sparse
     else:
         assert embeddings == []
+
+
+@pytest.mark.parametrize("convert_to_sparse_tensor", [True, False])
+@pytest.mark.parametrize("device", [None, ["cpu"]])
+def test_empty_encode_matches_nonempty_output(word_embeddings_model, convert_to_sparse_tensor, device) -> None:
+    model = SparseEncoder(modules=list(word_embeddings_model.children()), device="cpu").double()
+    nonempty = model.encode(["hello world"], convert_to_sparse_tensor=convert_to_sparse_tensor)
+    empty = model.encode([], convert_to_sparse_tensor=convert_to_sparse_tensor, device=device)
+
+    assert empty.shape == (0, nonempty.shape[1])
+    assert empty.dtype == nonempty.dtype
+    assert model.similarity(empty, nonempty).shape == (0, 1)
+    assert torch.equal(torch.cat([empty, nonempty]).to_dense(), nonempty.to_dense())
 
 
 def test_get_model_kwargs(splade_bert_tiny_model: SparseEncoder) -> None:

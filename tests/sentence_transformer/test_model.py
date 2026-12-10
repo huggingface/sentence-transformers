@@ -31,6 +31,7 @@ from sentence_transformers import SentenceTransformer, util
 from sentence_transformers.sentence_transformer.modules import (
     CNN,
     LSTM,
+    BoW,
     CLIPModel,
     Dense,
     LayerNorm,
@@ -881,7 +882,7 @@ def test_safetensors(
 @pytest.mark.parametrize("convert_to_numpy", [True, False])
 @pytest.mark.parametrize("normalize_embeddings", [True, False])
 @pytest.mark.parametrize("precision", [None, "float32", "int8", "uint8", "binary", "ubinary"])
-@pytest.mark.parametrize("truncate_dim", [None, 64, 128])
+@pytest.mark.parametrize("truncate_dim", [None, 63, 128])
 def test_empty_encode(
     stsb_bert_tiny_model: SentenceTransformer,
     convert_to_tensor: bool,
@@ -900,15 +901,69 @@ def test_empty_encode(
         truncate_dim=truncate_dim,
     )
 
+    dimension = model.get_embedding_dimension()
+    if truncate_dim is not None:
+        dimension = min(dimension, truncate_dim)
+    if precision in ("binary", "ubinary"):
+        dimension = (dimension + 7) // 8
+    dtype = {"int8": torch.int8, "uint8": torch.uint8, "binary": torch.int8, "ubinary": torch.uint8}.get(
+        precision, model.dtype
+    )
+
     if convert_to_tensor:
         assert isinstance(embeddings, torch.Tensor)
-        assert embeddings.numel() == 0
-        assert embeddings.device == model.device
+        assert embeddings.shape == (0, dimension)
+        assert embeddings.dtype == dtype
+        expected_device = torch.device("cpu") if precision not in (None, "float32") else model.device
+        assert embeddings.device == expected_device
     elif convert_to_numpy:
         assert isinstance(embeddings, np.ndarray)
-        assert embeddings.size == 0
+        assert embeddings.shape == (0, dimension)
+        assert embeddings.dtype == torch.empty(0, dtype=dtype).numpy().dtype
     else:
         assert embeddings == []
+
+
+@pytest.mark.parametrize(
+    ("convert_to_tensor", "dtype", "truncate_dim", "device"),
+    [
+        (False, torch.float32, None, None),
+        (True, torch.float64, 33, None),
+        (False, torch.bfloat16, 33, None),
+        (True, torch.float32, 400, ["cpu"]),
+    ],
+)
+def test_empty_encode_matches_nonempty_output(
+    word_embeddings_model: SentenceTransformer, convert_to_tensor, dtype, truncate_dim, device
+) -> None:
+    model = word_embeddings_model.to(device="cpu", dtype=dtype)
+    model.truncate_dim = 16
+    kwargs = dict(convert_to_tensor=convert_to_tensor, truncate_dim=truncate_dim)
+    nonempty = model.encode(["hello world"], **kwargs)
+    empty = model.encode([], device=device, **kwargs)
+
+    assert empty.shape == (0, nonempty.shape[1])
+    assert empty.dtype == nonempty.dtype
+    assert model.similarity(empty, nonempty).shape == (0, 1)
+    if convert_to_tensor:
+        assert torch.equal(torch.cat([empty, nonempty]), nonempty)
+    else:
+        np.testing.assert_array_equal(np.concatenate([empty, nonempty]), nonempty)
+
+
+def test_empty_encode_uses_router_embedding_dimension() -> None:
+    router = Router.for_query_document(
+        query_modules=[BoW(["hello", "world"])],
+        document_modules=[BoW(["hello", "world", "document"])],
+    )
+    model = SentenceTransformer(modules=[router], device="cpu")
+
+    documents = model.encode_document(["hello"])
+    empty_documents = model.encode_document([])
+
+    assert documents.shape == (1, 3)
+    assert empty_documents.shape == (0, documents.shape[1])
+    np.testing.assert_array_equal(np.concatenate([empty_documents, documents]), documents)
 
 
 @pytest.mark.skipif(not is_peft_available(), reason="PEFT must be available to test adapter methods.")
