@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import logging
 from collections.abc import Iterable, Iterator
 from contextlib import nullcontext
 from functools import partial
@@ -18,8 +19,14 @@ from sentence_transformers.base.losses.gradcache import (
     _validate_mini_batch_num_tokens,
     has_static_embedding_input,
 )
+from sentence_transformers.sentence_transformer.losses.gist_embed import (
+    _scale_and_apply_hardness,
+    _validate_hardness_params,
+)
 from sentence_transformers.sentence_transformer.model import SentenceTransformer
 from sentence_transformers.util import all_gather_with_grad, batch_to_device, get_rank
+
+logger = logging.getLogger(__name__)
 
 
 class CachedGISTEmbedLoss(nn.Module):
@@ -39,6 +46,8 @@ class CachedGISTEmbedLoss(nn.Module):
         contrast_anchors: bool = True,
         contrast_positives: bool = True,
         gather_across_devices: bool = False,
+        hardness_mode: Literal["in_batch_negatives", "hard_negatives", "all_negatives"] | None = None,
+        hardness_strength: float = 0.0,
     ) -> None:
         """
         This loss is a combination of :class:`GISTEmbedLoss` and :class:`CachedMultipleNegativesRankingLoss`.
@@ -82,6 +91,48 @@ class CachedGISTEmbedLoss(nn.Module):
             gather_across_devices: If True, gather the embeddings across all devices before computing the loss.
                 Recommended when training on multiple GPUs, as it allows for larger batch sizes, but it may slow down
                 training due to communication overhead, and can potentially lead to out-of-memory errors.
+            hardness_mode: Strategy for applying hardness weighting. ``None``
+                (default) disables hardness weighting entirely. Options:
+
+                - ``"in_batch_negatives"``: Adds
+                  ``hardness_strength * stop_grad(cos_sim)`` to every in-batch
+                  negative logit inside the softmax; see
+                  `Lan et al. 2025 <https://huggingface.co/papers/2503.04812>`_
+                  (Eq. 5). In-batch negatives are all positives and hard
+                  negatives from other samples in the batch. Works with all
+                  data formats including pairs-only.
+                - ``"hard_negatives"``: Applies
+                  ``hardness_strength * stop_grad(cos_sim)`` only to the logits
+                  of explicit hard negatives, leaving in-batch negatives
+                  unpenalized. Only active when explicit negatives are
+                  provided. As used in
+                  `Schechter Vera et al. 2025 <https://huggingface.co/papers/2509.20354>`_
+                  (EmbeddingGemma).
+                - ``"all_negatives"``: Applies
+                  ``hardness_strength * stop_grad(cos_sim)`` to every negative
+                  logit, both in-batch negatives and explicit hard negatives,
+                  leaving only the positive unpenalized. Combines the effect of
+                  ``"in_batch_negatives"`` and ``"hard_negatives"``.
+
+                Applied after the guide model masks false negatives, so
+                guide-masked entries remain ``-inf``; anchor-anchor and
+                positive-positive contrasts (``contrast_anchors``,
+                ``contrast_positives``) are left unpenalized, matching
+                :class:`MultipleNegativesRankingLoss`.
+            hardness_strength: Strength of the hardness weighting. The meaning
+                depends on ``hardness_mode``:
+
+                - For ``"in_batch_negatives"``: acts as ``alpha`` in the
+                  hardness penalty;
+                  `Lan et al. 2025 <https://huggingface.co/papers/2503.04812>`_
+                  uses 9.
+                - For ``"hard_negatives"``: acts as ``alpha`` in the hardness
+                  penalty;
+                  `Schechter Vera et al. 2025 <https://huggingface.co/papers/2509.20354>`_
+                  uses 5.
+
+                Must be non-negative. Ignored when ``hardness_mode`` is
+                ``None``.
 
         References:
             - Efficient Natural Language Response Suggestion for Smart Reply, Section 4.4: https://huggingface.co/papers/1705.00652
@@ -172,6 +223,13 @@ class CachedGISTEmbedLoss(nn.Module):
         self.contrast_anchors = contrast_anchors
         self.contrast_positives = contrast_positives
         self.gather_across_devices = gather_across_devices
+        _validate_hardness_params(
+            hardness_mode=hardness_mode,
+            hardness_strength=hardness_strength,
+            log=logger,
+        )
+        self.hardness_mode = hardness_mode
+        self.hardness_strength = hardness_strength
         self.cross_entropy_loss = nn.CrossEntropyLoss()
 
         model_parameters = {id(parameter) for parameter in model.parameters()}
@@ -358,11 +416,15 @@ class CachedGISTEmbedLoss(nn.Module):
                     neg_sim = mask_false_negatives(guided_neg_sim, neg_sim)
                     scores.append(neg_sim)  # anchor-negative
 
-            # Concatenate all scores into a single tensor
-            scores = torch.cat(scores, dim=1)  # (mbsz, num_scores)
-
-            # Normalize the scores and calculate the cross-entropy loss
-            scores = scores / self.temperature
+            # Scale score blocks and apply optional hardness penalties.
+            scores = _scale_and_apply_hardness(
+                score_blocks=scores,
+                temperature=self.temperature,
+                hardness_mode=self.hardness_mode,
+                hardness_strength=self.hardness_strength,
+                positive_mask=positive_mask,
+                num_negatives=len(candidates) - 1,
+            )
             loss_mbatch: torch.Tensor = (
                 self.cross_entropy_loss(scores, range_labels[begin:end]) * len(scores) / batch_size
             )
@@ -440,4 +502,6 @@ class CachedGISTEmbedLoss(nn.Module):
             "contrast_anchors": self.contrast_anchors,
             "contrast_positives": self.contrast_positives,
             "gather_across_devices": self.gather_across_devices,
+            "hardness_mode": self.hardness_mode,
+            "hardness_strength": self.hardness_strength,
         }
