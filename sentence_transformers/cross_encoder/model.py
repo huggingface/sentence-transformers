@@ -828,6 +828,9 @@ class CrossEncoder(BaseModel, FitMixin):
             )
         if top_k is not None and top_k < 0:
             raise ValueError(f"top_k must be a non-negative integer or None, but got {top_k}.")
+        # Materialize once so that the scored pairs and the returned "text" come from the same positional
+        # order, even for inputs where ``documents[i]`` is not a positional lookup (e.g. a pandas Series)
+        documents = list(documents)
         query_doc_pairs: list[PairInput] = [[query, doc] for doc in documents]
         scores = self.predict(
             inputs=query_doc_pairs,
