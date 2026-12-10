@@ -759,16 +759,23 @@ def test_code_revision_reaches_backbone(stsb_bert_tiny_model: SentenceTransforme
     assert load_backbone.call_args.kwargs["code_revision"] == "code-rev"
 
 
-def test_onnx_loads_with_code_revision(stsb_bert_tiny_model: SentenceTransformer, tmp_path: Path) -> None:
-    pytest.importorskip("optimum.onnxruntime.modeling", exc_type=ImportError)
-    stsb_bert_tiny_model.save_pretrained(tmp_path, create_model_card=False)
-    model_kwargs = {"provider": "CPUExecutionProvider"}
-    model = SentenceTransformer(tmp_path, backend="onnx", device="cpu", model_kwargs=model_kwargs)
-    model.save_pretrained(tmp_path, create_model_card=False)
-
-    reloaded = SentenceTransformer(
-        tmp_path, backend="onnx", device="cpu", model_kwargs={**model_kwargs, "code_revision": "code-rev"}
+@pytest.mark.parametrize("backend", ["onnx", "openvino"])
+def test_backend_code_revision(stsb_bert_tiny_model: SentenceTransformer, tmp_path: Path, backend: str) -> None:
+    pytest.importorskip(
+        "optimum.onnxruntime.modeling" if backend == "onnx" else "optimum.intel.openvino", exc_type=ImportError
     )
+    stsb_bert_tiny_model.save_pretrained(tmp_path, create_model_card=False)
+    model_kwargs = {"provider": "CPUExecutionProvider"} if backend == "onnx" else {}
+    pinned = {**model_kwargs, "code_revision": "code-rev"}
+    with pytest.raises(ValueError, match="export does not support code_revision"):
+        SentenceTransformer(tmp_path, backend=backend, model_kwargs=pinned)
+
+    model = SentenceTransformer(tmp_path, backend=backend, device="cpu", model_kwargs=model_kwargs)
+    model.save_pretrained(tmp_path, create_model_card=False)
+    with pytest.raises(ValueError, match="export does not support code_revision"):
+        SentenceTransformer(tmp_path, backend=backend, model_kwargs={**pinned, "export": True})
+
+    reloaded = SentenceTransformer(tmp_path, backend=backend, device="cpu", model_kwargs=pinned)
     np.testing.assert_allclose(reloaded.encode("hello"), model.encode("hello"))
 
 
