@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import logging
 from collections.abc import Iterable
 from typing import Any, Literal
 
@@ -11,6 +12,89 @@ from sentence_transformers.base.losses.merged_forward import embed_columns
 from sentence_transformers.sentence_transformer.model import SentenceTransformer
 from sentence_transformers.sentence_transformer.modules import StaticEmbedding
 from sentence_transformers.util import all_gather_with_grad, batch_to_device, get_rank
+
+logger = logging.getLogger(__name__)
+
+_VALID_HARDNESS_MODES = {None, "in_batch_negatives", "hard_negatives", "all_negatives"}
+
+
+def _validate_hardness_params(
+    hardness_mode: Literal["in_batch_negatives", "hard_negatives", "all_negatives"] | None,
+    hardness_strength: float,
+    log: logging.Logger,
+) -> None:
+    """Validate ``hardness_mode`` and ``hardness_strength`` parameters."""
+    if hardness_mode not in _VALID_HARDNESS_MODES:
+        raise ValueError(f"hardness_mode must be one of {_VALID_HARDNESS_MODES}, got {hardness_mode!r}")
+    if hardness_strength < 0.0:
+        raise ValueError("hardness_strength must be non-negative.")
+    if hardness_mode is not None and hardness_strength == 0.0:
+        log.warning(
+            "hardness_mode=%r is set but hardness_strength=0.0, so hardness weighting has no "
+            "effect. Set hardness_strength to a positive value to enable hardness weighting.",
+            hardness_mode,
+        )
+
+
+def _hardness_penalty(sim_mat: Tensor, eligible_mask: Tensor | None, hardness_strength: float) -> Tensor:
+    # Zero out ineligible and guide-masked (-inf) entries before scaling so
+    # masked false negatives stay -inf and never produce NaN via 0 * -inf.
+    active_mask = torch.isfinite(sim_mat) if eligible_mask is None else (eligible_mask & torch.isfinite(sim_mat))
+    return torch.where(active_mask, sim_mat.detach(), sim_mat.new_zeros(())) * hardness_strength
+
+
+def _scale_and_apply_hardness(
+    score_blocks: list[Tensor],
+    *,
+    temperature: float,
+    hardness_mode: Literal["in_batch_negatives", "hard_negatives", "all_negatives"] | None,
+    hardness_strength: float,
+    positive_mask: Tensor,
+    num_negatives: int,
+) -> Tensor:
+    """Scale GIST score blocks and optionally add stop-grad hardness penalties.
+
+    ``score_blocks`` is ordered as
+    ``[ap_sim, (aa_sim?), (pp_sim?), an_sim_1, ..., an_sim_k]``, where false
+    negatives are already masked to ``-inf`` by the guide model. Hardness
+    penalties apply only to unmasked anchor-candidate negatives (``ap_sim``
+    and ``an_sim_*``), leaving the true positive, guide-masked entries, and
+    same-side contrasts (``aa_sim``, ``pp_sim``) untouched, matching
+    :class:`MultipleNegativesRankingLoss`.
+    """
+    if hardness_mode is None or hardness_strength == 0.0 or (hardness_mode == "hard_negatives" and num_negatives == 0):
+        return torch.cat(score_blocks, dim=1) / temperature
+
+    scaled_blocks = [block / temperature for block in score_blocks]
+
+    # Block 0 is always anchor-positive (ap_sim); off-diagonal entries are
+    # in-batch negatives.
+    if hardness_mode in ("in_batch_negatives", "all_negatives"):
+        scaled_blocks[0] = scaled_blocks[0] + _hardness_penalty(
+            sim_mat=score_blocks[0],
+            eligible_mask=~positive_mask,
+            hardness_strength=hardness_strength,
+        )
+
+    # Trailing ``num_negatives`` blocks are anchor-negative (an_sim) matrices.
+    if num_negatives > 0:
+        if hardness_mode == "hard_negatives":
+            an_eligible_mask: Tensor | None = positive_mask
+        elif hardness_mode == "in_batch_negatives":
+            an_eligible_mask = ~positive_mask
+        else:
+            # "all_negatives": every unmasked anchor-negative is eligible.
+            an_eligible_mask = None
+
+        an_start = len(score_blocks) - num_negatives
+        for idx in range(an_start, len(score_blocks)):
+            scaled_blocks[idx] = scaled_blocks[idx] + _hardness_penalty(
+                sim_mat=score_blocks[idx],
+                eligible_mask=an_eligible_mask,
+                hardness_strength=hardness_strength,
+            )
+
+    return torch.cat(scaled_blocks, dim=1)
 
 
 class GISTEmbedLoss(nn.Module):
@@ -24,6 +108,8 @@ class GISTEmbedLoss(nn.Module):
         contrast_anchors: bool = True,
         contrast_positives: bool = True,
         gather_across_devices: bool = False,
+        hardness_mode: Literal["in_batch_negatives", "hard_negatives", "all_negatives"] | None = None,
+        hardness_strength: float = 0.0,
     ) -> None:
         """
         This loss is used to train a SentenceTransformer model using the GISTEmbed algorithm.
@@ -54,6 +140,48 @@ class GISTEmbedLoss(nn.Module):
             gather_across_devices: If True, gather the embeddings across all devices before computing the loss.
                 Recommended when training on multiple GPUs, as it allows for larger batch sizes, but it may slow down
                 training due to communication overhead, and can potentially lead to out-of-memory errors.
+            hardness_mode: Strategy for applying hardness weighting. ``None``
+                (default) disables hardness weighting entirely. Options:
+
+                - ``"in_batch_negatives"``: Adds
+                  ``hardness_strength * stop_grad(cos_sim)`` to every in-batch
+                  negative logit inside the softmax; see
+                  `Lan et al. 2025 <https://huggingface.co/papers/2503.04812>`_
+                  (Eq. 5). In-batch negatives are all positives and hard
+                  negatives from other samples in the batch. Works with all
+                  data formats including pairs-only.
+                - ``"hard_negatives"``: Applies
+                  ``hardness_strength * stop_grad(cos_sim)`` only to the logits
+                  of explicit hard negatives, leaving in-batch negatives
+                  unpenalized. Only active when explicit negatives are
+                  provided. As used in
+                  `Schechter Vera et al. 2025 <https://huggingface.co/papers/2509.20354>`_
+                  (EmbeddingGemma).
+                - ``"all_negatives"``: Applies
+                  ``hardness_strength * stop_grad(cos_sim)`` to every negative
+                  logit, both in-batch negatives and explicit hard negatives,
+                  leaving only the positive unpenalized. Combines the effect of
+                  ``"in_batch_negatives"`` and ``"hard_negatives"``.
+
+                Applied after the guide model masks false negatives, so
+                guide-masked entries remain ``-inf``; anchor-anchor and
+                positive-positive contrasts (``contrast_anchors``,
+                ``contrast_positives``) are left unpenalized, matching
+                :class:`MultipleNegativesRankingLoss`.
+            hardness_strength: Strength of the hardness weighting. The meaning
+                depends on ``hardness_mode``:
+
+                - For ``"in_batch_negatives"``: acts as ``alpha`` in the
+                  hardness penalty;
+                  `Lan et al. 2025 <https://huggingface.co/papers/2503.04812>`_
+                  uses 9.
+                - For ``"hard_negatives"``: acts as ``alpha`` in the hardness
+                  penalty;
+                  `Schechter Vera et al. 2025 <https://huggingface.co/papers/2509.20354>`_
+                  uses 5.
+
+                Must be non-negative. Ignored when ``hardness_mode`` is
+                ``None``.
 
         References:
             - For further details, see: https://huggingface.co/papers/2402.16829
@@ -134,6 +262,13 @@ class GISTEmbedLoss(nn.Module):
         self.contrast_anchors = contrast_anchors
         self.contrast_positives = contrast_positives
         self.gather_across_devices = gather_across_devices
+        _validate_hardness_params(
+            hardness_mode=hardness_mode,
+            hardness_strength=hardness_strength,
+            log=logger,
+        )
+        self.hardness_mode = hardness_mode
+        self.hardness_strength = hardness_strength
         self.cross_entropy_loss = nn.CrossEntropyLoss()
 
         model_parameters = {id(parameter) for parameter in model.parameters()}
@@ -250,7 +385,14 @@ class GISTEmbedLoss(nn.Module):
             an_sim = mask_false_negatives(guided_an_sim, an_sim)  # anchor-negative
             scores.append(an_sim)
 
-        scores = torch.cat(scores, dim=1) / self.temperature
+        scores = _scale_and_apply_hardness(
+            score_blocks=scores,
+            temperature=self.temperature,
+            hardness_mode=self.hardness_mode,
+            hardness_strength=self.hardness_strength,
+            positive_mask=positive_mask,
+            num_negatives=1 if negative is not None else 0,
+        )
 
         # anchor[i] should be most similar to candidates[i], as that is the paired positive,
         # so the label for anchor[i] is i. This means that we can just use arange
@@ -267,6 +409,8 @@ class GISTEmbedLoss(nn.Module):
             "contrast_anchors": self.contrast_anchors,
             "contrast_positives": self.contrast_positives,
             "gather_across_devices": self.gather_across_devices,
+            "hardness_mode": self.hardness_mode,
+            "hardness_strength": self.hardness_strength,
         }
 
     @property

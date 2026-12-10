@@ -1,16 +1,28 @@
 from __future__ import annotations
 
+import copy
 import math
+from typing import Literal
 
 import pytest
 import torch
 from transformers import PreTrainedTokenizerBase
 
 import sentence_transformers.sentence_transformer.losses.cached_gist_embed as cge
+from sentence_transformers import SentenceTransformer
 from sentence_transformers.sentence_transformer.losses import CachedGISTEmbedLoss, GISTEmbedLoss
+from tests.sentence_transformer.losses.utils import assert_trained, disable_dropout, gradients
+
+HardnessMode = Literal["in_batch_negatives", "hard_negatives", "all_negatives"]
 
 
-def _make_loss(margin: float, mini_batch_size: int = 32) -> CachedGISTEmbedLoss:
+def _make_loss(
+    margin: float,
+    mini_batch_size: int = 32,
+    *,
+    hardness_mode: HardnessMode | None = None,
+    hardness_strength: float = 0.0,
+) -> CachedGISTEmbedLoss:
     """Build a CachedGISTEmbedLoss without loading real models.
 
     ``calculate_loss`` only needs the configuration attributes and operates on
@@ -27,6 +39,8 @@ def _make_loss(margin: float, mini_batch_size: int = 32) -> CachedGISTEmbedLoss:
     obj.contrast_anchors = True
     obj.contrast_positives = True
     obj.gather_across_devices = True
+    obj.hardness_mode = hardness_mode
+    obj.hardness_strength = hardness_strength
     obj.cross_entropy_loss = torch.nn.CrossEntropyLoss()
     return obj
 
@@ -262,6 +276,8 @@ def _make_relative_loss(margin: float) -> CachedGISTEmbedLoss:
     obj.contrast_anchors = False
     obj.contrast_positives = False
     obj.gather_across_devices = False
+    obj.hardness_mode = None
+    obj.hardness_strength = 0.0
     obj.cross_entropy_loss = torch.nn.CrossEntropyLoss()
     return obj
 
@@ -496,3 +512,187 @@ def test_cached_gist_token_budget_matches_gist(stsb_bert_tiny_model) -> None:
     assert cached_loss.item() == pytest.approx(plain_loss.item(), rel=1e-4, abs=1e-5)
     for name, grad in cached_grads.items():
         torch.testing.assert_close(grad, plain_grads[name], rtol=1e-4, atol=1e-5, msg=name)
+
+
+@pytest.mark.parametrize("hardness_mode", ["hard_negatives", "in_batch_negatives", "all_negatives"])
+@pytest.mark.parametrize("num_columns", [2, 3])
+@pytest.mark.parametrize("mini_batch_size", [2, 3])
+def test_cached_gist_matches_gist_with_hardness(
+    stsb_bert_tiny_model: SentenceTransformer,
+    hardness_mode: HardnessMode,
+    num_columns: int,
+    mini_batch_size: int,
+) -> None:
+    """Verify ``CachedGISTEmbedLoss`` matches ``GISTEmbedLoss`` with hardness.
+
+    Checks forward loss and backward gradients across all hardness modes,
+    mini-batch chunk sizes, and active guide false-negative masking.
+    """
+    model = stsb_bert_tiny_model.to("cpu")
+    disable_dropout(model)
+    model.train()
+
+    # Use a slightly perturbed separate guide plus margin > 0 so guide
+    # false-negative masking is active.
+    guide = copy.deepcopy(model)
+    with torch.no_grad():
+        for param in guide.parameters():
+            param.add_(torch.randn_like(param, generator=torch.Generator().manual_seed(0)) * 0.02)
+
+    columns = [
+        [
+            "a dog running in the park",
+            "a dog playing in the grass",
+            "quantum mechanics",
+            "stock market crash",
+            "fresh baked bread",
+        ],
+        [
+            "puppy jogging outside",
+            "canine on a lawn",
+            "wave function collapse",
+            "financial market drop",
+            "warm sourdough loaf",
+        ],
+        [
+            "a dog playing in the grass",
+            "puppy jogging outside",
+            "classical physics",
+            "bond yield rally",
+            "baked pastry roll",
+        ],
+    ][:num_columns]
+    labels = torch.zeros(5, dtype=torch.long)
+
+    def loss_and_grads(loss_fn: torch.nn.Module) -> tuple[torch.Tensor, dict[str, torch.Tensor]]:
+        model.zero_grad()
+        loss_value = loss_fn([model.preprocess(column) for column in columns], labels)
+        loss_value.backward()
+        return loss_value.detach(), gradients(model)
+
+    cached_loss, cached_grads = loss_and_grads(
+        loss_fn=CachedGISTEmbedLoss(
+            model,
+            guide=guide,
+            margin=0.05,
+            mini_batch_size=mini_batch_size,
+            hardness_mode=hardness_mode,
+            hardness_strength=3.0,
+        )
+    )
+    plain_loss, plain_grads = loss_and_grads(
+        loss_fn=GISTEmbedLoss(
+            model,
+            guide=guide,
+            margin=0.05,
+            hardness_mode=hardness_mode,
+            hardness_strength=3.0,
+        )
+    )
+
+    assert_trained(cached_grads)
+    assert torch.isfinite(cached_loss)
+    assert cached_loss.item() == pytest.approx(plain_loss.item(), rel=1e-4, abs=1e-5)
+    for name, grad in cached_grads.items():
+        assert torch.isfinite(grad).all(), name
+        torch.testing.assert_close(grad, plain_grads[name], rtol=1e-4, atol=1e-5, msg=name)
+
+
+@pytest.mark.parametrize("hardness_mode", ["hard_negatives", "in_batch_negatives", "all_negatives"])
+def test_cached_gist_multiple_explicit_negatives_with_hardness(
+    stsb_bert_tiny_model: SentenceTransformer,
+    hardness_mode: HardnessMode,
+) -> None:
+    """Verify mini-batch parity for n-tuples with multiple explicit negatives.
+
+    ``CachedGISTEmbedLoss`` supports ``(anchor, positive, neg_1, ..., neg_n)``
+    inputs; chunked forward loss and gradients must match the full batch with
+    hardness weighting enabled.
+    """
+    model = stsb_bert_tiny_model.to("cpu")
+    disable_dropout(model)
+    model.train()
+    columns = [
+        ["anchor a", "anchor b", "anchor c", "anchor d", "anchor e"],
+        ["positive a", "positive b", "positive c", "positive d", "positive e"],
+        ["hard neg 1a", "hard neg 1b", "hard neg 1c", "hard neg 1d", "hard neg 1e"],
+        ["hard neg 2a", "hard neg 2b", "hard neg 2c", "hard neg 2d", "hard neg 2e"],
+    ]
+    labels = torch.zeros(5, dtype=torch.long)
+
+    def loss_and_grads(mini_batch_size: int) -> tuple[torch.Tensor, dict[str, torch.Tensor]]:
+        model.zero_grad()
+        loss_fn = CachedGISTEmbedLoss(
+            model,
+            guide=model,
+            margin=0.05,
+            mini_batch_size=mini_batch_size,
+            hardness_mode=hardness_mode,
+            hardness_strength=4.0,
+        )
+        loss_value = loss_fn([model.preprocess(column) for column in columns], labels)
+        loss_value.backward()
+        return loss_value.detach(), gradients(model)
+
+    chunked_loss, chunked_grads = loss_and_grads(mini_batch_size=2)
+    full_loss, full_grads = loss_and_grads(mini_batch_size=32)
+
+    assert_trained(chunked_grads)
+    assert torch.isfinite(chunked_loss)
+    assert chunked_loss.item() == pytest.approx(full_loss.item(), rel=1e-4, abs=1e-5)
+    for name, grad in chunked_grads.items():
+        assert torch.isfinite(grad).all(), name
+        torch.testing.assert_close(grad, full_grads[name], rtol=1e-4, atol=1e-5, msg=name)
+
+
+@pytest.mark.parametrize("hardness_mode", ["hard_negatives", "in_batch_negatives", "all_negatives"])
+@pytest.mark.parametrize("mini_batch_size", [32, 2])
+def test_cached_gist_gather_rank1_matches_global_batch_with_hardness(
+    simulate_rank1_world2: int,
+    hardness_mode: HardnessMode,
+    mini_batch_size: int,
+) -> None:
+    """Verify rank-1 gathered loss matches global batch with hardness.
+
+    Rank-1 gathered ``CachedGISTEmbedLoss`` with hardness weighting and
+    triplets must match the rank-1 rows of the equivalent non-gathered global
+    batch.
+    """
+    per = simulate_rank1_world2
+    g = torch.Generator().manual_seed(7)
+    anchors = torch.randn(per, 16, generator=g, dtype=torch.float64)
+    positives = torch.randn(per, 16, generator=g, dtype=torch.float64)
+    negatives = torch.randn(per, 16, generator=g, dtype=torch.float64)
+    reps = [[anchors.clone()], [positives.clone()], [negatives.clone()]]
+
+    gg = torch.Generator().manual_seed(13)
+    reps_guided = [
+        [torch.randn(per, 16, generator=gg, dtype=torch.float64)],
+        [torch.randn(per, 16, generator=gg, dtype=torch.float64)],
+        [torch.randn(per, 16, generator=gg, dtype=torch.float64)],
+    ]
+    global_reps = [[cge.all_gather_with_grad(torch.cat(r))] for r in reps]
+    global_reps_guided = [[cge.all_gather_with_grad(torch.cat(r))] for r in reps_guided]
+
+    loss_fn = _make_loss(
+        margin=0.05,
+        mini_batch_size=mini_batch_size,
+        hardness_mode=hardness_mode,
+        hardness_strength=3.0,
+    )
+    loss_fn.temperature = 0.2
+
+    reference_fn = _make_loss(
+        margin=0.05,
+        hardness_mode=hardness_mode,
+        hardness_strength=3.0,
+    )
+    reference_fn.temperature = 0.2
+    reference_fn.gather_across_devices = False
+    reference_fn.cross_entropy_loss = torch.nn.CrossEntropyLoss(reduction="none")
+
+    gathered = loss_fn.calculate_loss(reps, reps_guided)
+    reference = reference_fn.calculate_loss(global_reps, global_reps_guided)[per:].mean()
+
+    assert torch.isfinite(gathered)
+    torch.testing.assert_close(gathered, reference, rtol=1e-10, atol=1e-12)
