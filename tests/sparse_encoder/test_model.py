@@ -18,6 +18,14 @@ from sentence_transformers.sparse_encoder.modules import Router, SparseAutoEncod
 from sentence_transformers.util.similarity import SimilarityFunction
 
 
+@pytest.mark.parametrize(("detected", "expected"), [("tpu:0", "cpu"), ("neuron", "cpu"), ("cuda:0", "cuda:0")])
+def test_get_device_name_avoids_devices_without_sparse_support(
+    splade_bert_tiny_model: SparseEncoder, monkeypatch: pytest.MonkeyPatch, detected: str, expected: str
+) -> None:
+    monkeypatch.setattr("sentence_transformers.base.model.get_device_name", lambda: detected)
+    assert splade_bert_tiny_model.get_device_name() == expected
+
+
 @pytest.mark.parametrize("inference_device", ["cpu", "cuda"], indirect=True)
 def test_to(splade_bert_tiny_model: SparseEncoder, inference_device: str) -> None:
     model = splade_bert_tiny_model.cpu()

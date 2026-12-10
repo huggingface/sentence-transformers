@@ -218,9 +218,10 @@ class SparseEncoder(BaseModel):
                     break
 
     def get_device_name(self) -> str:
-        """Select the default device, using CPU when Neuron or HPU is detected."""
+        """Select the default device, using CPU when Neuron, TPU, or HPU is detected, as they lack sparse tensor
+        support."""
         device = super().get_device_name()
-        return "cpu" if device.startswith(("neuron", "hpu")) else device
+        return "cpu" if device.startswith(("neuron", "tpu", "hpu")) else device
 
     # Ordered overloads: the first match wins, so the all-defaults signatures come first and the
     # convert_to_tensor=False deviation pins its flag as a required keyword.

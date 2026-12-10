@@ -11,6 +11,7 @@ import shutil
 import sys
 import tempfile
 import traceback
+import warnings
 from abc import ABC, abstractmethod
 from collections import OrderedDict
 from collections.abc import Callable, Mapping, Sequence
@@ -55,6 +56,7 @@ from sentence_transformers.util import (
     load_file_path,
     save_to_hub_args_decorator,
 )
+from sentence_transformers.util.environment import get_device_count
 from sentence_transformers.util.file_io import _resolve_model_revision, _validate_relative_path
 from sentence_transformers.util.misc import ORIGINAL_TRANSFORMER_MODELS
 
@@ -67,6 +69,32 @@ logger = transformers_logging.get_logger(__name__)
 
 _ACTIVE_POOL_INPUTS: set[Queue] = set()
 _ACTIVE_POOL_INPUTS_LOCK = Lock()
+
+
+# Device types whose runtime reserves a device per process. Each multi-process worker is started with a visibility
+# environment variable that exposes only its own device, and the parent process must not hold any of them.
+# Maps the device type to its display name, the unit of reservation, and the visibility environment variable.
+_PROCESS_EXCLUSIVE_DEVICES: dict[str, tuple[str, str, str]] = {
+    "neuron": ("Neuron", "core", "NEURON_RT_VISIBLE_CORES"),
+    "tpu": ("TPU", "chip", "TPU_VISIBLE_DEVICES"),
+}
+
+
+def _is_device_runtime_initialized(device_type: str) -> bool:
+    """Whether this process has already initialized the runtime of a process-exclusive device type."""
+    if device_type == "tpu":
+        with warnings.catch_warnings():
+            # TorchTPU marks ``is_initialized`` as experimental and warns on every call.
+            warnings.simplefilter("ignore")
+            return torch.tpu.is_initialized()
+    return getattr(torch, device_type).is_initialized()
+
+
+def _current_device_index(device_type: str) -> int:
+    """The current device index of a process-exclusive device type."""
+    if device_type == "tpu":
+        return torch.accelerator.current_device_index()
+    return getattr(torch, device_type).current_device()
 
 
 class BaseModel(nn.Sequential, PeftAdapterMixin, ABC):
@@ -135,8 +163,8 @@ class BaseModel(nn.Sequential, PeftAdapterMixin, ABC):
                 Face Hub with that name. Defaults to None.
             modules (list[nn.Module], optional): A list of torch modules that are called sequentially. Can be used
                 to create custom models from scratch. Defaults to None.
-            device (str, optional): Device (like ``"cuda"``, ``"cpu"``, ``"mps"``, ``"npu"``, ``"neuron"``) that should be used
-                for computation. If None, checks if a GPU can be used. If a ``device_map`` is provided via
+            device (str, optional): Device (like ``"cuda"``, ``"cpu"``, ``"mps"``, ``"npu"``, ``"neuron"``, ``"tpu"``) that should be
+                used for computation. If None, checks if a GPU can be used. If a ``device_map`` is provided via
                 ``model_kwargs``, that controls device placement and this argument is ignored. Defaults to None.
             prompts (dict[str, str], optional): A dictionary with prompts for the model. The key is the prompt
                 name, the value is the prompt text. The prompt text will be prepended before any text during inference.
@@ -1884,10 +1912,11 @@ This pull request has been automatically generated to add {self.__class__.__name
 
         Args:
             target_devices (List[str], optional): PyTorch target devices, e.g. ["cuda:0", "cuda:1", ...],
-                ["npu:0", "npu:1", ...], ["neuron:0", "neuron:1", ...], or ["cpu", "cpu", "cpu", "cpu"].
-                If target_devices is None, :meth:`get_device_name` selects the device type. All available
-                devices of that type are used for CUDA, NPU, XPU, and Neuron. Other types use 4 CPU workers.
-                Neuron pools require a fresh process with the model loaded on CPU.
+                ["npu:0", "npu:1", ...], ["neuron:0", "neuron:1", ...], ["tpu:0", "tpu:1", ...], or
+                ["cpu", "cpu", "cpu", "cpu"]. If target_devices is None, :meth:`get_device_name` selects the
+                device type. All available devices of that type are used for CUDA, NPU, XPU, Neuron, and TPU.
+                Other types use 4 CPU workers. Neuron and TPU pools require a fresh process with the model
+                loaded on CPU.
 
         Returns:
             Dict[str, Any]: A dictionary with the target processes, an input queue, and an output queue.
@@ -1906,15 +1935,15 @@ This pull request has been automatically generated to add {self.__class__.__name
 
         if target_devices is None:
             device_type = self.get_device_name().split(":")[0]
-            if device_type in ("cuda", "npu", "xpu", "neuron"):
-                target_devices = [f"{device_type}:{i}" for i in range(getattr(torch, device_type).device_count())]
+            if device_type in ("cuda", "npu", "xpu", "neuron", "tpu"):
+                target_devices = [f"{device_type}:{i}" for i in range(get_device_count(device_type))]
             else:
                 logger.info("No supported multi-process accelerator is available. Starting 4 CPU workers")
                 target_devices = ["cpu"] * 4
 
         logger.info(f"Starting multi-process pool on devices: {', '.join(map(str, target_devices))}")
 
-        neuron_worker_cores = self._get_neuron_worker_cores(target_devices)
+        worker_visibility = self._get_worker_visibility(target_devices)
 
         # Move model to CPU and share memory so child processes can access it.
         # Note: this modifies the model in-place, the model will remain on CPU after this call.
@@ -1929,12 +1958,13 @@ This pull request has been automatically generated to add {self.__class__.__name
         try:
             for device_id in target_devices:
                 worker_device = device_id
-                core = neuron_worker_cores.get(str(device_id))
-                if core is not None:
-                    visible_cores = os.environ.get("NEURON_RT_VISIBLE_CORES")
+                visibility = worker_visibility.get(str(device_id))
+                if visibility is not None:
+                    env_var, physical_index = visibility
+                    previously_visible = os.environ.get(env_var)
                     # Spawn must inherit visibility before torch caches the device count.
-                    os.environ["NEURON_RT_VISIBLE_CORES"] = str(core)
-                    worker_device = "neuron:0"
+                    os.environ[env_var] = str(physical_index)
+                    worker_device = f"{str(device_id).split(':')[0]}:0"
                 try:
                     p = ctx.Process(
                         target=self.__class__._multi_process_worker,
@@ -1943,11 +1973,11 @@ This pull request has been automatically generated to add {self.__class__.__name
                     )
                     p.start()
                 finally:
-                    if core is not None:
-                        if visible_cores is None:
-                            os.environ.pop("NEURON_RT_VISIBLE_CORES", None)
+                    if visibility is not None:
+                        if previously_visible is None:
+                            os.environ.pop(env_var, None)
                         else:
-                            os.environ["NEURON_RT_VISIBLE_CORES"] = visible_cores
+                            os.environ[env_var] = previously_visible
                 processes.append(p)
         except BaseException:
             self.stop_multi_process_pool(pool)
@@ -1956,37 +1986,44 @@ This pull request has been automatically generated to add {self.__class__.__name
         return pool
 
     @staticmethod
-    def _get_neuron_worker_cores(target_devices: list[str]) -> dict[str, int]:
-        """Validate Neuron pool allocation and map requested devices to visible cores."""
-        neuron_devices = [str(device) for device in target_devices if str(device).split(":")[0] == "neuron"]
-        if not neuron_devices:
-            return {}
-        if torch.neuron.is_initialized():
-            raise ValueError(
-                "Neuron multiprocessing requires a fresh parent process with the model loaded on CPU "
-                "(`device='cpu'`). A parent that has used Neuron retains its cores until it exits."
-            )
+    def _get_worker_visibility(target_devices: list[str]) -> dict[str, tuple[str, int]]:
+        """Validate Neuron and TPU pool allocation, mapping each requested device to the visibility environment
+        variable and physical device index that its worker process must be started with."""
+        worker_visibility = {}
+        for device_type, (name, unit, env_var) in _PROCESS_EXCLUSIVE_DEVICES.items():
+            devices = [str(device) for device in target_devices if str(device).split(":")[0] == device_type]
+            if not devices:
+                continue
+            if _is_device_runtime_initialized(device_type):
+                raise ValueError(
+                    f"{name} multiprocessing requires a fresh parent process with the model loaded on CPU "
+                    f"(`device='cpu'`). A parent that has used {name} retains its {unit}s until it exits."
+                )
 
-        visible_cores = os.environ.get("NEURON_RT_VISIBLE_CORES")
-        if visible_cores:
-            neuron_cores = []
-            for part in visible_cores.split(","):
-                bounds = [int(value) for value in part.strip().split("-")]
-                neuron_cores.extend(range(bounds[0], bounds[-1] + 1))
-        else:
-            neuron_cores = list(range(torch.neuron.device_count()))
+            visible = os.environ.get(env_var)
+            if visible:
+                physical_indices = []
+                for part in visible.split(","):
+                    bounds = [int(value) for value in part.strip().split("-")]
+                    physical_indices.extend(range(bounds[0], bounds[-1] + 1))
+            else:
+                physical_indices = list(range(get_device_count(device_type)))
 
-        worker_cores = {}
-        for device in neuron_devices:
-            index = torch.device(device).index
-            index = torch.neuron.current_device() if index is None else index
-            if index >= len(neuron_cores):
-                raise ValueError(f"Neuron device index {index} exceeds the {len(neuron_cores)} visible cores.")
-            core = neuron_cores[index]
-            if core in worker_cores.values():
-                raise ValueError("Each Neuron worker must use a different core.")
-            worker_cores[device] = core
-        return worker_cores
+            assigned = set()
+            for device in devices:
+                # Parse the index by hand, as torch.device rejects device types whose backend isn't loaded.
+                _, _, index = device.partition(":")
+                index = int(index) if index else _current_device_index(device_type)
+                if index >= len(physical_indices):
+                    raise ValueError(
+                        f"{name} device index {index} exceeds the {len(physical_indices)} visible {unit}s."
+                    )
+                physical_index = physical_indices[index]
+                if physical_index in assigned:
+                    raise ValueError(f"Each {name} worker must use a different {unit}.")
+                assigned.add(physical_index)
+                worker_visibility[device] = (env_var, physical_index)
+        return worker_visibility
 
     @staticmethod
     def stop_multi_process_pool(pool: dict[Literal["input", "output", "processes"], Any]) -> None:
