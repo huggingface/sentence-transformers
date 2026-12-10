@@ -566,8 +566,9 @@ class HierarchicalTokenPooling(BaseTokenPooling):
     ) -> float | None:
         """Choose a Ward distance threshold for an average document token budget.
 
-        The calibration average is at most ``target_tokens``. Individual documents and the
-        average on a different corpus can exceed the target.
+        With reference Ward clustering, the calibration average is at most ``target_tokens``.
+        Kernel rounding at the cutoff can change the token count. Individual documents and
+        the average on a different corpus can exceed the target.
 
         Args:
             embeddings: Representative, unpadded ``(num_tokens, dim)`` document embeddings from

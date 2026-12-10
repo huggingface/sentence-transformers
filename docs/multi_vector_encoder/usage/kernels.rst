@@ -83,6 +83,9 @@ If Triton is not installed, the provider uses PyTorch scoring instead. Enable ke
    # tensor([[ 9.6585,  9.3487],
    #         [11.2298, 11.5521]], device='cuda:0')
 
+With float32 embeddings, the fused CUDA kernel uses reduced precision, so documents with
+nearly equal scores can swap rank. For float32 MaxSim scoring, load the model with ``use_kernels=False``.
+
 For MeanMaxSim (which normalizes scores between -1 and 1), pass
 ``similarity_fn_name="meanmaxsim"`` when loading the model.
 

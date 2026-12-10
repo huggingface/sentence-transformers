@@ -244,10 +244,12 @@ class BaseModel(nn.Sequential, PeftAdapterMixin, ABC):
             raise TypeError("kernel_config must be a transformers.KernelConfig")
 
         backbone_kernel_config = model_kwargs.get("kernel_config", self.kernel_config)
-        requested = model_kwargs.get("use_kernels", True if backbone_kernel_config is not None else use_kernels)
+        requested = model_kwargs.get("use_kernels")
+        if requested is None:
+            requested = True if backbone_kernel_config is not None else use_kernels
         # None keeps the backbone's enabled/disabled setting, whether loaded by name or passed in modules.
         pending_use_kernels = None
-        if backend == "torch" and (requested is not None or backbone_kernel_config is not None):
+        if backend == "torch" and requested is not None:
             enabled = _resolve_use_kernels(requested)
             model_kwargs.pop("kernel_config", None)
             if not model_name_or_path:
@@ -324,26 +326,26 @@ class BaseModel(nn.Sequential, PeftAdapterMixin, ABC):
 
         super().__init__(modules)
 
+        self._device_map = device_map
+        self._modules_placed = False
+        delegated_placement = self._placement_is_delegated
+
         pending_backbones = {}
         if pending_use_kernels is False:
             # A backbone passed via modules=[...] may already use kernels. Disable them before self.to() refreshes them.
             for module in self.modules():
                 if isinstance(module, PreTrainedModel) and module.use_kernels:
                     module.set_use_kernels(False)
-        elif pending_use_kernels or (backend == "torch" and not model_name_or_path):
-            # Without an override, only refresh prebuilt backbones that already use kernels.
-            # Store the device to detect a move, or None if kernels need configuring even without a move.
-            pending_backbones = {
-                backbone: backbone.device if backbone.use_kernels and backbone_kernel_config is None else None
-                for backbone in _kernel_backbones(self)
-                if pending_use_kernels or backbone.use_kernels
-            }
+        elif pending_use_kernels or (delegated_placement and backend == "torch" and not model_name_or_path):
+            for backbone in _kernel_backbones(self):
+                if pending_use_kernels and (not backbone.use_kernels or backbone_kernel_config is not None):
+                    pending_backbones[backbone] = None
+                elif delegated_placement and backbone.use_kernels and self._find_placement_hook(backbone) is None:
+                    # _place_modules can move an undispatched router branch without going through self.to().
+                    pending_backbones[backbone] = backbone.device
 
-        self._device_map = device_map
-        self._modules_placed = False
         # Preserve Accelerate's placement and align the other modules. Otherwise, match dtypes
         # within each pipeline before moving the whole model to the target device.
-        delegated_placement = self._placement_is_delegated
         if delegated_placement:
             self._place_modules()
         else:
@@ -384,14 +386,11 @@ class BaseModel(nn.Sequential, PeftAdapterMixin, ABC):
         self._post_init()
 
         for backbone, previous_device in pending_backbones.items():
-            execution_map = None
-            if delegated_placement:
-                if (hook := self._find_placement_hook(backbone)) is not None:
-                    execution_map = getattr(backbone, "hf_device_map", None) or {"": hook.execution_device}
-            elif previous_device is not None and previous_device != backbone.device:
-                # Only self.to() refreshed the kernels. The caller or _place_modules() can move
-                # a backbone to CUDA while it still has the implementation selected on CPU.
+            if previous_device == backbone.device:
                 continue
+            execution_map = None
+            if delegated_placement and (hook := self._find_placement_hook(backbone)) is not None:
+                execution_map = getattr(backbone, "hf_device_map", None) or {"": hook.execution_device}
             _enable_backbone_kernels(backbone, deepcopy(backbone_kernel_config), device_map=execution_map)
 
     @classmethod

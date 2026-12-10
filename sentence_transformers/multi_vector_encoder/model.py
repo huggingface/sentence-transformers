@@ -16,7 +16,7 @@ from torch import Tensor, nn
 from tqdm import trange
 from transformers import AddedToken
 from transformers.utils import logging as transformers_logging
-from typing_extensions import Self, TypeIs
+from typing_extensions import TypeIs
 
 from sentence_transformers.base import BaseModel
 from sentence_transformers.base.modality_types import SingleInput
@@ -118,7 +118,8 @@ class MultiVectorEncoder(BaseModel):
             ``"maxsim"``.
         use_kernels (bool, optional): Enable supported backbone, MaxSim, and Ward pooling kernels on the torch backend.
             The default (``None``) enables kernels with Transformers 5.25.0 or later when a compatible version
-            of ``kernels`` is installed.
+            of ``kernels`` is installed. Fused MaxSim uses reduced precision for float32 embeddings and returns
+            float32 scores.
         kernel_config (KernelConfig, optional): Override backbone, MaxSim, or Ward kernel mappings. Providing a
             configuration also enables kernels. ``STMaxSim`` and ``STMaxSimPairwise`` configure model
             similarity and default loss scoring. ``STWardClustering`` configures hierarchical token
@@ -282,12 +283,10 @@ class MultiVectorEncoder(BaseModel):
             return super(nn.Module, self).__setattr__(name, value)
         return super().__setattr__(name, value)
 
-    def append(self, module: nn.Module) -> Self:
-        """Append a pipeline module, applying the model's kernel settings to a Ward pooler."""
-        super().append(module)
+    def add_module(self, name: str, module: nn.Module | None) -> None:
+        super().add_module(name, module)
         if isinstance(module, HierarchicalTokenPooling):
-            module.on_model_ready(self)
-        return self
+            module._inherit_model_kernels(self)
 
     def is_singular_input(self, inputs: Any) -> TypeIs[SingleInput]:
         """Check if the input is a single example rather than a batch. Redeclared with

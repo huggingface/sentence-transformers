@@ -14,7 +14,7 @@ from packaging.version import Version
 from torch import nn
 from transformers import PreTrainedModel
 from transformers import __version__ as transformers_version
-from transformers.utils import is_kernels_available
+from transformers.utils import is_kernels_available, logging
 from transformers.utils.import_utils import is_env_variable_true
 
 if is_kernels_available():
@@ -31,6 +31,7 @@ if TYPE_CHECKING:
 
 _TRANSFORMERS_DEFAULTS_TO_KERNELS = Version(transformers_version) >= Version("5.25.0")
 _SUPPORTS_KERNEL_DEVICE_MAP = "device_map" in inspect.signature(PreTrainedModel.set_use_kernels).parameters
+logger = logging.get_logger(__name__)
 
 
 def _resolve_use_kernels(use_kernels: bool | None, kernel_config: KernelConfig | None = None) -> bool:
@@ -49,13 +50,14 @@ def _enable_backbone_kernels(
     *,
     device_map: dict | None = None,
 ) -> None:
+    if device_map is not None and not _SUPPORTS_KERNEL_DEVICE_MAP:
+        logger.warning_once("This Transformers version cannot enable kernels on an offloaded backbone.")
+        return
     if device_map is None and getattr(backbone, "_kernels_device", None) is not None:
         # A regular device move can leave Transformers' cached execution device stale.
         device_map = {"": backbone.device}
-    if device_map is not None and _SUPPORTS_KERNEL_DEVICE_MAP:
-        backbone.set_use_kernels(True, kernel_config, device_map=device_map)
-    else:
-        backbone.set_use_kernels(True, kernel_config)
+    kwargs = {"device_map": device_map} if device_map is not None and _SUPPORTS_KERNEL_DEVICE_MAP else {}
+    backbone.set_use_kernels(True, kernel_config, **kwargs)
 
 
 def _split_kernel_config(config: KernelConfig, targets: set[str]) -> tuple[KernelConfig, KernelConfig]:
