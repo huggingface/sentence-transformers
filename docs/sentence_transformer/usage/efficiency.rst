@@ -48,6 +48,10 @@ The PyTorch backend is the default backend for Sentence Transformers. If you don
    sentences = ["This is an example sentence", "Each sentence is converted"]
    embeddings = model.encode(sentences)
 
+With Transformers 5.25.0 or later, PyTorch models use compatible backbone kernels by default.
+Throughput gains reached about 50% in our :ref:`Qwen3 embedding benchmark <backbone-kernel-benchmark>`.
+To compare on your own workload, load the model with ``use_kernels=False``.
+
 If you're using a GPU, then you can use the following options to speed up your inference:
 
 .. tab:: float16 (fp16)

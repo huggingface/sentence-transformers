@@ -54,6 +54,10 @@ The PyTorch backend is the default backend for Multi-Vector Encoders. If you don
    print(scores)
    # tensor([[10.6578, 10.4499]])
 
+With Transformers 5.25.0 or later, compatible kernels are enabled by default for the backbone,
+MaxSim scoring, and Ward token pooling. See :doc:`Kernel acceleration <../../kernels>` for
+benchmarks and how to control each operation.
+
 If you're using a GPU, then you can use the following options to speed up your inference:
 
 .. tab:: float16 (fp16)

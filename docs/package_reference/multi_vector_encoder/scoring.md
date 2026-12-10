@@ -2,7 +2,7 @@
 
 `sentence_transformers.multi_vector_encoder.scoring` provides late-interaction scoring functions
 for the `similarity_fct` parameter of multi-vector losses. See
-[Kernel acceleration](../../multi_vector_encoder/usage/kernels.rst) for kernelized model scoring.
+{ref}`Kernel acceleration <maxsim-kernel-scoring>` for kernelized model scoring.
 
 ## ColBERT scoring
 ```{eval-rst}

@@ -49,6 +49,10 @@ The PyTorch backend is the default backend for Sparse Encoders. If you don't spe
    print(decoded[0][:5])
    # [('example', 2.451861619949341), ('sentence', 2.214038848876953), ('examples', 2.0835916996002197), ('sentences', 2.0063159465789795), ('this', 1.7662484645843506)]
 
+With Transformers 5.25.0 or later, sparse encoders use compatible backbone kernels by default.
+To measure their effect on encoding throughput, load the same model with ``use_kernels=False``.
+See :doc:`Kernel acceleration <../../kernels>` for setup and examples.
+
 If you're using a GPU, then you can use the following options to speed up your inference:
 
 .. tab:: float16 (fp16)

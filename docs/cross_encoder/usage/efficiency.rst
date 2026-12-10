@@ -53,6 +53,10 @@ The PyTorch backend is the default backend for Cross Encoders. If you don't spec
    scores = model.predict([(query, passage) for passage in passages])
    print(scores)
 
+With Transformers 5.25.0 or later, reranking uses compatible backbone kernels by default.
+To measure their effect on ``predict`` or ``rank``, compare with ``use_kernels=False`` on the
+same query and passage pairs. See :doc:`Kernel acceleration <../../kernels>` for setup and examples.
+
 If you're using a GPU, then you can use the following options to speed up your inference:
 
 .. tab:: float16 (fp16)
