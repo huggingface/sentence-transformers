@@ -2388,6 +2388,8 @@ class Transformer(InputModule):
             if transformer_task == "retrieval":
                 # No AutoModelForRetrieval exists: resolve the concrete `*ForRetrieval` class per checkpoint.
                 model_cls = _resolve_retrieval_model_class(config)
+                if issubclass(model_cls, PreTrainedModel):
+                    model_kwargs.pop("code_revision", None)
             else:
                 model_cls = TRANSFORMER_TASK_TO_AUTO_MODEL[transformer_task]
             return model_cls.from_pretrained(model_name_or_path, config=config, **model_kwargs)
@@ -2423,6 +2425,7 @@ class Transformer(InputModule):
         """
 
         def _load_encoder(model_cls, load_config=None, **extra_class_attrs):
+            model_kwargs.pop("code_revision", None)
             with set_temporary_class_attrs(
                 model_cls, _keys_to_ignore_on_load_unexpected=["decoder.*"], **extra_class_attrs
             ):
