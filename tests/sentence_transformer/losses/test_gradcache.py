@@ -560,3 +560,137 @@ class TestFlattenedMinibatchSlicing:
     def test_end_is_clamped_to_the_sequence_count(self) -> None:
         features = self._flattened([4, 6])
         assert _create_minibatch(features, 0, 99)["input_ids"].tolist() == [list(range(10))]
+
+
+class TestCreateMinibatchMultimodalGuards:
+    """Trailing-padding trimming must only slice text token-axis tensors, never multimodal
+    feature tensors whose axis 1 happens to match the padded text sequence width."""
+
+    def test_does_not_slice_non_token_multimodal_tensors_when_axis1_matches_seq_width(self) -> None:
+        # Case 1: seq_width == 3 matches RGB channel count in pixel_values (B, 3, H, W)
+        # and image_grid_thw (B, 3) when grid_key is absent from custom_ranges.
+        sf_rgb = {
+            "input_ids": torch.tensor([[1, 2, 0], [3, 4, 0], [5, 6, 7], [8, 9, 10]]),
+            "attention_mask": torch.tensor([[1, 1, 0], [1, 1, 0], [1, 1, 1], [1, 1, 1]]),
+            "token_type_ids": torch.zeros(4, 3, dtype=torch.long),
+            "mm_token_type_ids": torch.ones(4, 3, dtype=torch.long),
+            "position_ids": torch.arange(3).unsqueeze(0).expand(4, 3).clone(),
+            "pixel_values": torch.randn(4, 3, 8, 8),
+        }
+        mb_rgb = _create_minibatch(sf_rgb, 0, 2)
+        assert mb_rgb["input_ids"].shape == (2, 2)
+        assert mb_rgb["attention_mask"].shape == (2, 2)
+        assert mb_rgb["token_type_ids"].shape == (2, 2)
+        assert mb_rgb["mm_token_type_ids"].shape == (2, 2)
+        assert mb_rgb["position_ids"].shape == (2, 2)
+        assert mb_rgb["pixel_values"].shape == (2, 3, 8, 8)
+        torch.testing.assert_close(mb_rgb["pixel_values"], sf_rgb["pixel_values"][:2])
+
+        # Case 2: seq_width == 2 matches image_sizes (B, 2), aspect_ratio_ids (B, 2),
+        # and sample-first pixel_attention_mask (B, 2, H, W) / pixel_values (B, 2, 3, H, W).
+        sf_sample_first = {
+            "input_ids": torch.tensor([[1, 0], [2, 0], [3, 4], [5, 6]]),
+            "attention_mask": torch.tensor([[1, 0], [1, 0], [1, 1], [1, 1]]),
+            "cross_attention_mask": torch.ones(4, 2, 2, 1, dtype=torch.long),
+            "image_sizes": torch.tensor([[8, 8], [8, 8], [16, 16], [16, 16]]),
+            "aspect_ratio_ids": torch.tensor([[1, 0], [2, 0], [1, 1], [2, 2]]),
+            "pixel_attention_mask": torch.ones(4, 2, 4, 4, dtype=torch.long),
+            "pixel_values": torch.randn(4, 2, 3, 4, 4),
+        }
+        mb_sf = _create_minibatch(sf_sample_first, 0, 2)
+        assert mb_sf["input_ids"].shape == (2, 1)
+        assert mb_sf["cross_attention_mask"].shape == (2, 1, 2, 1)
+        assert mb_sf["image_sizes"].shape == (2, 2)
+        assert mb_sf["aspect_ratio_ids"].shape == (2, 2)
+        assert mb_sf["pixel_attention_mask"].shape == (2, 2, 4, 4)
+        assert mb_sf["pixel_values"].shape == (2, 2, 3, 4, 4)
+
+        # Case 3: seq_width == 4 matches video frame count (B, 4, 3, H, W) and audio mel bins / mask.
+        sf_av = {
+            "input_ids": torch.tensor([[1, 2, 0, 0], [3, 4, 0, 0], [5, 6, 7, 8], [9, 10, 11, 12]]),
+            "attention_mask": torch.tensor([[1, 1, 0, 0], [1, 1, 0, 0], [1, 1, 1, 1], [1, 1, 1, 1]]),
+            "pixel_values_videos": torch.randn(4, 4, 3, 4, 4),
+            "input_features": torch.randn(4, 4, 10),
+            "feature_attention_mask": torch.ones(4, 4, dtype=torch.long),
+        }
+        mb_av = _create_minibatch(sf_av, 0, 2)
+        assert mb_av["input_ids"].shape == (2, 2)
+        assert mb_av["pixel_values_videos"].shape == (2, 4, 3, 4, 4)
+        assert mb_av["input_features"].shape == (2, 4, 10)
+        assert mb_av["feature_attention_mask"].shape == (2, 4)
+
+    def test_cached_mnrl_and_chunked_forward_preserve_rgb_and_video_features(self) -> None:
+        from sentence_transformers.base.losses.merged_forward import chunked_padded_forward
+
+        class TinyImageTextMod(nn.Module):
+            def __init__(self) -> None:
+                super().__init__()
+                self.conv = nn.Conv2d(3, 8, kernel_size=3, padding=1)
+                self.emb = nn.Embedding(20, 8)
+
+            def forward(self, features: dict[str, Tensor], **kwargs) -> dict[str, Tensor]:
+                img_feat = self.conv(features["pixel_values"]).mean(dim=(2, 3))
+                mask = features["attention_mask"].unsqueeze(-1).float()
+                txt_feat = (self.emb(features["input_ids"]) * mask).sum(dim=1) / mask.sum(dim=1).clamp(min=1)
+                return {
+                    "sentence_embedding": img_feat + txt_feat,
+                    "token_embeddings": (img_feat + txt_feat).unsqueeze(1),
+                    "attention_mask": torch.ones(img_feat.shape[0], 1, dtype=torch.long),
+                }
+
+        torch.manual_seed(0)
+        sf_img = {
+            "input_ids": torch.tensor([[1, 2, 0], [3, 4, 0], [5, 6, 7], [8, 9, 10]]),
+            "attention_mask": torch.tensor([[1, 1, 0], [1, 1, 0], [1, 1, 1], [1, 1, 1]]),
+            "pixel_values": torch.randn(4, 3, 8, 8),
+        }
+        img_model = nn.Sequential(TinyImageTextMod())
+        loss_img = CachedMultipleNegativesRankingLoss(img_model, mini_batch_size=2)(
+            [sf_img, {k: v.clone() for k, v in sf_img.items()}], labels=None
+        )
+        assert torch.isfinite(loss_img)
+        tok_embs, tok_mask = chunked_padded_forward(img_model, sf_img, task=None, mini_batch_size=2)
+        assert tok_embs.shape == (4, 1, 8)
+        assert tok_mask.shape == (4, 1)
+
+        class TinyVideoTextMod(nn.Module):
+            def __init__(self) -> None:
+                super().__init__()
+                self.conv = nn.Conv2d(3, 8, kernel_size=3, padding=1)
+                self.emb = nn.Embedding(20, 8)
+
+            def forward(self, features: dict[str, Tensor], **kwargs) -> dict[str, Tensor]:
+                pv = features["pixel_values_videos"]
+                bsz, frames, ch, h, w = pv.shape
+                vid_feat = (
+                    self.conv(pv.reshape(bsz * frames, ch, h, w)).mean(dim=(2, 3)).reshape(bsz, frames, -1).mean(dim=1)
+                )
+                mask = features["attention_mask"].unsqueeze(-1).float()
+                txt_feat = (self.emb(features["input_ids"]) * mask).sum(dim=1) / mask.sum(dim=1).clamp(min=1)
+                return {"sentence_embedding": vid_feat + txt_feat}
+
+        torch.manual_seed(1)
+        sf_q = {
+            "input_ids": torch.tensor([[1, 2, 0, 0], [3, 4, 0, 0], [5, 6, 7, 8], [9, 10, 11, 12]]),
+            "attention_mask": torch.tensor([[1, 1, 0, 0], [1, 1, 0, 0], [1, 1, 1, 1], [1, 1, 1, 1]]),
+            "pixel_values_videos": torch.randn(4, 4, 3, 6, 6),
+        }
+        sf_p = {
+            "input_ids": torch.tensor([[2, 3, 0, 0], [4, 5, 0, 0], [6, 7, 8, 9], [10, 11, 12, 13]]),
+            "attention_mask": torch.tensor([[1, 1, 0, 0], [1, 1, 0, 0], [1, 1, 1, 1], [1, 1, 1, 1]]),
+            "pixel_values_videos": torch.randn(4, 4, 3, 6, 6),
+        }
+
+        def run(mini_batch_size: int) -> tuple[Tensor, Tensor]:
+            torch.manual_seed(0)
+            model = nn.Sequential(TinyVideoTextMod())
+            loss = CachedMultipleNegativesRankingLoss(model, mini_batch_size=mini_batch_size)(
+                [sf_q, sf_p], labels=None
+            )
+            loss.backward()
+            return loss.detach(), model[0].conv.weight.grad.clone()
+
+        loss_full, grad_full = run(4)
+        loss_chunked, grad_chunked = run(2)
+        torch.testing.assert_close(loss_chunked, loss_full, rtol=1e-5, atol=1e-6)
+        torch.testing.assert_close(grad_chunked, grad_full, rtol=1e-5, atol=1e-6)

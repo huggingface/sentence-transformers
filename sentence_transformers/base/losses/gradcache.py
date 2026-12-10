@@ -87,6 +87,23 @@ def _get_batch_size(sentence_feature: dict[str, Any]) -> int:
 _IMAGE_AXIS_KEYS = ("pixel_values", "image_position_ids", "image_sizes")
 # Processors that pad images per sample (Idefics3, Mllama) emit these.
 _SAMPLE_FIRST_IMAGE_KEYS = ("pixel_attention_mask", "aspect_ratio_ids")
+# Batch-first tensors whose axis 1 is the text token sequence aligned with ``attention_mask``.
+# Trimming purely by shape would misclassify multimodal tensors (``pixel_values``,
+# ``pixel_values_videos``, ``input_features``, ``image_sizes``, ``pixel_attention_mask``, etc.)
+# whenever their axis 1 happens to equal the padded text width.
+_TOKEN_AXIS_KEYS = frozenset(
+    {
+        "input_ids",
+        "attention_mask",
+        "token_type_ids",
+        "mm_token_type_ids",
+        "position_ids",
+        "special_tokens_mask",
+        "query_expansion_positions",
+        "cross_attention_mask",
+        "inputs_embeds",
+    }
+)
 
 
 def _create_minibatch(sentence_feature: dict[str, Any], begin: int, end: int) -> dict[str, Any]:
@@ -181,7 +198,13 @@ def _create_minibatch(sentence_feature: dict[str, Any], begin: int, end: int) ->
                 r_begin, r_end = custom_ranges[key]
                 if r_begin != r_end:
                     result[key] = value[r_begin:r_end]
-            elif token_axis_end is not None and value.ndim >= 2 and value.shape[1] == seq_width:
+            elif (
+                token_axis_end is not None
+                and key in _TOKEN_AXIS_KEYS
+                and value.ndim >= 2
+                and value.shape[0] == batch_size
+                and value.shape[1] == seq_width
+            ):
                 result[key] = value[begin:end, :token_axis_end]
             else:
                 result[key] = value[begin:end]
