@@ -604,10 +604,13 @@ def test_empty_encode(
         save_to_cpu=save_to_cpu,
         max_active_dims=max_active_dims,
     )
+    output_dim = model.get_embedding_dimension()
 
     if convert_to_tensor:
         assert isinstance(embeddings, torch.Tensor)
         assert embeddings.numel() == 0
+        assert embeddings.shape == (0, output_dim)
+        assert embeddings.dtype == torch.float32
         if save_to_cpu:
             assert embeddings.device == torch.device("cpu")
         else:
