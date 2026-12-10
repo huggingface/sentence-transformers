@@ -65,18 +65,39 @@ def test_mse_equal_sentence_counts_preserve_score(evaluator_cls, sentence_count,
     assert float(row[2]) == pytest.approx(-metrics["paired_negative_mse"])
 
 
+@pytest.mark.parametrize("combinations", [[("en", "fr")], [("en", "es"), ("en", "fr")]])
+def test_mse_dataframe_rejects_language_pair_without_translations(combinations):
+    teacher = Mock()
+    teacher.encode.side_effect = lambda texts, **kwargs: np.zeros((len(texts), 1))
+    rows = [{"en": "house", "es": "casa", "fr": " "}, {"en": "", "es": "", "fr": "maison"}]
+
+    with pytest.raises(ValueError, match="en-fr"):
+        MSEEvaluatorFromDataFrame(rows, teacher, combinations=combinations)
+    teacher.encode.assert_not_called()
+
+
+def test_mse_dataframe_rejects_empty_combinations():
+    teacher = Mock()
+    teacher.encode.return_value = np.empty((0, 1))
+    with pytest.raises(ValueError, match="at least one language pair"):
+        MSEEvaluatorFromDataFrame([{"en": "house", "fr": "maison"}], teacher, combinations=[])
+    teacher.encode.assert_not_called()
+
+
 def test_mse_dataframe_preserves_per_language_csv(tmp_path):
     teacher = Mock()
     teacher.encode.return_value = np.array([[0.0]])
     student = Mock()
     student.encode.side_effect = [np.array([[1.0]]), np.array([[2.0]])]
     evaluator = MSEEvaluatorFromDataFrame(
-        [{"en": "source", "es": "target_es", "fr": "target_fr"}],
+        [{"en": "source", "es": "target_es", "fr": "target_fr"}, {"en": "skip", "es": "", "fr": " "}],
         teacher,
         combinations=[("en", "es"), ("en", "fr")],
         name="languages",
     )
     metrics = evaluator(student, output_path=tmp_path, epoch=1, steps=2)
+    assert teacher.encode.call_args.args[0] == ["source"]
+    assert [call.args[0] for call in student.encode.call_args_list] == [["target_es"], ["target_fr"]]
     assert metrics == {"languages_negative_mse": -250.0}
     student.model_card_data.set_evaluation_metrics.assert_called_once_with(evaluator, metrics, 1, 2)
     with (tmp_path / evaluator.csv_file).open(newline="", encoding="utf-8") as f:
