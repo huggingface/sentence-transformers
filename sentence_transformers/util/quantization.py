@@ -40,8 +40,10 @@ def semantic_search_faiss(
     Only if these conditions are true, will we search for `top_k * rescore_multiplier` samples and then rescore to only
     keep `top_k`.
 
-    Scalar-quantized candidates are dequantized before rescoring. Use the same `ranges` or
-    `calibration_embeddings` that were used to quantize the corpus.
+    Scalar-quantized candidates are dequantized before rescoring. When rescoring with a uint8
+    inner-product index, the initial search also uses the calibration to rank candidates by their
+    dot product with the original query. Use the same `ranges` or `calibration_embeddings` that
+    were used to quantize the corpus.
 
     Args:
         query_embeddings: Embeddings of the query sentences. Ideally not
@@ -122,9 +124,7 @@ def semantic_search_faiss(
 
         corpus_index.add(corpus_embeddings)
 
-    # If rescoring is enabled and the query embeddings are in float32, we need to quantize them
-    # to the same precision as the corpus embeddings. Also update the top_k value to account for the
-    # rescore_multiplier
+    # Retrieve extra candidates when rescoring with the original queries.
     rescore_embeddings = None
     k = top_k
     if query_embeddings.dtype not in (np.uint8, np.int8):
@@ -139,14 +139,21 @@ def semantic_search_faiss(
                     'and pass `corpus_precision="..."` to `semantic_search_faiss`.'
                 )
 
-        if rescore_embeddings is not None and corpus_precision == "uint8" and ranges is None:
+        rescore_uint8 = rescore_embeddings is not None and corpus_precision == "uint8"
+        if rescore_uint8 and ranges is None:
             ranges = _get_quantization_ranges(query_embeddings, corpus_precision, calibration_embeddings)
-        query_embeddings = quantize_embeddings(
-            query_embeddings,
-            precision=corpus_precision,
-            ranges=ranges,
-            calibration_embeddings=calibration_embeddings,
-        )
+        if rescore_uint8 and corpus_index.metric_type == faiss.METRIC_INNER_PRODUCT:
+            # For a stored code c, q @ (starts + steps * c) = q @ starts + (q * steps) @ c.
+            # The first term is constant across documents, so scale only the query for the shortlist.
+            _, steps = _quantization_parameters(ranges)
+            query_embeddings = query_embeddings * steps
+        else:
+            query_embeddings = quantize_embeddings(
+                query_embeddings,
+                precision=corpus_precision,
+                ranges=ranges,
+                calibration_embeddings=calibration_embeddings,
+            )
     elif rescore:
         logger.warning(
             "Rescoring is enabled but the query embeddings are quantized. Either pass `rescore=False` or don't quantize the query embeddings."
@@ -430,20 +437,24 @@ def _get_quantization_ranges(
     return np.vstack((np.min(calibration_embeddings, axis=0), np.max(calibration_embeddings, axis=0)))
 
 
+def _quantization_parameters(ranges: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    starts, ends = ranges.astype(np.float32, copy=False)
+    steps = (ends - starts) / 255
+    return starts, np.where(steps == 0, 1, steps)
+
+
 def _dequantize_embeddings(
     embeddings: np.ndarray,
     precision: Literal["int8", "uint8"],
     ranges: np.ndarray,
 ) -> np.ndarray:
     """Restore scalar-quantized candidates to the coordinate system of the float query."""
-    ranges = ranges.astype(np.float32, copy=False)
-    steps = (ranges[1] - ranges[0]) / 255
-    steps = np.where(steps == 0, 1, steps)
+    starts, steps = _quantization_parameters(ranges)
     # Convert before undoing the signed offset to avoid overflowing int8.
     embeddings = embeddings.astype(np.float64)
     if precision == "int8":
         embeddings += 128
-    return embeddings * steps + ranges[0]
+    return embeddings * steps + starts
 
 
 def quantize_embeddings(
@@ -524,10 +535,7 @@ def quantize_embeddings(
         # Either use the 1. provided ranges, 2. the calibration dataset or 3. the provided embeddings
         if ranges is None:
             ranges = _get_quantization_ranges(embeddings, precision, calibration_embeddings)
-        ranges = ranges.astype(np.float32, copy=False)
-        starts = ranges[0, :]
-        steps = (ranges[1, :] - starts) / 255
-        steps = np.where(steps == 0, 1, steps)
+        starts, steps = _quantization_parameters(ranges)
 
         q_vals = embeddings - starts
         q_vals /= steps
