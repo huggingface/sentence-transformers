@@ -649,6 +649,10 @@ class BaseTrainer(Trainer, ABC):
     ) -> dict[str, float]:
         # None and str pass through: the superclass recurses over a dict self.eval_dataset by name
         if eval_dataset is not None and not isinstance(eval_dataset, str):
+            # Like in __init__, so that a plain dict also gets the dataset_name column for per-dataset
+            # losses, prompts and router mappings
+            if isinstance(eval_dataset, dict) and not isinstance(eval_dataset, DatasetDict):
+                eval_dataset = DatasetDict(eval_dataset)
             eval_dataset = self.preprocess_dataset(eval_dataset, dataset_name="eval")
         return super().evaluate(eval_dataset, ignore_keys, metric_key_prefix)
 
