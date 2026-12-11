@@ -101,9 +101,9 @@ If you're using a GPU, then you can use the following options to speed up your i
           model_kwargs={"attn_implementation": "flash_attention_2", "torch_dtype": "float16"},
       )
 
-   In our benchmarks below, Flash Attention with unpadding comes close to plain fp16 (2.3 to 2.4x over fp32
-   against 2.5x, comparing each backend at its best batch size) and wins in some mid-batch regimes on
-   variable-length data, but plain fp16 remains the simplest and overall fastest option for Sparse Encoders.
+   In our SPLADE-v3 benchmark, FP16 with input unpadding reached 3.09x the throughput of FP32, compared
+   with 2.67x for plain FP16. The largest gain from adding FA2 was on Natural Questions, where the answers
+   vary in length.
 
 .. tab:: torch.compile
 
@@ -486,7 +486,7 @@ See this example for quantizing a model to ``int8`` with `static quantization <h
 Benchmarks
 ----------
 
-The following images show the benchmark results for the different backends on GPUs and CPUs. Each backend runs at its best batch size per model and dataset, and the bars show the median speedup over PyTorch fp32 across those combinations.
+The GPU and CPU charts show the median speedup over PyTorch FP32. For each model and dataset, we compare throughput in the same environment using each backend's best tested batch size.
 
 .. raw:: html
 
@@ -500,7 +500,7 @@ The following images show the benchmark results for the different backends on GP
          <b>Batch sizes: </b>each backend is measured at increasing batch sizes until its throughput declines or memory is exceeded, and the ratios compare peak against peak. Columns still climbing at the largest measured batch size (mainly the Flash Attention ones) are shown conservatively.
       </li>
       <li>
-         <b>Hardware: </b>RTX 3090 GPU, i7-13700K CPU. The GPU results were re-measured in July 2026 under WSL2 (Linux) with torch 2.12 to add the Flash Attention backends. The CPU results are from the original benchmark. Ratios are only comparable within one figure: the Linux re-measurement made the fp32 baseline itself faster for small models, which compresses their speedup ratios relative to the original figures.
+         <b>Hardware: </b>RTX 3090 GPU, i7-13700K CPU. The GPU PyTorch measurements use Transformers 5.25.0 with default kernels, including for FP32.
       </li>
       <li>
          <b>Datasets: </b> 2000 samples for GPU tests, 1000 samples for CPU tests.
@@ -517,23 +517,24 @@ The following images show the benchmark results for the different backends on GP
          </ul>
       </li>
       <li>
-         <b>Model: </b>
+         <b>Models: </b>
          <ul>
             <li>
-               <a href="https://huggingface.co/naver/splade-v3">naver/splade-v3</a>: 110M parameters. Batch sizes of 8, 16, 32, and 64.
+               <a href="https://huggingface.co/naver/splade-v3">naver/splade-v3</a>: 110M parameters (GPU and CPU).
+            </li>
+            <li>
+               <a href="https://huggingface.co/ibm-granite/granite-embedding-30m-sparse">ibm-granite/granite-embedding-30m-sparse</a> (CPU only).
             </li>
          </ul>
       </li>
    </ul>
-   I also benchmarked <a href="https://huggingface.co/ibm-granite/granite-embedding-30m-sparse">ibm-granite/granite-embedding-30m-sparse</a>, but it proved too small to effectively show the gains of the different backends, so I excluded it from the results.
-   <br>
-   Quality ratio: The same models and hardware were used. We compare the retrieval quality against that of PyTorch with fp32, i.e. the default backend and precision.
+   Each quality ratio compares the retrieval score with PyTorch FP32 for the same model.
    <ul>
       <li>
          <b>Evaluation: </b>
          <ul>
             <li>
-               <b>Information Retrieval: </b>NDCG@10 based on cosine similarity on the MS MARCO and NQ subsets from the <a href="https://huggingface.co/collections/zeta-alpha-ai/nanobeir-66e1a0af21dfd93e620cd9f6">NanoBEIR</a> collection of datasets, computed via the SparseNanoBEIREvaluator.
+               <b>Information Retrieval: </b>NDCG@10 based on dot product on the MS MARCO and NQ subsets from the <a href="https://huggingface.co/collections/zeta-alpha-ai/nanobeir-66e1a0af21dfd93e620cd9f6">NanoBEIR</a> collection of datasets, computed via the SparseNanoBEIREvaluator.
             </li>
          </ul>
       </li>
@@ -544,7 +545,7 @@ The following images show the benchmark results for the different backends on GP
          <b>Backends: </b>
          <ul>
             <li>
-               <code>torch-fp32</code>: PyTorch with float32 precision (default).
+               <code>torch-fp32</code>: PyTorch with float32 precision (benchmark baseline).
             </li>
             <li>
                <code>torch-fp16</code>: PyTorch with float16 precision, via <code>model_kwargs={"torch_dtype": "float16"}</code>.
@@ -583,19 +584,21 @@ The following images show the benchmark results for the different backends on GP
       </li>
    </ul>
 
-   Note that the aggressive averaging across models, datasets, and batch sizes prevents some more intricate patterns from being visible. For example, for both GPUs and CPUs, the <a href="https://huggingface.co/ibm-granite/granite-embedding-30m-sparse">ibm-granite/granite-embedding-30m-sparse</a> model benefits less from various backends than larger models: on the Linux re-measurement it is bound by tokenization and dispatch overhead, so fp16 and bf16 provide no speedup on it at all. The Flash Attention backends with input unpadding come close to plain fp16 but do not beat it overall, so fp16 remains the recommended GPU option for Sparse Encoders. On CPU, half precision must be avoided altogether: torch-fp16 and torch-bf16 run at 0.16x to 0.20x.
+   On SPLADE-v3, FP16 and BF16 with Flash Attention 2 both reached about 3.1x FP32 throughput and stayed within 0.2% of its retrieval score. On the tested CPU, FP16 and BF16 reached only 0.16x to 0.20x FP32 throughput.
 
    </details>
    <br>
 
 
-.. image:: ../../img/se_backends_benchmark_gpu.png
-   :alt: Benchmark for GPUs
-   :width: 45%
+.. container:: benchmark-figures
 
-.. image:: ../../img/se_backends_benchmark_cpu.png
-   :alt: Benchmark for CPUs
-   :width: 45%
+   .. image:: ../../img/se_backends_benchmark_gpu.png
+      :alt: Benchmark for GPUs
+      :width: 100%
+
+   .. image:: ../../img/se_backends_benchmark_cpu.png
+      :alt: Benchmark for CPUs
+      :width: 100%
 
 Recommendations
 ^^^^^^^^^^^^^^^
@@ -611,10 +614,13 @@ Based on the benchmarks, this flowchart should help you decide which backend to 
       }
    }}%%
    graph TD
-   A("What is your hardware?") -->|GPU| F[float16]
+   A("What is your hardware?") -->|GPU| B("Does your model support<br>Flash Attention?")
+   B -->|yes| E["float16 + Flash Attention"]
+   B -->|no| F[float16]
    A -->|CPU| C("Are minor performance<br>degradations acceptable?")
    C -->|yes| G[openvino-qint8]
    C -->|no| K[onnx-O3]
+   click E "#pytorch"
    click F "#pytorch"
    click G "#quantizing-openvino-models"
    click K "#optimizing-onnx-models"

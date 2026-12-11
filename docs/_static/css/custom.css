@@ -2,6 +2,12 @@
     max-width: 1280px;
 }
 
+.benchmark-figures {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 25rem), 1fr));
+    gap: 1rem;
+}
+
 a.icon-home {
     font-size: 1.4em;
 }

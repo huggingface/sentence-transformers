@@ -131,8 +131,7 @@ If you're using a GPU, then you can use the following options to speed up your i
    of texts with varying lengths, although the benefit depends on the model and batch size.
 
    The `backend benchmark <#benchmarks>`_ below also shows the benefit of combining half precision with Flash Attention and
-   input unpadding: FP16 with this setup achieves the highest median speedup across the tested models (3.87x
-   over FP32), without reducing average task quality.
+   input unpadding. FP16 with this setup reached 3.72x the throughput of FP32 across the tested models and datasets.
 
    Input flattening also speeds up training. When training with a gradient-cached loss such as
    :class:`~sentence_transformers.sentence_transformer.losses.CachedMultipleNegativesRankingLoss`, you can additionally set
@@ -208,7 +207,7 @@ If you're using a GPU, then you can use the following options to speed up your i
    When running a Sentence Transformers model alongside a generative LLM on the same GPU, keep an eye on VRAM usage and generation latency, as the two can contend for memory and compute. For latency-sensitive local setups, moving small embedding models to the CPU can help (e.g. ``SentenceTransformer(..., device="cpu")`` or ``model.encode(..., device="cpu")``).
 
 AWS Trainium
-~~~~~~~~~~~~
+^^^^^^^^^^^^
 
 `AWS Trainium <https://aws.amazon.com/ai/machine-learning/trainium/>`_ is a family of machine learning accelerators designed by AWS, available on Amazon EC2 Trn instances. Sentence Transformers runs on Trainium through TorchNeuron, the native PyTorch backend for Neuron devices. In PyTorch, Trainium devices use the device name ``"neuron"``.
 
@@ -592,7 +591,7 @@ The best backend depends on your hardware, model and input lengths. The figures 
 
    <br>
 
-I measured GPU throughput on an RTX 3090 and CPU throughput on an i7-13700K. Each speedup compares a backend with the matching model and workload in PyTorch FP32, and the bars summarize these ratios across the tested combinations. The whiskers show variation between combinations, rather than confidence intervals. The GPU llama.cpp measurements use their own matching FP32 baseline.
+I measured GPU throughput on an RTX 3090 and CPU throughput on an i7-13700K. For each model and dataset, the speedup compares the backend's throughput with PyTorch FP32 measured in the same environment. The bars show the median of those ratios and the whiskers show their standard deviation. The GPU PyTorch runs use Transformers 5.25.0 with default kernels, including for FP32.
 
 **Datasets:** the workloads range from short sentences to long reviews:
 
@@ -612,7 +611,7 @@ I measured GPU throughput on an RTX 3090 and CPU throughput on an i7-13700K. Eac
 
 - `BAAI/bge-m3 <https://huggingface.co/BAAI/bge-m3>`_: 567M parameters (GPU only).
 
-The GPU Sentence Transformers and ONNX tests use 2,000 samples per dataset. The CPU tests use 1,000 samples for MiniLM and BGE-base and 512 for mxbai-large. Mxbai-large is tested only on short sentences and NQ answers, giving eight CPU model and workload combinations in total.
+The GPU Sentence Transformers and ONNX tests use 2,000 samples per dataset. For larger PyTorch batches on STSb, the runs use 8,192 sentences. The CPU tests use 1,000 samples for MiniLM and BGE-base and 512 for mxbai-large. Mxbai-large is tested only on short sentences and NQ answers, giving eight CPU model and workload combinations in total.
 
 The throughput comparison uses each backend's best tested batch size. On CPU, each model and backend used its best-performing setting from 8 and 20 threads. ONNX Runtime's intra-op thread count was set explicitly, with inter-op set to 1.
 
@@ -624,19 +623,15 @@ The ranking changes on Hugging Face Jobs ``cpu-upgrade`` instances, where llama.
    :alt: Backend speedups on Hugging Face Jobs cpu-upgrade instances
    :width: 75%
 
-For quality, each configuration's task scores are compared with PyTorch FP32 and the resulting ratios are averaged. The evaluation covers both sentence similarity and retrieval to capture different uses of the embeddings:
+The GPU and local CPU quality bars show retrieval quality on the full `NanoBEIR <https://huggingface.co/collections/zeta-alpha-ai/nanobeir-66e1a0af21dfd93e620cd9f6>`_ collection. For each model, we divide its NDCG@10 by its PyTorch FP32 score, then average those ratios across models.
 
-- **Semantic Textual Similarity:** Spearman rank correlation based on cosine similarity on the `sentence-transformers/stsb <https://huggingface.co/datasets/sentence-transformers/stsb>`_ test set, computed via the EmbeddingSimilarityEvaluator.
-
-- **Information Retrieval:** NDCG@10 based on cosine similarity on the entire `NanoBEIR <https://huggingface.co/collections/zeta-alpha-ai/nanobeir-66e1a0af21dfd93e620cd9f6>`_ collection of datasets, computed via the InformationRetrievalEvaluator.
-
-The CPU quality bars cover both tasks for MiniLM, BGE-base and mxbai-large, giving six ratios per backend. Quality evaluations use matching model artifacts on CPU or GPU, with OpenVINO and ONNX INT8 evaluated on CPU. The CPU ``torch-fp16`` and ``torch-bf16`` quality bars use GPU scores relative to matching GPU FP32 scores.
+Each local CPU quality bar averages three ratios, one each for MiniLM, BGE-base and mxbai-large. Quality evaluations use matching model artifacts on CPU or GPU, with OpenVINO and ONNX INT8 evaluated on CPU. The CPU ``torch-fp16`` and ``torch-bf16`` quality bars use GPU scores relative to matching GPU FP32 scores.
 
 For llama.cpp in the GPU figure, quality is evaluated on MiniLM and BGE-base, while throughput also covers mxbai-large and BGE-M3. BGE-M3 Q4 is excluded because its embeddings failed the agreement check against FP32.
 
 **Backends:**
 
-- ``torch-fp32``: PyTorch with float32 precision (default).
+- ``torch-fp32``: PyTorch with float32 precision (benchmark baseline).
 
 - ``torch-fp16``: PyTorch with float16 precision, via ``model_kwargs={"torch_dtype": "float16"}``.
 
@@ -671,7 +666,7 @@ For llama.cpp in the GPU figure, quality is evaluated on MiniLM and BGE-base, wh
 
 .. tab:: GPU
 
-   Half precision provides a substantial speedup on these models: plain FP16 reaches a median 2.92x the throughput of FP32. Combining it with Flash Attention 2 and input unpadding raises that to 3.87x, with BF16 performing similarly at 3.84x. This makes half precision with Flash Attention a useful starting point when your model supports it.
+   Plain FP16 reached a median 2.99x the throughput of FP32. With Flash Attention 2 and input unpadding, FP16 reached 3.72x and BF16 reached 3.58x. Their average NanoBEIR NDCG@10 was within 0.1% of FP32. For the effect of enabling kernels at a fixed precision and batch size, see the :ref:`Qwen3 embedding benchmark <backbone-kernel-benchmark>`.
 
    .. image:: ../../img/backends_benchmark_gpu.png
       :alt: Benchmark for GPUs
@@ -679,7 +674,7 @@ For llama.cpp in the GPU figure, quality is evaluated on MiniLM and BGE-base, wh
 
 .. tab:: CPU
 
-   OpenVINO INT8 performs best on the local i7-13700K shown here, but llama.cpp leads on the cloud instance I tested. It's worth testing backends on your deployment hardware, with inputs representative of your application.
+   OpenVINO INT8 was fastest on the local i7-13700K, and llama.cpp led on the cloud instance. On the local CPU, enabling kernels added no Hub kernel calls for the PyTorch models we tested.
 
    .. image:: ../../img/backends_benchmark_cpu.png
       :alt: Benchmark for CPUs
