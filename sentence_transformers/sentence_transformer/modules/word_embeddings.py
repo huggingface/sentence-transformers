@@ -175,10 +175,10 @@ class WordEmbeddings(InputModule):
             else open(embeddings_file_path, encoding="utf8") as fIn
         ):
             iterator = tqdm(fIn, desc="Load Word Embeddings", unit="Embeddings")
-            for line in iterator:
+            for line_number, line in enumerate(iterator):
                 split = line.rstrip().split(item_separator)
 
-                if not vocab and len(split) == 2:  # Handle Word2vec format
+                if line_number == 0 and len(split) == 2 and all(field.isdecimal() for field in split):
                     continue
 
                 word = split[0]
