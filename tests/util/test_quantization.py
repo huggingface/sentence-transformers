@@ -439,6 +439,25 @@ def test_semantic_search_faiss_empty_corpus(rescore: bool) -> None:
 
 
 @skip_without_faiss
+@pytest.mark.parametrize("exact", [True, False])
+def test_faiss_uint8_rescoring_keeps_best_document_in_shortlist(exact: bool) -> None:
+    # All values are exactly representable. Direct inner products rank doc 0 first (8 vs 7 and 6),
+    # but raw uint8 inner products put it outside the two candidates retrieved for top_k=1.
+    query = np.array([[1, 3]], dtype=np.float32)
+    corpus = np.array([[8, 0], [1, 2], [0, 2]], dtype=np.float32)
+    ranges = np.array([[-10, -10], [245, 117.5]], dtype=np.float32)
+    results, _ = semantic_search_faiss(
+        query,
+        corpus_embeddings=quantize_embeddings(corpus, precision="uint8", ranges=ranges),
+        corpus_precision="uint8",
+        ranges=ranges,
+        top_k=1,
+        exact=exact,
+    )
+    assert results == [[{"corpus_id": 0, "score": 8.0}]]
+
+
+@skip_without_faiss
 @pytest.mark.parametrize("corpus_precision", ["ubinary", "uint8"])
 def test_semantic_search_faiss_returns_top_k_when_corpus_is_large_enough(corpus_precision: str) -> None:
     """The padding check must not shorten results for a corpus larger than ``top_k``."""
