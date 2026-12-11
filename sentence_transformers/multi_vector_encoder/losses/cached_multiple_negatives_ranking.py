@@ -17,6 +17,7 @@ from sentence_transformers.base.losses.gradcache import (
     _minibatch_ranges,
     _validate_mini_batch_num_tokens,
 )
+from sentence_transformers.base.losses.merged_forward import _get_token_embeddings_and_mask
 from sentence_transformers.multi_vector_encoder.model import MultiVectorEncoder
 from sentence_transformers.multi_vector_encoder.scoring.colbert import _colbert_scores
 from sentence_transformers.util import (
@@ -184,10 +185,7 @@ class CachedMultiVectorMultipleNegativesRankingLoss(nn.Module):
                     RandContext(*[v for v in mb.values() if isinstance(v, Tensor)]) if copy_random_state else None
                 )
                 outputs = self.model(mb, task=task)
-                # If a Normalize module is in the pipeline, token_embeddings is already L2-normalized.
-                embeddings = outputs["token_embeddings"]
-                # After MultiVectorMask, attention_mask is the per-row scoring mask.
-                mask = outputs["attention_mask"].bool()
+                embeddings, mask = _get_token_embeddings_and_mask(outputs)
         return embeddings, mask, random_state
 
     def embed_minibatch_iter(

@@ -17,6 +17,7 @@ import numpy as np
 import pytest
 import torch
 from huggingface_hub import CommitInfo, HfApi, RepoUrl
+from PIL import Image
 from torch import Tensor, nn
 from transformers import AutoModel, BertConfig, BertModel, BertTokenizer, T5Config, T5EncoderModel
 
@@ -26,6 +27,46 @@ from sentence_transformers.base.model import BaseModel
 from sentence_transformers.base.model_card import BaseModelCardData
 from sentence_transformers.base.modules import Dense
 from sentence_transformers.base.modules.module import Module
+
+
+@pytest.mark.parametrize("model_class", [SentenceTransformer, MultiVectorEncoder])
+def test_encode_image_tokens(model_class) -> None:
+    model = model_class("hf-internal-testing/tiny-random-ViTModel", device="cpu")
+    images = [Image.new("RGB", (18, 30), "red"), Image.new("RGB", (30, 24), "blue")]
+    embeddings = model.encode(images, output_value="token_embeddings")
+    assert len(embeddings) == len(images)
+    for image, embedding in zip(images, embeddings):
+        raw = model.encode(image, output_value=None)
+        assert "attention_mask" not in raw
+        torch.testing.assert_close(embedding, raw["token_embeddings"])
+    with model[0].register_forward_hook(lambda module, args, output: output | {"attention_mask": None}):
+        torch.testing.assert_close(model.encode(images[0], output_value="token_embeddings"), embeddings[0])
+
+
+@pytest.mark.parametrize("model_class", [SentenceTransformer, MultiVectorEncoder])
+def test_encode_video_tokens(model_class, tmp_path: Path) -> None:
+    from transformers import VJEPA2Config, VJEPA2Model, VJEPA2VideoProcessor
+
+    config = VJEPA2Config(
+        crop_size=32,
+        frames_per_clip=4,
+        hidden_size=48,
+        num_attention_heads=2,
+        num_hidden_layers=1,
+        pred_hidden_size=48,
+        pred_num_attention_heads=2,
+        pred_num_hidden_layers=1,
+    )
+    VJEPA2Model(config).save_pretrained(tmp_path)
+    VJEPA2VideoProcessor(crop_size=32, do_sample_frames=True, num_frames=4).save_pretrained(tmp_path)
+    model = model_class(tmp_path, device="cpu")
+    clips = [{"video": torch.randint(256, (frames, 3, 32, 32), dtype=torch.uint8)} for frames in (6, 8)]
+
+    tokens = model.encode(clips, output_value="token_embeddings")
+    for clip, embedding in zip(clips, tokens, strict=True):
+        raw = model.encode(clip, output_value=None)
+        assert "attention_mask" not in raw
+        torch.testing.assert_close(embedding, raw["token_embeddings"])
 
 
 @pytest.mark.parametrize("model_class", [SentenceTransformer, MultiVectorEncoder])

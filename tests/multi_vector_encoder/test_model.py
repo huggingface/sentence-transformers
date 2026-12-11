@@ -340,6 +340,10 @@ def test_encode_document_skiplist_removes_punctuation() -> None:
     # the same length as its punctuation-free twin. A no-op mask would instead leave it strictly longer
     # (the direction test_encode_document_default_skiplist_keeps_punctuation pins).
     assert with_punc[0].shape[0] == no_punc[0].shape[0]
+    without_mask = model.encode_document(
+        ["the cat, sat, on, the, mat."], processing_kwargs={"text": {"return_attention_mask": False}}
+    )
+    torch.testing.assert_close(without_mask[0], with_punc[0])
 
 
 def test_mask_keep_only_token_ids_restricts_document_mask() -> None:

@@ -1,11 +1,14 @@
 from __future__ import annotations
 
 import tempfile
+from unittest.mock import patch
 
 import pytest
 import torch
 from datasets import Dataset
+from PIL import Image
 
+import sentence_transformers.multi_vector_encoder.losses.multiple_negatives_ranking as mnrl_module
 from sentence_transformers import (
     MultiVectorEncoder,
     MultiVectorEncoderTrainer,
@@ -92,6 +95,16 @@ def test_train_with_mnr(mve_bert_tiny_model: MultiVectorEncoder, triplet_dataset
     model = mve_bert_tiny_model
     loss = MultiVectorMultipleNegativesRankingLoss(model)
     _train(model, triplet_dataset, loss)
+
+
+def test_train_with_image_pairs() -> None:
+    model = MultiVectorEncoder("hf-internal-testing/tiny-random-ViTModel")
+    images = [Image.new("RGB", (30, 30), color) for color in ("black", "white", "red", "blue")]
+    dataset = Dataset.from_dict({"query": images[:2], "positive": images[2:]})
+    with patch.object(mnrl_module, "all_gather_padded", wraps=mnrl_module.all_gather_padded) as gather:
+        _train(model, dataset, MultiVectorMultipleNegativesRankingLoss(model, gather_across_devices=True))
+    _, mask = gather.call_args.args
+    assert mask.is_contiguous()
 
 
 def test_train_with_cached_mnr(mve_bert_tiny_model: MultiVectorEncoder, triplet_dataset: Dataset) -> None:
