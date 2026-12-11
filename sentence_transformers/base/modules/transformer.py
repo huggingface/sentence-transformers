@@ -1713,6 +1713,17 @@ class Transformer(InputModule):
             # which a subsequent Pooling layer can handle to remove the height*width dimension
             embedding = embedding.flatten(2).transpose(1, 2)
 
+        if modality_name == "audio" and self.module_output_name == "token_embeddings":
+            # Audio encoders can downsample the waveform. Downstream modules need a mask over output frames.
+            attention_mask = features.get("attention_mask")
+            get_frame_mask = getattr(self.model, "_get_feature_vector_attention_mask", None)
+            if (
+                get_frame_mask is not None
+                and attention_mask is not None
+                and attention_mask.shape != embedding.shape[:2]
+            ):
+                features["attention_mask"] = get_frame_mask(embedding.shape[1], attention_mask)
+
         features[self.module_output_name] = embedding
 
         if (
