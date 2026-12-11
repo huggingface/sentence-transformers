@@ -207,7 +207,9 @@ def euclidean_sim(a: list | np.ndarray | Tensor, b: list | np.ndarray | Tensor) 
 
         return -torch.sqrt(squared_dist).to_dense()
     else:
-        return -torch.cdist(a, b, p=2.0)
+        # torch.cdist switches to a matmul-based formula for more than 25 rows, which is faster but loses precision
+        # (e.g. non-zero self-distance, and scores that depend on the batch size). Use the exact computation instead.
+        return -torch.cdist(a, b, p=2.0, compute_mode="donot_use_mm_for_euclid_dist")
 
 
 def pairwise_euclidean_sim(a: list | np.ndarray | Tensor, b: list | np.ndarray | Tensor) -> Tensor:

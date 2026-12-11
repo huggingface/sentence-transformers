@@ -114,6 +114,22 @@ def test_euclidean_sim() -> None:
     assert np.allclose(euclidean_expected, euclidean_calculated)
 
 
+def test_euclidean_sim_is_exact_for_more_than_25_rows() -> None:
+    # torch.cdist uses a faster but less precise matmul-based formula for more than 25 rows, which gave non-zero
+    # self-distances and scores that depended on the number of rows.
+    torch.manual_seed(0)
+    embeddings = torch.randn(40, 384)
+
+    scores = euclidean_sim(embeddings, embeddings)
+    torch.testing.assert_close(scores.diagonal(), torch.zeros(40), rtol=0, atol=0)
+    torch.testing.assert_close(
+        scores, -torch.cdist(embeddings, embeddings, compute_mode="donot_use_mm_for_euclid_dist")
+    )
+    # The score of a pair must not depend on how many other rows are in the call
+    torch.testing.assert_close(scores[:1, 1:2], euclidean_sim(embeddings[:1], embeddings[1:2]))
+    torch.testing.assert_close(scores.diagonal(), -pairwise_euclidean_sim(embeddings, embeddings))
+
+
 def test_manhattan_sim() -> None:
     a = np.array([[1, 0], [0, 1]], dtype=np.float32)
     b = np.array([[0, 0], [0, 1]], dtype=np.float32)
