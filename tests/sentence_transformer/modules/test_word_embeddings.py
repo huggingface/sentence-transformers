@@ -101,6 +101,25 @@ def test_from_text_file_creates_independent_default_tokenizers(tmp_path):
 
 
 @pytest.mark.parametrize(
+    ("header", "rows", "expected"),
+    [
+        ("", "apple 1\nbanana 3\n", [[2.0]]),
+        ("2 1\n", "apple 1\nbanana 3\n", [[2.0]]),
+        ("2 2\n", "apple 1 0\nbanana 3 2\n", [[2.0, 1.0]]),
+    ],
+)
+def test_from_text_file_distinguishes_header_from_word_vectors(tmp_path, header, rows, expected):
+    path = tmp_path / "embeddings.txt"
+    path.write_text(header + rows, encoding="utf-8")
+
+    words = WordEmbeddings.from_text_file(str(path))
+    model = SentenceTransformer(modules=[words, Pooling(words.get_embedding_dimension())], device="cpu")
+
+    assert list(words.tokenizer.get_vocab()) == ["PADDING_TOKEN", "apple", "banana"]
+    torch.testing.assert_close(model.encode(["apple banana"], convert_to_tensor=True), torch.tensor(expected))
+
+
+@pytest.mark.parametrize(
     ("prompt", "expected_ids", "expected_embeddings"),
     [
         (None, [[1, 2], [2, 0]], [[0.5, 0.5], [0.0, 1.0]]),
