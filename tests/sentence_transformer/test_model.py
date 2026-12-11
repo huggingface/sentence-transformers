@@ -899,14 +899,38 @@ def test_empty_encode(
         precision=precision,
         truncate_dim=truncate_dim,
     )
+    output_dim = model.get_embedding_dimension()
+    if truncate_dim is not None:
+        output_dim = min(output_dim, truncate_dim)
+    if precision in ("binary", "ubinary"):
+        output_dim = (output_dim + 7) // 8
 
     if convert_to_tensor:
         assert isinstance(embeddings, torch.Tensor)
-        assert embeddings.numel() == 0
-        assert embeddings.device == model.device
+        assert embeddings.shape == (0, output_dim)
+        if precision in (None, "float32"):
+            assert embeddings.device == model.device
+        expected_dtype = {
+            None: torch.float32,
+            "float32": torch.float32,
+            "int8": torch.int8,
+            "uint8": torch.uint8,
+            "binary": torch.int8,
+            "ubinary": torch.uint8,
+        }[precision]
+        assert embeddings.dtype == expected_dtype
     elif convert_to_numpy:
         assert isinstance(embeddings, np.ndarray)
-        assert embeddings.size == 0
+        assert embeddings.shape == (0, output_dim)
+        expected_dtype = {
+            None: np.float32,
+            "float32": np.float32,
+            "int8": np.int8,
+            "uint8": np.uint8,
+            "binary": np.int8,
+            "ubinary": np.uint8,
+        }[precision]
+        assert embeddings.dtype == expected_dtype
     else:
         assert embeddings == []
 

@@ -755,11 +755,21 @@ class SparseEncoder(BaseModel):
             all_embeddings = self._inference(inputs, device=device, **inference_kwargs)
 
         if convert_to_tensor:
-            if not isinstance(all_embeddings, Tensor):
+            if not len(all_embeddings):
                 output_device = "cpu" if save_to_cpu or use_multi_process else self.device
-                all_embeddings = torch.tensor([], device=output_device)
-                if convert_to_sparse_tensor:
-                    all_embeddings = all_embeddings.to_sparse()
+                output_dimension = self.get_embedding_dimension()
+                if output_dimension is not None:
+                    output_dtype = next(
+                        (parameter.dtype for parameter in self.parameters() if parameter.is_floating_point()),
+                        torch.float32,
+                    )
+                    all_embeddings = torch.empty((0, output_dimension), dtype=output_dtype, device=output_device)
+                    if convert_to_sparse_tensor:
+                        all_embeddings = all_embeddings.to_sparse()
+                elif not isinstance(all_embeddings, Tensor):
+                    all_embeddings = torch.tensor([], device=output_device)
+                    if convert_to_sparse_tensor:
+                        all_embeddings = all_embeddings.to_sparse()
         else:
             all_embeddings = list(all_embeddings)
 

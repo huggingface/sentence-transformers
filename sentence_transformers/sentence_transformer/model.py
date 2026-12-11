@@ -909,19 +909,31 @@ class SentenceTransformer(BaseModel, FitMixin):
         else:
             all_embeddings = self._inference(inputs, device=device, **inference_kwargs)
 
-        if len(all_embeddings) and precision and precision != "float32":
+        if output_value == "sentence_embedding" and not len(all_embeddings):
+            output_dimension = self._get_untruncated_embedding_dimension()
+            if output_dimension is not None:
+                if truncate_dim is not None:
+                    output_dimension = min(output_dimension, truncate_dim)
+                output_device = "cpu" if use_multi_process else self.device
+                output_dtype = next(
+                    (parameter.dtype for parameter in self.parameters() if parameter.is_floating_point()),
+                    torch.float32,
+                )
+                all_embeddings = torch.empty((0, output_dimension), dtype=output_dtype, device=output_device)
+
+        if output_value == "sentence_embedding" and precision and precision != "float32":
             all_embeddings = quantize_embeddings(all_embeddings, precision=precision)
 
         if convert_to_tensor:
-            if isinstance(all_embeddings, Tensor) or len(all_embeddings):
+            if isinstance(all_embeddings, Tensor) or isinstance(all_embeddings, np.ndarray) or len(all_embeddings):
                 all_embeddings = torch.as_tensor(all_embeddings)
             else:
                 all_embeddings = torch.tensor([], device="cpu" if use_multi_process else self.device)
         elif convert_to_numpy:
-            if not len(all_embeddings):
-                all_embeddings = np.array([])
-            elif isinstance(all_embeddings, Tensor):
+            if isinstance(all_embeddings, Tensor):
                 all_embeddings = _tensor_to_numpy(all_embeddings)
+            elif not isinstance(all_embeddings, np.ndarray) and not len(all_embeddings):
+                all_embeddings = np.array([])
         else:
             all_embeddings = list(
                 torch.from_numpy(all_embeddings) if isinstance(all_embeddings, np.ndarray) else all_embeddings
