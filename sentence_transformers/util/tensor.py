@@ -243,6 +243,31 @@ def select_max_active_dims(
 
     embeddings = _convert_to_tensor(embeddings)
 
+    if embeddings.is_sparse:
+        embeddings = embeddings.coalesce()
+        indices, values = embeddings.indices(), embeddings.values()
+        if embeddings.dim() == 1:
+            if values.numel() <= max_active_dims:
+                return torch.sparse_coo_tensor(indices, values.clone(), embeddings.size()).coalesce()
+            _, top_idx = torch.topk(torch.abs(values), k=max_active_dims)
+            return torch.sparse_coo_tensor(indices[:, top_idx], values[top_idx], embeddings.size()).coalesce()
+        if embeddings.dim() == 2:
+            if values.numel() == 0:
+                return torch.sparse_coo_tensor(indices, values.clone(), embeddings.size()).coalesce()
+            _, counts = torch.unique_consecutive(indices[0], return_counts=True)
+            kept = []
+            offset = 0
+            for count in counts.tolist():
+                if count <= max_active_dims:
+                    kept.append(torch.arange(offset, offset + count, device=indices.device))
+                else:
+                    _, top_idx = torch.topk(torch.abs(values[offset : offset + count]), k=max_active_dims)
+                    kept.append(offset + top_idx)
+                offset += count
+            keep = torch.cat(kept)
+            return torch.sparse_coo_tensor(indices[:, keep], values[keep], embeddings.size()).coalesce()
+        raise ValueError(f"Sparse embeddings with {embeddings.dim()} dimensions are not supported.")
+
     embedding_dim = embeddings.shape[-1]
 
     # Get the top-k indices for each embedding (by absolute value)
