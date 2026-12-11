@@ -466,6 +466,32 @@ class TestTransformerMaxSeqLength:
         if hasattr(model.config, "max_position_embeddings"):
             assert model.max_seq_length <= model.config.max_position_embeddings
 
+    def test_max_seq_length_capped_below_position_offset(self):
+        """RoBERTa-family position ids start at padding_idx + 1, so the position table only fits
+        max_position_embeddings - padding_idx - 1 tokens. This tokenizer sets no model_max_length."""
+        transformer = Transformer(TINY_XLMR)
+        features = transformer.preprocess(["hello world " * 100])
+        transformer(features)  # Used to index past the end of the position embedding table
+
+        config = transformer.config
+        assert transformer.max_seq_length == config.max_position_embeddings - config.pad_token_id - 1
+        assert features["input_ids"].shape[1] == transformer.max_seq_length
+
+    def test_max_seq_length_cap_with_non_torch_backend(self, monkeypatch):
+        """ONNX and OpenVINO models are not torch modules, so there is no position offset to read."""
+
+        class BackendModel:
+            def __init__(self, config):
+                self.config = config
+
+            def forward(self, input_ids=None, attention_mask=None): ...
+
+        monkeypatch.setattr(
+            Transformer, "_load_model", lambda self, name, task, config, *args, **kwargs: BackendModel(config)
+        )
+        transformer = Transformer(TINY_XLMR, backend="onnx")
+        assert transformer.max_seq_length == transformer.config.max_position_embeddings
+
     def test_max_seq_length_fallback_to_config(self, bert_tiny_transformer, monkeypatch):
         """When tokenizer is None, max_seq_length should fall back to config.max_position_embeddings."""
         model = bert_tiny_transformer
