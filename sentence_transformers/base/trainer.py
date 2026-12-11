@@ -626,8 +626,8 @@ class BaseTrainer(Trainer, ABC):
             "input_values",  # audio (Wav2Vec2, HuBERT, etc.)
             "pixel_values_videos",  # video
         )
-        features = []
-        seen_prefixes = set()
+        prefixes: list[str] = []
+        seen_prefixes: set[str] = set()
         for column in inputs:
             prefix = None
             for suffix in feature_suffixes:
@@ -637,7 +637,17 @@ class BaseTrainer(Trainer, ABC):
             if prefix is None or prefix in seen_prefixes:
                 continue
             seen_prefixes.add(prefix)
-            features.append({key[len(prefix) :]: value for key, value in inputs.items() if key.startswith(prefix)})
+            prefixes.append(prefix)
+
+        prefix_to_features: dict[str, dict[str, Any]] = {prefix: {} for prefix in prefixes}
+        prefixes_by_length = sorted(prefixes, key=len, reverse=True)
+        for key, value in inputs.items():
+            for prefix in prefixes_by_length:
+                if key.startswith(prefix):
+                    prefix_to_features[prefix][key[len(prefix) :]] = value
+                    break
+
+        features = [prefix_to_features[prefix] for prefix in prefixes]
         labels = inputs.get("label", None)
         return features, labels
 

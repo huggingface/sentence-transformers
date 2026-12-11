@@ -38,6 +38,7 @@ from sentence_transformers.sentence_transformer.losses import (
     GISTEmbedLoss,
     MatryoshkaLoss,
     MSELoss,
+    MultipleNegativesRankingLoss,
     SoftmaxLoss,
 )
 from sentence_transformers.sentence_transformer.modules import StaticEmbedding
@@ -768,3 +769,90 @@ def test_multi_objective_training_only_updates_active_loss(loss_training_model, 
     )
     trainer.train()
     assert all(parameter.grad is None for parameter in parameters)
+
+
+@pytest.mark.parametrize(
+    "columns",
+    [
+        ("anchor", "positive", "negative", "negative_2", "negative_2_hard"),
+        ("negative_2", "negative"),
+        ("sentence", "sentence_1"),
+    ],
+)
+def test_collect_features_avoids_prefix_collisions(loss_training_model, tmp_path, columns) -> None:
+    trainer = SentenceTransformerTrainer(
+        model=loss_training_model,
+        args=SentenceTransformerTrainingArguments(output_dir=str(tmp_path), use_cpu=True, report_to=[]),
+    )
+    inputs: dict[str, torch.Tensor | str] = {"label": torch.tensor([1, 0])}
+    for idx, col in enumerate(columns):
+        inputs[f"{col}_input_ids"] = torch.tensor([[idx + 1]])
+        inputs[f"{col}_attention_mask"] = torch.tensor([[1]])
+        inputs[f"{col}_task"] = f"task_{idx}"
+
+    features, labels = trainer.collect_features(inputs)
+    assert len(features) == len(columns)
+    assert torch.equal(labels, inputs["label"])
+    for idx, feature in enumerate(features):
+        assert set(feature.keys()) == {"input_ids", "attention_mask", "task"}
+        assert torch.equal(feature["input_ids"], torch.tensor([[idx + 1]]))
+        assert feature["task"] == f"task_{idx}"
+
+
+def test_collect_features_avoids_prefix_collisions_multimodal(loss_training_model, tmp_path) -> None:
+    trainer = SentenceTransformerTrainer(
+        model=loss_training_model,
+        args=SentenceTransformerTrainingArguments(output_dir=str(tmp_path), use_cpu=True, report_to=[]),
+    )
+    inputs = {
+        "image_pixel_values": torch.ones(2, 3, 4, 4),
+        "image_image_grid_thw": torch.tensor([[1, 2, 2], [1, 2, 2]]),
+        "image_caption_input_ids": torch.tensor([[1, 2], [2, 1]]),
+        "image_caption_attention_mask": torch.ones(2, 2, dtype=torch.long),
+    }
+
+    features, labels = trainer.collect_features(inputs)
+    assert labels is None
+    assert len(features) == 2
+    assert set(features[0].keys()) == {"pixel_values", "image_grid_thw"}
+    assert set(features[1].keys()) == {"input_ids", "attention_mask"}
+
+
+def test_trainer_with_prefix_colliding_columns_keeps_clean_features(loss_training_model, tmp_path) -> None:
+    model = loss_training_model
+    dataset = Dataset.from_dict(
+        {
+            "anchor": ["hello", "world", "hello world", "world hello"],
+            "positive": ["hello world", "world hello", "hello", "world"],
+            "negative": ["world", "hello", "world hello", "hello world"],
+            "negative_2": ["world hello", "hello world", "world", "hello"],
+        }
+    )
+    seen_feature_keys: list[set[str]] = []
+
+    def record_keys(_module, args):
+        seen_feature_keys.append(set(args[0].keys()))
+
+    handle = model.register_forward_pre_hook(record_keys)
+    try:
+        trainer = SentenceTransformerTrainer(
+            model=model,
+            train_dataset=dataset,
+            loss=MultipleNegativesRankingLoss(model),
+            args=SentenceTransformerTrainingArguments(
+                output_dir=str(tmp_path),
+                use_cpu=True,
+                max_steps=1,
+                per_device_train_batch_size=2,
+                save_strategy="no",
+                report_to=[],
+                disable_tqdm=True,
+            ),
+        )
+        trainer.train()
+    finally:
+        handle.remove()
+
+    assert seen_feature_keys
+    for keys in seen_feature_keys:
+        assert not any(k.startswith("2_") for k in keys), f"Leaked prefix-colliding keys: {keys}"
