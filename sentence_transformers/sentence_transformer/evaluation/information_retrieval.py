@@ -237,16 +237,6 @@ class InformationRetrievalEvaluator(BaseEvaluator):
         *args,
         **kwargs,
     ) -> dict[str, float]:
-        if self._score_functions_from_model:
-            # Resolved per call, so an evaluator reused across models scores and labels each of them
-            # with its own similarity rather than with the first model's.
-            self.score_functions = self._model_score_functions(model)
-            if self.score_function_names != sorted(self.score_functions):
-                self.score_function_names = sorted(self.score_functions)
-                self.csv_headers = ["epoch", "steps"]
-                self._append_csv_headers(self.score_function_names)
-                self.primary_metric = None
-
         scores = self.compute_all_metrics(model, output_path=output_path, *args, **kwargs)
 
         if not self.primary_metric:
@@ -281,6 +271,16 @@ class InformationRetrievalEvaluator(BaseEvaluator):
         corpus_embeddings: Tensor | None = None,
         output_path: str | None = None,
     ) -> dict[str, float]:
+        if self._score_functions_from_model:
+            # Resolved per call, so an evaluator reused across models scores and labels each of them
+            # with its own similarity rather than with the first model's.
+            self.score_functions = self._model_score_functions(model)
+            if self.score_function_names != sorted(self.score_functions):
+                self.score_function_names = sorted(self.score_functions)
+                self.csv_headers = ["epoch", "steps"]
+                self._append_csv_headers(self.score_function_names)
+                self.primary_metric = None
+
         if corpus_model is None:
             corpus_model = model
 
