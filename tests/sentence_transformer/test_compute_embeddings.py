@@ -112,3 +112,35 @@ def test_encode_routes_through_module_call(stsb_bert_tiny_model: SentenceTransfo
     finally:
         handle.remove()
     assert calls, "encode() should invoke the model via __call__, not call forward() directly"
+
+
+def test_audio_embedding_ignores_padded_frames(tmp_path) -> None:
+    from transformers import Wav2Vec2Config, Wav2Vec2FeatureExtractor, Wav2Vec2Model
+
+    config = Wav2Vec2Config(
+        hidden_size=16,
+        num_hidden_layers=1,
+        num_attention_heads=2,
+        intermediate_size=32,
+        num_conv_pos_embedding_groups=2,
+        conv_dim=(8, 8, 8),
+        conv_kernel=(10, 3, 3),
+        conv_stride=(5, 2, 2),
+        feat_extract_norm="layer",
+    )
+    Wav2Vec2Model(config).save_pretrained(tmp_path)
+    Wav2Vec2FeatureExtractor(return_attention_mask=True).save_pretrained(tmp_path)
+    (tmp_path / "vocab.json").write_text('{"<pad>": 0, "<s>": 1, "</s>": 2, "<unk>": 3, "|": 4}')
+
+    model = SentenceTransformer(str(tmp_path), device="cpu")
+    rng = np.random.default_rng(42)
+    clips = [{"array": rng.standard_normal(n).astype(np.float32), "sampling_rate": 16000} for n in (800, 2400)]
+
+    solo = model.encode(clips[:1], convert_to_tensor=True)
+    batched = model.encode(clips, convert_to_tensor=True)
+    torch.testing.assert_close(batched[0], solo[0], atol=1e-5, rtol=1e-5)
+
+    # The shorter clip should retain exactly its own frames in token output.
+    solo_frames = model.encode(clips[:1], output_value="token_embeddings")
+    batch_frames = model.encode(clips, output_value="token_embeddings")
+    torch.testing.assert_close(batch_frames[0], solo_frames[0], atol=1e-5, rtol=1e-5)
