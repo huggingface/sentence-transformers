@@ -16,6 +16,7 @@ from huggingface_hub import ModelCard, ModelCardData
 from transformers.trainer_utils import speed_metrics
 
 from sentence_transformers import SentenceTransformer, SentenceTransformerTrainer, SentenceTransformerTrainingArguments
+from sentence_transformers.base.evaluation import BaseEvaluator
 from sentence_transformers.base.model_card import BaseModelCardData, generate_model_card
 from sentence_transformers.base.modules import Router
 from sentence_transformers.sentence_transformer.losses import MultipleNegativesRankingLoss
@@ -198,6 +199,52 @@ def test_training_duration(word_embeddings_model, tmp_path, monkeypatch) -> None
         "evaluation_time": None,
         "total_time": None,
     }
+
+
+def test_load_best_model_at_end_reports_best_checkpoint_metrics(word_embeddings_model, tmp_path) -> None:
+    """With ``load_best_model_at_end``, the model card must report the evaluation results of the restored
+    checkpoint, not those of the last evaluation."""
+
+    class ScriptedEvaluator(BaseEvaluator):
+        def __init__(self, scores: list[float]) -> None:
+            super().__init__()
+            self.name = "dev"
+            self.primary_metric = "score"
+            self.scores = iter(scores)
+
+        def evaluate(self, model, output_path=None, epoch=-1, steps=-1) -> dict[str, float]:
+            return {"score": next(self.scores)}
+
+    model = word_embeddings_model.requires_grad_(True)
+    dataset = Dataset.from_dict({"left": ["hello", "world"], "right": ["world", "hello"], "label": [0.2, 0.8]})
+    evaluator = ScriptedEvaluator([0.9, 0.5])
+    trainer = SentenceTransformerTrainer(
+        model=model,
+        args=SentenceTransformerTrainingArguments(
+            output_dir=str(tmp_path),
+            max_steps=2,
+            per_device_train_batch_size=1,
+            eval_strategy="steps",
+            eval_steps=1,
+            save_strategy="steps",
+            save_steps=1,
+            load_best_model_at_end=True,
+            metric_for_best_model="eval_dev_score",
+            disable_tqdm=True,
+            use_cpu=True,
+            report_to=[],
+        ),
+        train_dataset=dataset,
+        evaluator=evaluator,
+    )
+    trainer.train()
+
+    assert trainer.state.best_model_checkpoint.endswith("checkpoint-1")
+    assert model.model_card_data.eval_results_dict[evaluator] == {"dev_score": 0.9}
+    model_card = generate_model_card(model)
+    metrics_section = model_card[model_card.index("### Metrics") : model_card.index("## Training Details")]
+    assert "**0.9**" in metrics_section
+    assert "0.5" not in metrics_section
 
 
 def _make_pil_image(width: int = 64, height: int = 64) -> PILModule.Image:
