@@ -314,7 +314,7 @@ login()
 
 Sentence Transformers uses your saved credentials automatically by default, so you can continue loading models with the same code. To check your login, run `hf auth whoami`.
 
-For servers, containers, or CI, provide a Hugging Face access token through the [`HF_TOKEN` environment variable](https://huggingface.co/docs/huggingface_hub/package_reference/environment_variables#hf_token) before starting Python. This takes precedence over a saved token.
+For servers, containers, or CI, provide a Hugging Face access token through the [`HF_TOKEN` environment variable](https://huggingface.co/docs/huggingface_hub/package_reference/environment_variables#hftoken) before starting Python. This takes precedence over a saved token.
 
 A token with read access is sufficient for downloading models and datasets. Uploading models requires write access to the destination repository. Create tokens in your [Hugging Face settings](https://huggingface.co/settings/tokens) and see [token permissions](https://huggingface.co/docs/hub/security-tokens) for details. For gated models, your account must also have been granted access to the model.
 
