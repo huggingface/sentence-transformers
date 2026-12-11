@@ -122,7 +122,8 @@ class SparseAutoEncoder(Module):
         """
         Args:
             x: input data (shape: [batch, input_dim])
-            k: number of top latents to keep, defaults to the module's ``k``
+            k: number of top latents to keep, defaults to the module's ``k``. A ``k`` or ``k_aux``
+                above ``hidden_dim`` keeps every latent.
             compute_aux: whether to compute the auxiliary latents
 
         Returns:
@@ -130,7 +131,8 @@ class SparseAutoEncoder(Module):
         """
         if k is None:
             k = self.k
-        topk = torch.topk(x, k=k, dim=-1)
+        num_latents = x.shape[-1]
+        topk = torch.topk(x, k=min(k, num_latents), dim=-1)
         z_topk = torch.zeros_like(x)
         z_topk.scatter_(-1, topk.indices, topk.values)
         latents_k = F.relu(z_topk)
@@ -148,7 +150,7 @@ class SparseAutoEncoder(Module):
         if self.k_aux and compute_aux:
             aux_topk = torch.topk(
                 input=self.auxk_mask_fn(x),
-                k=self.k_aux,
+                k=min(self.k_aux, num_latents),
             )
             z_auxk = torch.zeros_like(x)
             z_auxk.scatter_(-1, aux_topk.indices, aux_topk.values)
