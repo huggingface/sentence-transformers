@@ -2241,7 +2241,6 @@ class Transformer(InputModule):
 
         Returns None if the processor does not produce ``input_ids``.
         """
-        # TODO: Perhaps mirror the _chat_template_suffix_ids implementation with 2 forwards and then checking the common prefix
         # The prompt is measured under plain tokenization: with the task kept, query expansion would pad
         # the lone prompt to the expansion length and report that width instead of the prompt's own size.
         # Task is also excluded from the cache key so the same prompt is measured once across tasks.
@@ -2260,6 +2259,17 @@ class Transformer(InputModule):
         last_token = tokenized_prompt["input_ids"][..., -1].item()
         if tokenizer is not None and hasattr(tokenizer, "all_special_ids") and last_token in tokenizer.all_special_ids:
             prompt_length -= 1
+        # Byte-level BPE (e.g. RoBERTa, ModernBERT) and Llama-style tokenizers give a lone prompt's trailing space a
+        # token of its own, but merge that space into the first word of a prompted text. Only count the tokens that
+        # a prompted text (here "the") shares with the lone prompt, so that its first word isn't treated as prompt.
+        prompt_ids = tokenized_prompt["input_ids"][0].tolist()
+        prompted_ids = self.preprocess([prompt + "the"], **kwargs)["input_ids"][0].tolist()
+        num_shared = 0
+        for prompt_id, prompted_id in zip(prompt_ids, prompted_ids):
+            if prompt_id != prompted_id:
+                break
+            num_shared += 1
+        prompt_length = min(prompt_length, num_shared)
         self._prompt_length_mapping[cache_key] = prompt_length
         return prompt_length
 
