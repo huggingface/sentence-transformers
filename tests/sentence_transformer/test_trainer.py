@@ -37,6 +37,7 @@ from sentence_transformers.sentence_transformer.losses import (
     BatchHardTripletLoss,
     BatchSemiHardTripletLoss,
     CachedMultipleNegativesRankingLoss,
+    CoSENTLoss,
     CosineSimilarityLoss,
     MultipleNegativesRankingLoss,
     SoftmaxLoss,
@@ -1348,6 +1349,51 @@ def test_trainer_get_eval_dataloader_with_persistent_workers(
         assert sorted(trainer._eval_dataloaders) == ["first", "second"]
     else:
         assert trainer._eval_dataloaders == {}
+
+
+@pytest.mark.skipif(
+    parse_version(transformers_version) < parse_version("4.42.0"),
+    reason="transformers only recurses over dict eval datasets by name since v4.42.0",
+)
+def test_trainer_evaluate_plain_dict_matches_dataset_dict(
+    stsb_bert_tiny_model: SentenceTransformer, tmp_path: Path
+) -> None:
+    # A plain dict passed to evaluate() must get the per-dataset losses and prompts, like a DatasetDict
+    model = stsb_bert_tiny_model
+    pairs = Dataset.from_dict({"anchor": ["a cat", "a dog", "the sun"], "positive": ["a kitten", "a puppy", "a star"]})
+    sts = Dataset.from_dict(
+        {
+            "sentence1": ["a cat", "a dog", "the sun"],
+            "sentence2": ["a kitten", "a car", "a star"],
+            "score": [0.9, 0.1, 0.5],
+        }
+    )
+    args = SentenceTransformerTrainingArguments(output_dir=tmp_path, report_to="none")
+    trainer = SentenceTransformerTrainer(
+        model=model,
+        args=args,
+        train_dataset=DatasetDict(pairs=pairs, sts=sts),
+        loss={"pairs": MultipleNegativesRankingLoss(model), "sts": CoSENTLoss(model)},
+    )
+    expected = trainer.evaluate(eval_dataset=DatasetDict(pairs=pairs, sts=sts))
+    metrics = trainer.evaluate(eval_dataset={"pairs": pairs, "sts": sts})
+    assert metrics["eval_pairs_loss"] == pytest.approx(expected["eval_pairs_loss"])
+    assert metrics["eval_sts_loss"] == pytest.approx(expected["eval_sts_loss"])
+
+    args = SentenceTransformerTrainingArguments(
+        output_dir=tmp_path, report_to="none", prompts={"first": "query: ", "second": "passage: "}
+    )
+    trainer = SentenceTransformerTrainer(
+        model=model,
+        args=args,
+        train_dataset=DatasetDict(first=pairs, second=pairs),
+        loss=MultipleNegativesRankingLoss(model),
+    )
+    expected = trainer.evaluate(eval_dataset=DatasetDict(first=pairs, second=pairs))
+    metrics = trainer.evaluate(eval_dataset={"first": pairs, "second": pairs})
+    assert expected["eval_first_loss"] != pytest.approx(expected["eval_second_loss"])
+    assert metrics["eval_first_loss"] == pytest.approx(expected["eval_first_loss"])
+    assert metrics["eval_second_loss"] == pytest.approx(expected["eval_second_loss"])
 
 
 @pytest.mark.skipif(
