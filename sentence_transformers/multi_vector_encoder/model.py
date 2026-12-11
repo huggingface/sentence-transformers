@@ -34,7 +34,13 @@ from sentence_transformers.util import batch_to_device, load_file_path
 from sentence_transformers.util.kernels import _split_kernel_config
 from sentence_transformers.util.misc import _to_list, import_from_string
 from sentence_transformers.util.similarity import SimilarityFunction
-from sentence_transformers.util.tensor import _tensor_to_numpy, _validate_truncate_dim
+from sentence_transformers.util.tensor import (
+    _tensor_to_numpy,
+    _validate_truncate_dim,
+)
+from sentence_transformers.util.tensor import (
+    normalize_embeddings as _normalize_embeddings,
+)
 
 if TYPE_CHECKING:
     from transformers import KernelConfig
@@ -1018,7 +1024,7 @@ class MultiVectorEncoder(BaseModel):
                     token_embedding[mask] for token_embedding, mask in zip(token_embeddings, masks)
                 ]
                 if normalize_embeddings:
-                    batch_embeddings = [nn.functional.normalize(emb, p=2, dim=-1) for emb in batch_embeddings]
+                    batch_embeddings = [_normalize_embeddings(emb) for emb in batch_embeddings]
 
             # The pooling's own ``tasks`` gate decides whether this task is
             # pooled. Compounds on top of any pooling baked into the pipeline (supported, but
