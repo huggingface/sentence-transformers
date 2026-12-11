@@ -470,6 +470,82 @@ def test_mask_skiplist_all_unresolvable_yields_none(mve_bert_tiny_model: MultiVe
     assert mask_module._skiplist_ids is None
 
 
+def test_mask_skiplist_drops_none_resolving_words(tmp_path, caplog) -> None:
+    """Tokenizers without an ``unk_token`` (e.g. Qwen / Llama-3 BPE) return ``None`` from
+    ``convert_tokens_to_ids`` for words outside the vocabulary. Those entries must be dropped
+    with a warning rather than crashing ``MultiVectorEncoder`` initialization with a ``TypeError``.
+    """
+    from tokenizers import Tokenizer, models, pre_tokenizers
+    from transformers import BertConfig, BertModel, PreTrainedTokenizerFast
+
+    vocab = {"[PAD]": 0, "a": 1, "b": 2, ".": 3}
+    backend = Tokenizer(models.BPE(vocab=vocab, merges=[]))
+    backend.pre_tokenizer = pre_tokenizers.Whitespace()
+    tokenizer = PreTrainedTokenizerFast(tokenizer_object=backend, pad_token="[PAD]")
+    assert tokenizer.unk_token_id is None
+    assert tokenizer.convert_tokens_to_ids("!!!UNRESOLVABLE!!!") is None
+
+    BertModel(
+        BertConfig(
+            vocab_size=len(vocab),
+            hidden_size=16,
+            num_hidden_layers=1,
+            num_attention_heads=2,
+            intermediate_size=32,
+        )
+    ).save_pretrained(tmp_path)
+    tokenizer.save_pretrained(tmp_path)
+
+    with caplog.at_level("WARNING"):
+        model = MultiVectorEncoder(
+            modules=[
+                Transformer(str(tmp_path)),
+                Dense(
+                    16,
+                    8,
+                    bias=False,
+                    activation_function=torch.nn.Identity(),
+                    module_input_name="token_embeddings",
+                ),
+                MultiVectorMask(skiplist_words=["!!!UNRESOLVABLE!!!", "."]),
+                Normalize(module_input_name="token_embeddings"),
+            ],
+            device="cpu",
+        )
+
+    mask_module = model[2]
+    assert isinstance(mask_module, MultiVectorMask)
+    assert mask_module._skiplist_ids is not None
+    assert mask_module._skiplist_ids.tolist() == [vocab["."]]
+    assert any(
+        "are not single vocab tokens" in record.message and "returned ``None``" in record.message
+        for record in caplog.records
+    ), [record.message for record in caplog.records]
+
+    with_punct, without_punct = model.encode_document(["a b .", "a b"])
+    assert with_punct.shape == (2, 8)
+    assert without_punct.shape == (2, 8)
+
+    all_unresolvable = MultiVectorEncoder(
+        modules=[
+            Transformer(str(tmp_path)),
+            Dense(
+                16,
+                8,
+                bias=False,
+                activation_function=torch.nn.Identity(),
+                module_input_name="token_embeddings",
+            ),
+            MultiVectorMask(skiplist_words=["!!!UNRESOLVABLE!!!", "@@@ALSO_BAD@@@"]),
+            Normalize(module_input_name="token_embeddings"),
+        ],
+        device="cpu",
+    )
+    assert isinstance(all_unresolvable[2], MultiVectorMask)
+    assert all_unresolvable[2]._skiplist_ids is None
+    assert all_unresolvable.encode_document(["a b ."])[0].shape == (3, 8)
+
+
 def test_encode_document_default_skiplist_keeps_punctuation(mve_bert_tiny_model: MultiVectorEncoder) -> None:
     # With the empty default the masking module is a no-op for token count: a punctuated doc
     # should have strictly more tokens than a punctuation-free one (each "," / "." kept).
