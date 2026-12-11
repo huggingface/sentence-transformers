@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import inspect
 import os
 from contextlib import nullcontext
 from copy import deepcopy
@@ -9,8 +10,12 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 import torch
+from packaging.version import Version
 from torch import nn
-from transformers.utils import is_kernels_available
+from transformers import PreTrainedModel
+from transformers import __version__ as transformers_version
+from transformers.utils import is_kernels_available, logging
+from transformers.utils.import_utils import is_env_variable_true
 
 if is_kernels_available():
     from transformers.integrations.hub_kernels import use_kernel_forward_from_hub
@@ -22,6 +27,37 @@ else:
 
 if TYPE_CHECKING:
     from transformers import KernelConfig
+
+
+_TRANSFORMERS_DEFAULTS_TO_KERNELS = Version(transformers_version) >= Version("5.25.0")
+_SUPPORTS_KERNEL_DEVICE_MAP = "device_map" in inspect.signature(PreTrainedModel.set_use_kernels).parameters
+logger = logging.get_logger(__name__)
+
+
+def _resolve_use_kernels(use_kernels: bool | None, kernel_config: KernelConfig | None = None) -> bool:
+    if "USE_HUB_KERNELS" in os.environ and not is_env_variable_true("USE_HUB_KERNELS"):
+        return False
+    if kernel_config is not None:
+        return True
+    if use_kernels is None:
+        return _TRANSFORMERS_DEFAULTS_TO_KERNELS and is_kernels_available()
+    return use_kernels
+
+
+def _enable_backbone_kernels(
+    backbone: PreTrainedModel,
+    kernel_config: KernelConfig | None = None,
+    *,
+    device_map: dict | None = None,
+) -> None:
+    if device_map is not None and not _SUPPORTS_KERNEL_DEVICE_MAP:
+        logger.warning_once("This Transformers version cannot enable kernels on an offloaded backbone.")
+        return
+    if device_map is None and getattr(backbone, "_kernels_device", None) is not None:
+        # A regular device move can leave Transformers' cached execution device stale.
+        device_map = {"": backbone.device}
+    kwargs = {"device_map": device_map} if device_map is not None and _SUPPORTS_KERNEL_DEVICE_MAP else {}
+    backbone.set_use_kernels(True, kernel_config, **kwargs)
 
 
 def _split_kernel_config(config: KernelConfig, targets: set[str]) -> tuple[KernelConfig, KernelConfig]:
@@ -85,7 +121,7 @@ def _configure_kernel(
         config = KernelConfig()
     if not isinstance(config, KernelConfig):
         raise TypeError("kernel_config must be a transformers.KernelConfig")
-    if os.getenv("USE_HUB_KERNELS", "YES").upper() in {"0", "OFF", "NO", "FALSE"}:
+    if not _resolve_use_kernels(True):
         return
     if not is_kernels_available():
         raise ImportError('Install compatible kernel support with pip install "sentence-transformers[kernels]"')

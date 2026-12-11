@@ -19,6 +19,7 @@ Once you have `installed <../../installation.html>`_ Sentence Transformers, you 
    4. :meth:`SentenceTransformer.encode_document <sentence_transformers.sentence_transformer.model.SentenceTransformer.encode_document>`
    5. :meth:`SentenceTransformer.similarity <sentence_transformers.sentence_transformer.model.SentenceTransformer.similarity>`
    6. :doc:`Speeding up Inference <efficiency>`
+   7. :doc:`Kernel acceleration <../../kernels>`
 
    .. tip::
 
@@ -137,6 +138,7 @@ These methods accept all the same input types as :meth:`~sentence_transformers.s
    :caption: Tasks and Advanced Usage
 
    ../../input_formats
+   ../../kernels
    ../../../examples/sentence_transformer/applications/computing-embeddings/README
    semantic_textual_similarity
    ../../../examples/sentence_transformer/applications/semantic-search/README

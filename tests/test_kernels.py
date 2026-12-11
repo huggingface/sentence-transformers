@@ -1,9 +1,12 @@
 from __future__ import annotations
 
+import inspect
 import pickle
 from copy import deepcopy
 from functools import partial
+from importlib import import_module
 from types import SimpleNamespace
+from unittest.mock import patch
 
 import pytest
 import torch
@@ -38,7 +41,8 @@ from sentence_transformers.sentence_transformer.modules import Dense, Normalize
 from sentence_transformers.util import maxsim, maxsim_pairwise
 from sentence_transformers.util.similarity import _maxsim_score_documents, _maxsim_score_pairs
 
-pytest.importorskip("kernels", minversion="0.17.2")
+kernels = pytest.importorskip("kernels", minversion="0.17.2")
+layer = import_module(kernels.LayerRepository.__module__)
 
 
 class ScaledMaxSim(nn.Module):
@@ -80,8 +84,6 @@ class InferenceWard(SingletonWard):
 
 @pytest.fixture
 def loader(monkeypatch):
-    import kernels.layer.layer as layer
-
     calls = []
     module = SimpleNamespace(
         layers=SimpleNamespace(
@@ -97,7 +99,10 @@ def loader(monkeypatch):
         )
     )
     monkeypatch.setattr(layer, "get_kernel", lambda *args, **kwargs: calls.append((args, kwargs)) or module)
-    monkeypatch.setattr(layer.LayerRepository, "_resolve_revision", lambda self: "test")
+    if hasattr(kernels.LayerRepository, "_resolve_revision"):
+        monkeypatch.setattr(
+            kernels.LayerRepository, "_resolve_revision", lambda self: self._revision or f"v{self._version}"
+        )
     monkeypatch.setattr(layer, "_CACHED_LAYER", {})
     return calls
 
@@ -118,6 +123,11 @@ def scorer_config():
 def embeddings():
     torch.manual_seed(17)
     return torch.randn(3, 4, 8), torch.randn(3, 6, 8)
+
+
+@pytest.fixture(scope="module")
+def transformers_kernel_default():
+    return BertModel.from_pretrained("sentence-transformers-testing/stsb-bert-tiny-safetensors").use_kernels
 
 
 @pytest.mark.parametrize("normalize", [False, True])
@@ -468,7 +478,7 @@ def test_ward_pooling_controls_keep_reference_behavior(loader, monkeypatch, pool
 
 
 @pytest.mark.parametrize("round_trip", [deepcopy, lambda value: pickle.loads(pickle.dumps(value))])
-def test_ward_round_trip_and_runtime_only_config(loader, tmp_path, round_trip):
+def test_ward_round_trip_and_runtime_only_config(loader, tmp_path, round_trip, transformers_kernel_default):
     pooler = HierarchicalTokenPooling(
         2, normalize_embeddings=False, kernel_config=config(STWardClustering="SingletonWard")
     )
@@ -479,7 +489,7 @@ def test_ward_round_trip_and_runtime_only_config(loader, tmp_path, round_trip):
     torch.testing.assert_close(restored.pool_one(document), expected)
     pooler.save(str(tmp_path))
     plain = HierarchicalTokenPooling.load(str(tmp_path))
-    assert plain.use_kernels is None
+    assert plain.use_kernels is transformers_kernel_default
     assert plain.kernel_config is None
     assert "forward" not in plain.clustering.__dict__
 
@@ -495,18 +505,50 @@ def test_pipeline_and_per_call_pooling_keep_pooler_configuration(loader):
 
 
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA is required")
-@pytest.mark.parametrize("options", [{"use_kernels": True}, {"kernel_config": KernelConfig()}])
-def test_ward_default_provider_is_opt_in(loader, options):
+@pytest.mark.parametrize(
+    "options", [{}, {"use_kernels": False}, {"use_kernels": True}, {"kernel_config": KernelConfig()}]
+)
+def test_standalone_ward_kernel_selection(loader, options, transformers_kernel_default):
     document = torch.randn(12, 8, device="cuda")
-    reference = HierarchicalTokenPooling(2, normalize_embeddings=False)
+    reference = HierarchicalTokenPooling(2, normalize_embeddings=False, use_kernels=False)
     expected = reference.pool_one(document)
     assert not loader
 
     pooler = HierarchicalTokenPooling(2, normalize_embeddings=False, **options)
-    assert pooler.pool_one(document).shape == (2, 8)
+    result = pooler.pool_one(document)
+    enabled = options.get("use_kernels", transformers_kernel_default) or "kernel_config" in options
+    if not enabled:
+        torch.testing.assert_close(result, expected)
+        assert not loader
+        return
+    assert result.shape == (2, 8)
     assert any(args == ("sentence-transformers/ward-clustering",) for args, _ in loader)
     assert all(kwargs["trust_remote_code"] == ["sentence-transformers/ward-clustering"] for _, kwargs in loader)
     torch.testing.assert_close(reference.pool_one(document), expected)
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA is required")
+@pytest.mark.parametrize("in_model", [False, True])
+def test_threshold_pooling_follows_kernel_default(loader, in_model, transformers_kernel_default):
+    pooler = HierarchicalTokenPooling(distance_threshold=0.5)
+    if in_model:
+        MultiVectorEncoder(modules=[pooler], device="cuda")
+    pooler.pool_one(torch.nn.functional.normalize(torch.randn(16, 8, device="cuda")))
+    assert bool(loader) is transformers_kernel_default
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA is required")
+def test_used_standalone_pooler_inherits_model_settings(loader):
+    pooler = HierarchicalTokenPooling(2)
+    document = torch.randn(12, 8, device="cuda")
+    pooler.pool_one(document)
+
+    MultiVectorEncoder(modules=[pooler], device="cuda", use_kernels=False)
+    reference = HierarchicalTokenPooling(2, use_kernels=False).pool_one(document)
+    torch.testing.assert_close(pooler.pool_one(document), reference)
+
+    MultiVectorEncoder(modules=[pooler], device="cuda", kernel_config=config(STWardClustering="SingletonWard"))
+    assert pooler.pool_one(document).shape == (2, 8)
 
 
 @pytest.mark.parametrize("path", ["pipeline", "router", "default", "encode", "raw"])
@@ -599,7 +641,7 @@ def test_loss_ward_inheritance_and_pooler_overrides(loader, cached, selection):
 
 
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA is required")
-@pytest.mark.parametrize("path", ["pipeline", "encode", "raw"])
+@pytest.mark.parametrize("path", ["pipeline", "append", "add_module", "encode", "raw"])
 @pytest.mark.parametrize("model_enabled", [False, True])
 @pytest.mark.parametrize("pooler_enabled", [None, False, True])
 def test_ward_inherits_model_default_kernels(loader, path, model_enabled, pooler_enabled):
@@ -614,16 +656,22 @@ def test_ward_inherits_model_default_kernels(loader, path, model_enabled, pooler
         device="cuda",
         use_kernels=model_enabled,
     )
-    kwargs = {} if path == "pipeline" else {"token_pooling": pooler}
+    enabled = model_enabled if pooler_enabled is None else pooler_enabled
+    if path == "append":
+        assert model.append(pooler) is model
+    elif path == "add_module":
+        model.add_module(str(len(model)), pooler)
+    if path in {"append", "add_module"}:
+        assert pooler.use_kernels is enabled
+    kwargs = {} if path in {"pipeline", "append", "add_module"} else {"token_pooling": pooler}
     if path == "raw":
         kwargs["output_value"] = None
     result = model.encode_document(["A document with plenty of words to pool into clusters"], **kwargs)[0]
     if path == "raw":
         result = result["token_embeddings"]
-    enabled = model_enabled if pooler_enabled is None else pooler_enabled
     assert (result.shape[0] == 2) == enabled
     assert any(args == ("sentence-transformers/ward-clustering",) for args, _ in loader) == enabled
-    assert pooler.use_kernels is (True if enabled else pooler_enabled)
+    assert pooler.use_kernels is enabled
 
 
 @pytest.mark.parametrize("path", ["pipeline", "encode"])
@@ -658,7 +706,9 @@ def test_ward_model_settings_configure_existing_pooler_once(loader, monkeypatch,
     assert len(calls) == 1
 
 
-def test_pipeline_ward_inheritance_preserves_training_and_checkpoint_behavior(loader, tmp_path):
+def test_pipeline_ward_inheritance_preserves_training_and_checkpoint_behavior(
+    loader, tmp_path, transformers_kernel_default
+):
     pooler = HierarchicalTokenPooling(2, normalize_embeddings=False)
     model = MultiVectorEncoder(
         modules=[Dense(8, 8, module_input_name="token_embeddings"), pooler],
@@ -682,7 +732,7 @@ def test_pipeline_ward_inheritance_preserves_training_and_checkpoint_behavior(lo
 
     model.save(str(tmp_path))
     plain = MultiVectorEncoder(str(tmp_path), device="cpu")
-    assert plain[-1].use_kernels is None
+    assert plain[-1].use_kernels is transformers_kernel_default
     assert plain[-1].kernel_config is None
     assert forward(plain).shape[1] > 2
     configured = MultiVectorEncoder(str(tmp_path), device="cpu", kernel_config=model.kernel_config)
@@ -695,10 +745,10 @@ def test_backbone_settings_pass_through_model_kwargs(loader, monkeypatch, embedd
     original = PreTrainedModel.set_use_kernels
     preferences = KernelConfig(inherit_mapping=False)
 
-    def configure(module, use_kernels, kernel_config=None, **kwargs):
+    def configure(module, use_kernels, kernel_config=None, *args, **kwargs):
         if use_kernels:
             calls.append((use_kernels, deepcopy(kernel_config)))
-        return original(module, use_kernels, kernel_config, **kwargs)
+        return original(module, use_kernels, kernel_config, *args, **kwargs)
 
     monkeypatch.setattr(PreTrainedModel, "set_use_kernels", configure)
     options = {"kernel_config": scorer_config()} if model_class is MultiVectorEncoder else {}
@@ -745,7 +795,7 @@ def test_all_models_configure_existing_backbones(monkeypatch, model_class, selec
             kernel_config.kernel_mapping.clear()
 
     monkeypatch.setattr(PreTrainedModel, "set_use_kernels", configure)
-    options = {}
+    options = {"use_kernels": False}
     preferences = KernelConfig({"RMSNorm": "test/kernel:Norm"}, inherit_mapping=False)
     if selection == "defaults":
         options["use_kernels"] = True
@@ -768,16 +818,153 @@ def test_all_models_configure_existing_backbones(monkeypatch, model_class, selec
 
 
 @pytest.mark.parametrize("model_class", [SentenceTransformer, SparseEncoder, CrossEncoder, MultiVectorEncoder])
-def test_all_models_enable_loaded_backbone_defaults(loader, model_class):
-    model = model_class("sentence-transformers-testing/stsb-bert-tiny-safetensors", device="cpu", use_kernels=True)
-    assert model.use_kernels is True
-    assert model.transformers_model.use_kernels is True
+@pytest.mark.parametrize("options", [{}, {"use_kernels": False}, {"use_kernels": True}])
+def test_loaded_backbone_kernel_selection(loader, model_class, options, transformers_kernel_default):
+    model = model_class("sentence-transformers-testing/stsb-bert-tiny-safetensors", device="cpu", **options)
+    expected = options.get("use_kernels", transformers_kernel_default)
+    assert model.use_kernels is expected
+    assert model.transformers_model.use_kernels is expected
     assert model.kernel_config is None
+
+
+@pytest.mark.parametrize("available", [True, False])
+def test_backbone_default_delegates_when_kernels_are_available(loader, monkeypatch, available):
+    monkeypatch.setattr("transformers.utils.is_kernels_available", lambda: available)
+    with patch.object(BertModel, "from_pretrained", wraps=BertModel.from_pretrained) as load:
+        SentenceTransformer("sentence-transformers-testing/stsb-bert-tiny-safetensors", device="cpu")
+    if available:
+        assert "use_kernels" not in load.call_args.kwargs
+    else:
+        assert load.call_args.kwargs["use_kernels"] is False
+
+
+@pytest.mark.parametrize("use_kernels", [None, False])
+@pytest.mark.parametrize("inference_device", ["cpu", "cuda"], indirect=True)
+def test_preconfigured_backbone_kernel_selection(loader, use_kernels, inference_device):
+    provider = kernels.LayerRepository("test/kernel", layer_name="Gelu", version=1)
+    with kernels.use_kernel_mapping({"GeLU": {inference_device: provider}}):
+        backbone = BertModel.from_pretrained(
+            "sentence-transformers-testing/stsb-bert-tiny-safetensors", device_map=inference_device, use_kernels=True
+        )
+        gelu = backbone.encoder.layer[0].intermediate.intermediate_act_fn
+        assert gelu.forward.__func__ is ReferenceGelu.forward
+
+    model = SentenceTransformer(modules=[backbone], device=inference_device, use_kernels=use_kernels)
+    assert model.transformers_model is backbone
+    assert model.transformers_model.use_kernels is (use_kernels is None)
+    if use_kernels is False and hasattr(backbone, "reset_kernels"):
+        assert gelu.forward.__func__ is type(gelu).forward
+    else:
+        # Older Transformers can clear the flag while keeping the installed forward.
+        assert gelu.forward.__func__ is ReferenceGelu.forward
+
+
+@pytest.mark.parametrize("backend", ["onnx", "openvino"])
+def test_non_torch_backends_skip_default_kernels(backend):
+    model = MultiVectorEncoder(modules=[Normalize()], backend=backend, device="cpu")
+    assert not model.use_kernels
+
+
+def test_wrapping_modules_preserves_backbone_opt_out(loader):
+    source = SentenceTransformer(
+        "sentence-transformers-testing/stsb-bert-tiny-safetensors", model_kwargs={"use_kernels": False}, device="cpu"
+    )
+    wrapped = SentenceTransformer(modules=list(source), device="cpu")
+    assert wrapped.transformers_model is source.transformers_model
+    assert not source.transformers_model.use_kernels
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA is required")
+def test_router_refreshes_backbone_moved_by_delegated_placement(loader):
+    from accelerate import cpu_offload
+
+    name = "sentence-transformers-testing/stsb-bert-tiny-safetensors"
+    query = SentenceTransformer(name, device="cpu", use_kernels=True)
+    document = SentenceTransformer(name, device="cpu", use_kernels=False)
+    cpu_offload(document.transformers_model, execution_device=torch.device("cuda:0"))
+
+    router = Router.for_query_document(query_modules=list(query), document_modules=list(document))
+    SentenceTransformer(modules=[router])
+
+    backbone = query.transformers_model
+    assert backbone.device.type == "cuda"
+    assert backbone.encoder.layer[0].intermediate.intermediate_act_fn.forward.__func__ is ReferenceGelu.forward
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA is required")
+def test_offloaded_cross_encoder_kernel_selection(loader):
+    device_map = {"bert.embeddings": "cpu", "bert.encoder": "cuda:0", "bert.pooler": "cuda:0", "classifier": "cuda:0"}
+    model = CrossEncoder("cross-encoder-testing/reranker-bert-tiny-gooaq-bce", model_kwargs={"device_map": device_map})
+    assert torch.isfinite(model.predict([("hello", "world")], convert_to_tensor=True)).all()
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA is required")
+def test_wrapping_offloaded_backbone_preserves_hook(loader):
+    from accelerate import cpu_offload
+    from transformers import LlamaConfig, LlamaModel
+
+    backbone = LlamaModel(
+        LlamaConfig(hidden_size=16, intermediate_size=32, num_hidden_layers=1, num_attention_heads=2)
+    )
+    backbone.eval()
+    backbone.set_use_kernels(True)
+    cpu_offload(backbone, execution_device=torch.device("cuda:0"))
+    norm = backbone.layers[0].input_layernorm
+    forward = norm.forward
+    ids = torch.tensor([[2, 3]], device="cuda")
+    expected = backbone(ids).last_hidden_state
+    wrapped = SentenceTransformer(modules=[backbone])
+    assert norm.forward is forward
+    torch.testing.assert_close(wrapped.transformers_model(ids).last_hidden_state, expected, rtol=0, atol=0)
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA is required")
+@pytest.mark.skipif(
+    "device_map" not in inspect.signature(PreTrainedModel.set_use_kernels).parameters,
+    reason="This Transformers version cannot kernelize offloaded backbones",
+)
+@pytest.mark.parametrize("manual_offload", [False, True])
+def test_enable_kernels_on_prebuilt_offloaded_backbone(loader, manual_offload):
+    from accelerate import cpu_offload
+
+    device_map = {"bert.embeddings": "cpu", "bert.encoder": "cuda:0", "bert.pooler": "cuda:0", "classifier": "cuda:0"}
+    source = CrossEncoder(
+        "cross-encoder-testing/reranker-bert-tiny-gooaq-bce",
+        use_kernels=False,
+        device="cpu" if manual_offload else None,
+        model_kwargs={} if manual_offload else {"device_map": device_map},
+    )
+    if manual_offload:
+        cpu_offload(source.transformers_model, execution_device=torch.device("cuda:0"))
+        source.clear_placement_cache()
+    expected = source.predict([("hello", "world")], convert_to_tensor=True)
+    wrapped = CrossEncoder(modules=list(source), use_kernels=True)
+    gelu = wrapped.transformers_model.bert.encoder.layer[0].intermediate.intermediate_act_fn
+    assert gelu.forward.__func__ is ReferenceGelu.forward
+    torch.testing.assert_close(wrapped.predict([("hello", "world")], convert_to_tensor=True), expected)
+
+
+@pytest.mark.parametrize("use_kernels", [None, False, True])
+def test_global_kernel_opt_out(loader, monkeypatch, use_kernels):
+    monkeypatch.setenv("USE_HUB_KERNELS", "0")
+    pooler = HierarchicalTokenPooling(2)
+    model = MultiVectorEncoder(
+        "sentence-transformers-testing/stsb-bert-tiny-safetensors",
+        device="cpu",
+        use_kernels=use_kernels,
+        token_pooling=pooler,
+    )
+    assert not model.use_kernels
+    assert not model.transformers_model.use_kernels
+    assert not pooler.use_kernels
+    assert not loader
 
 
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA is required")
 @pytest.mark.parametrize("model_class", [SentenceTransformer, SparseEncoder, CrossEncoder, MultiVectorEncoder])
-@pytest.mark.parametrize("selection", ["defaults", "model_kwargs", "config", "model_kwargs_config"])
+@pytest.mark.parametrize(
+    "selection", ["defaults", "model_kwargs", "config", "model_kwargs_config", "model_kwargs_none"]
+)
 @pytest.mark.parametrize("device_map", [None, "cuda"])
 def test_loaded_backbone_kernels_are_refreshed_after_device_placement(
     loader, monkeypatch, model_class, selection, device_map
@@ -785,9 +972,9 @@ def test_loaded_backbone_kernels_are_refreshed_after_device_placement(
     calls = []
     original = PreTrainedModel.set_use_kernels
 
-    def configure(module, use_kernels, kernel_config=None, **kwargs):
+    def configure(module, *args, **kwargs):
         calls.append(module.device.type)
-        return original(module, use_kernels, kernel_config, **kwargs)
+        return original(module, *args, **kwargs)
 
     monkeypatch.setattr(PreTrainedModel, "set_use_kernels", configure)
     preferences = KernelConfig({"GeLU": {"cuda": "test/kernel:Gelu"}}, inherit_mapping=False)
@@ -796,13 +983,14 @@ def test_loaded_backbone_kernels_are_refreshed_after_device_placement(
         "model_kwargs": {"model_kwargs": {"use_kernels": True}},
         "config": {"kernel_config": preferences},
         "model_kwargs_config": {"model_kwargs": {"kernel_config": preferences}},
+        "model_kwargs_none": {"model_kwargs": {"kernel_config": preferences, "use_kernels": None}},
     }[selection]
     if device_map is not None:
         options["model_kwargs"] = {**options.get("model_kwargs", {}), "device_map": device_map}
     model = model_class("sentence-transformers-testing/stsb-bert-tiny-safetensors", device="cuda", **options)
     assert model.transformers_model.device.type == "cuda"
     assert calls[0] == ("cpu" if device_map is None else "cuda")
-    assert calls[-1] == "cuda"
+    assert calls.count("cuda") == 1
     activations = [
         module for module in model.transformers_model.modules() if getattr(module, "kernel_layer_name", None) == "GeLU"
     ]
@@ -814,16 +1002,58 @@ def test_loaded_backbone_kernels_are_refreshed_after_device_placement(
     assert preferences.kernel_mapping == {"GeLU": {"cuda": "test/kernel:Gelu"}}
 
 
-def test_loaded_model_kernel_settings_are_runtime_only(loader, tmp_path, embeddings):
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA is required")
+def test_prebuilt_backbone_moved_to_cuda(loader):
+    backbone = BertModel.from_pretrained(
+        "sentence-transformers-testing/stsb-bert-tiny-safetensors", use_kernels=True, device_map="cpu"
+    )
+    gelu = backbone.encoder.layer[0].intermediate.intermediate_act_fn
+    assert gelu.forward.__func__ is type(gelu).forward
+
+    model = SentenceTransformer(modules=[backbone], device="cuda")
+    assert model.transformers_model.device.type == "cuda"
+    assert gelu.forward.__func__ is ReferenceGelu.forward
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA is required")
+@pytest.mark.parametrize("device_map", [None, "cuda"])
+def test_backbone_kernels_follow_device_moves(loader, device_map):
+    model = SentenceTransformer(
+        "sentence-transformers-testing/stsb-bert-tiny-safetensors",
+        device="cuda" if device_map is None else None,
+        use_kernels=False,
+        model_kwargs={
+            "device_map": device_map,
+            "kernel_config": KernelConfig({"GeLU": {"cuda": "test/kernel:Gelu"}}, inherit_mapping=False),
+        },
+    )
+    assert not model.use_kernels and model.transformers_model.use_kernels
+    gelu = model.transformers_model.encoder.layer[0].intermediate.intermediate_act_fn
+    expected = model.encode_document("example", convert_to_tensor=True)
+    assert gelu.forward.__func__ is ReferenceGelu.forward
+
+    if device_map is not None:
+        model.cpu()
+    actual = model.encode_document("example", device="cpu", convert_to_tensor=True)
+    assert gelu.forward.__func__ is type(gelu).forward
+    torch.testing.assert_close(actual, expected.cpu(), atol=1e-5, rtol=1e-4)
+
+    model.cuda()
+    assert gelu.forward.__func__ is ReferenceGelu.forward
+    torch.testing.assert_close(model.encode_document("example", convert_to_tensor=True), expected)
+
+
+def test_loaded_model_kernel_settings_are_runtime_only(loader, tmp_path, embeddings, transformers_kernel_default):
     model = MultiVectorEncoder(
         "sentence-transformers-testing/stsb-bert-tiny-safetensors", device="cpu", kernel_config=scorer_config()
     )
     torch.testing.assert_close(model.similarity(*embeddings), 2 * maxsim(*embeddings))
     model.save_pretrained(str(tmp_path), create_model_card=False)
     restored = MultiVectorEncoder(str(tmp_path), device="cpu")
-    assert restored.use_kernels is False
+    assert restored.use_kernels is transformers_kernel_default
     assert restored.kernel_config is None
-    assert restored.transformers_model.use_kernels is False
+    assert restored.transformers_model.use_kernels is transformers_kernel_default
+    assert restored.transformers_model.kernel_config is None
     torch.testing.assert_close(restored.similarity(*embeddings), maxsim(*embeddings))
     torch.testing.assert_close(restored.state_dict(), model.state_dict())
 
@@ -836,7 +1066,7 @@ def test_model_config_routes_backbone_maxsim_and_ward_without_mutating_inputs(lo
     original_mapping = deepcopy(preferences.kernel_mapping)
     model_kwargs = {"dtype": torch.float32}
 
-    def configure(module, use_kernels, kernel_config=None):
+    def configure(module, use_kernels, kernel_config=None, *args, **kwargs):
         if use_kernels:
             calls.append((use_kernels, deepcopy(kernel_config)))
 
@@ -865,25 +1095,29 @@ def test_model_kernel_options_require_torch_backend(model_class):
 
 
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA is required")
-@pytest.mark.parametrize("options", [{"use_kernels": True}, {"kernel_config": KernelConfig()}])
-def test_model_enables_default_cuda_providers(loader, monkeypatch, embeddings, options):
-    monkeypatch.setattr("kernels.layer.layer.LayerRepository._resolve_revision", lambda self: f"v{self._version}")
+@pytest.mark.parametrize(
+    "options", [{}, {"use_kernels": False}, {"use_kernels": True}, {"kernel_config": KernelConfig()}]
+)
+def test_model_default_cuda_providers(loader, embeddings, options, transformers_kernel_default):
     model = MultiVectorEncoder(modules=[Normalize()], device="cpu", **options)
     gpu = tuple(value.cuda() for value in embeddings)
     assert not loader
-    torch.testing.assert_close(model.similarity(*gpu), 2 * maxsim(*gpu))
-    torch.testing.assert_close(model.similarity_pairwise(*gpu), 2 * maxsim_pairwise(*gpu))
+    enabled = options.get("use_kernels", transformers_kernel_default) or "kernel_config" in options
+    scale = 2 if enabled else 1
+    torch.testing.assert_close(model.similarity(*gpu), scale * maxsim(*gpu))
+    torch.testing.assert_close(model.similarity_pairwise(*gpu), scale * maxsim_pairwise(*gpu))
+    if not enabled:
+        assert not loader
+        return
     assert len(loader) == 2
     assert all(args == ("sentence-transformers/late-interaction-kernels",) for args, _ in loader)
-    assert all(kwargs["revision"] == "v0" for _, kwargs in loader)
+    assert all(kwargs.get("version") == 0 or kwargs["revision"] == "v0" for _, kwargs in loader)
     assert all(
         kwargs["trust_remote_code"] == ["sentence-transformers/late-interaction-kernels"] for _, kwargs in loader
     )
 
 
 def test_missing_build_falls_back_and_other_errors_propagate(loader, monkeypatch, embeddings):
-    import kernels.layer.layer as layer
-
     def unavailable(*args, **kwargs):
         raise FileNotFoundError("no build")
 
@@ -909,7 +1143,7 @@ def test_missing_ward_build_computes_reference_distances_on_cpu(loader, monkeypa
     def missing(*args, **kwargs):
         raise FileNotFoundError("No compatible build")
 
-    monkeypatch.setattr("kernels.layer.layer.get_kernel", missing)
+    monkeypatch.setattr(layer, "get_kernel", missing)
     devices = []
 
     class CheckDistances(TorchDispatchMode):

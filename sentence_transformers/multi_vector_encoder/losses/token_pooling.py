@@ -204,7 +204,7 @@ class MultiVectorTokenPoolingLoss(nn.Module):
         self.token_poolings = nn.ModuleList()
         for idx, pooling in enumerate(token_poolings):
             if isinstance(pooling, HierarchicalTokenPooling):
-                pooling._set_kernel_settings(model.use_kernels, model._token_pooling_kernel_config)
+                pooling._inherit_model_kernels(model)
             self.token_poolings.add_module(str(idx), pooling)
         self.weights: tuple[float, ...] | tuple[int, ...] = tuple(weights)
         self.n_poolings_per_step = n_poolings_per_step

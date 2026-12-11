@@ -54,6 +54,10 @@ The PyTorch backend is the default backend for Multi-Vector Encoders. If you don
    print(scores)
    # tensor([[10.6578, 10.4499]])
 
+With Transformers 5.25.0 or later, compatible kernels are enabled by default for the backbone,
+MaxSim scoring, and Ward token pooling. See :doc:`Kernel acceleration <../../kernels>` for
+benchmarks and how to control each operation.
+
 If you're using a GPU, then you can use the following options to speed up your inference:
 
 .. tab:: float16 (fp16)
@@ -99,8 +103,8 @@ If you're using a GPU, then you can use the following options to speed up your i
 
    To use flash attention, specify ``attn_implementation="flash_attention_2"`` in ``model_kwargs``. Flash attention can be installed
    via ``pip install kernels``, which provides flash attention support without needing the ``flash-attn`` package, or alternatively
-   via ``pip install flash-attn``. In our benchmarks below, combining it with fp16 was the fastest configuration measured
-   (2.44x over fp32) at no loss of retrieval quality:
+   via ``pip install flash-attn``. In our document encoding benchmark, Flash Attention 2 reached 2.55x FP32 throughput
+   with FP16 and 2.58x with BF16. For example, to load a compatible model in FP16:
 
    .. code-block:: python
 
@@ -169,7 +173,7 @@ If you're using a GPU, then you can use the following options to speed up your i
    on representative inputs before benchmarking or serving.
 
 AWS Trainium
-~~~~~~~~~~~~
+^^^^^^^^^^^^
 
 `AWS Trainium <https://aws.amazon.com/ai/machine-learning/trainium/>`_ is a family of machine learning accelerators designed by AWS, available on Amazon EC2 Trn instances. Sentence Transformers runs on Trainium through TorchNeuron, the native PyTorch backend for Neuron devices. In PyTorch, Trainium devices use the device name ``"neuron"``.
 
@@ -559,7 +563,7 @@ See this example for quantizing a model to ``int8`` with `static quantization <h
 Benchmarks
 ----------
 
-The following images show the benchmark results for the different backends on GPUs and CPUs. Each backend runs at its best batch size per model and dataset, and the bars show the median speedup over PyTorch fp32 across those combinations.
+The GPU and CPU charts show the median speedup over PyTorch FP32. For each model and dataset, we compare throughput in the same environment using each backend's best tested batch size.
 
 .. raw:: html
 
@@ -570,10 +574,10 @@ The following images show the benchmark results for the different backends on GP
    Speedup ratio:
    <ul>
       <li>
-         <b>Hardware: </b>RTX 3090 GPU, i7-13700K CPU. All measurements ran on the same Linux environment (WSL2), as mixing operating systems would skew the ratios.
+         <b>Hardware: </b>RTX 3090 GPU, i7-13700K CPU. The GPU PyTorch measurements use Transformers 5.25.0 with default kernels, including for FP32.
       </li>
       <li>
-         <b>Datasets: </b> 2000 samples for GPU tests, 1000 samples for CPU tests, encoded as documents.
+         <b>Datasets: </b>2,000 documents per GPU test, extended to 8,192 for larger STSb batches, and 1,000 documents per CPU test.
          <ul>
             <li>
                <a href="https://huggingface.co/datasets/sentence-transformers/stsb">sentence-transformers/stsb</a>: 38.9 characters on average (SD=13.9)
@@ -601,10 +605,10 @@ The following images show the benchmark results for the different backends on GP
          <b>Batch sizes: </b>each backend is measured at increasing batch sizes (from 16 on GPU and 4 on CPU) until its throughput declines or memory is exceeded, and the ratios compare peak against peak. Columns still climbing at the largest measured batch size (mainly the Flash Attention ones) are shown conservatively. Throughput per configuration is computed from the median iteration time.
       </li>
    </ul>
-   Quality ratio: The same models and hardware were used. We compare the retrieval quality against that of PyTorch with fp32, i.e. the default backend and precision.
+   Each quality ratio compares the retrieval score with PyTorch FP32 for the same model.
    <ul>
       <li>
-         <b>Evaluation: </b>NDCG@10 based on MaxSim on the MSMARCO and NQ subsets from the <a href="https://huggingface.co/collections/zeta-alpha-ai/nanobeir-66e1a0af21dfd93e620cd9f6">NanoBEIR</a> collection of datasets, computed via the MultiVectorNanoBEIREvaluator.
+         <b>Evaluation: </b>MaxSim NDCG@10 on the MSMARCO and NQ subsets of <a href="https://huggingface.co/collections/zeta-alpha-ai/nanobeir-66e1a0af21dfd93e620cd9f6">NanoBEIR</a>. In the FA2 runs, answerai-colbert-small-v1 used SDPA for queries to preserve its query expansion tokens.
       </li>
    </ul>
 
@@ -613,7 +617,7 @@ The following images show the benchmark results for the different backends on GP
          <b>Backends: </b>
          <ul>
             <li>
-               <code>torch-fp32</code>: PyTorch with float32 precision (default).
+               <code>torch-fp32</code>: PyTorch with float32 precision (benchmark baseline).
             </li>
             <li>
                <code>torch-fp16</code>: PyTorch with float16 precision, via <code>model_kwargs={"torch_dtype": "float16"}</code>.
@@ -649,13 +653,10 @@ The following images show the benchmark results for the different backends on GP
    Notable observations:
    <ul>
       <li>
-         bf16 costs a little retrieval quality with the default SDPA attention (99.0% on average: 98.8% and 99.3%, model-specific), while fp16 is indistinguishable from fp32. bf16 with FlashAttention-2 also matches fp32 (100.0%), likely thanks to its fp32 softmax accumulation. Note that multi-vector scoring sums the MaxSim token maxima in float32: with bf16 accumulation instead, this quality drop used to be five times larger.
+         With the default attention, FP16 retained 99.95% of the FP32 retrieval score on average. BF16 varied more by model, reaching 97.66% on answerai-colbert-small-v1 and 100.95% on GTE-ModernColBERT-v1.
       </li>
       <li>
-         fp16 with FlashAttention-2 is the best of both worlds: the highest speedup measured (2.44x) with no quality loss, making it the recommended GPU configuration when the model supports FlashAttention-2.
-      </li>
-      <li>
-         The FA2 quality bar covers GTE-ModernColBERT only: models with non-attend query expansion (attend=False, e.g. answerai-colbert, Stanford-NLP checkpoints) cannot encode queries with FlashAttention-2 at all, as the expansion tokens would never receive an attention update. Their document-side encoding speed is unaffected, which is what the speedup bar measures.
+         FlashAttention-2 gave the highest median document throughput, about 2.6x FP32 throughput with either FP16 or BF16.
       </li>
       <li>
          ONNX loses to PyTorch on CPU for longer texts: ONNX throughput declines as the batch size grows on the medium and long datasets, ending below PyTorch (0.80x median). OpenVINO does not show this decline: its throughput rises or stays flat everywhere. Half precision is not benchmarked on CPU here, but as for the other model types it runs many times slower than fp32 there, so avoid torch-fp16 and torch-bf16 on CPU.
@@ -668,13 +669,15 @@ The following images show the benchmark results for the different backends on GP
    </details>
    <br>
 
-.. image:: ../../img/mve_backends_benchmark_gpu.png
-   :alt: Benchmark for GPUs
-   :width: 45%
+.. container:: benchmark-figures
 
-.. image:: ../../img/mve_backends_benchmark_cpu.png
-   :alt: Benchmark for CPUs
-   :width: 45%
+   .. image:: ../../img/mve_backends_benchmark_gpu.png
+      :alt: Benchmark for GPUs
+      :width: 100%
+
+   .. image:: ../../img/mve_backends_benchmark_cpu.png
+      :alt: Benchmark for CPUs
+      :width: 100%
 
 Recommendations
 ^^^^^^^^^^^^^^^
