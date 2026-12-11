@@ -177,6 +177,18 @@ class CrossEncoderTrainer(BaseTrainer):
         logger.info(f"No `loss` passed, using `{fullname(loss)}` as a default option.")
         return loss
 
+    def should_dataset_name_column_be_added(
+        self,
+        dataset: DatasetDict | Dataset | None,
+        args: CrossEncoderTrainingArguments,
+        loss: nn.Module | dict[str, nn.Module],
+    ) -> bool:
+        # CrossEncoder router mappings are always per-dataset with plain string routes,
+        # e.g. {'dataset_a': 'slow', 'dataset_b': 'fast'}, so any mapping needs the dataset name.
+        if isinstance(dataset, DatasetDict) and args.router_mapping and isinstance(args.router_mapping, dict):
+            return True
+        return super().should_dataset_name_column_be_added(dataset, args, loss)
+
     def collect_features(
         self, inputs: dict[str, torch.Tensor | Any]
     ) -> tuple[list[dict[str, torch.Tensor]], torch.Tensor | None]:

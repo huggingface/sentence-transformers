@@ -3,7 +3,7 @@ from __future__ import annotations
 import logging
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Literal
 
 from sentence_transformers.base.model_card import BaseModelCardCallback, BaseModelCardData
 from sentence_transformers.util import is_datasets_available
@@ -27,6 +27,8 @@ if is_datasets_available():
 logger = logging.getLogger(__name__)
 
 if TYPE_CHECKING:
+    from torch import nn
+
     from sentence_transformers.cross_encoder.model import CrossEncoder
 
 
@@ -160,6 +162,26 @@ class CrossEncoderModelCardData(BaseModelCardData):
             )
         if self.pipeline_tag is None:
             self.pipeline_tag = "text-ranking" if model.num_labels == 1 else "text-classification"
+
+    def extract_dataset_metadata(
+        self,
+        dataset: Dataset | DatasetDict,
+        dataset_metadata: list[dict[str, Any]],
+        loss: nn.Module | dict[str, nn.Module],
+        dataset_type: Literal["train", "eval"],
+        router_mapping: dict[str, str] | None = None,
+    ) -> list[dict[str, Any]]:
+        # CrossEncoder router mappings map dataset names to a single route, e.g. {'dataset_a': 'slow'}.
+        # Expand them to the per-dataset, per-column form so each column's statistics use its dataset's route.
+        if isinstance(dataset, DatasetDict) and router_mapping and isinstance(router_mapping, dict):
+            router_mapping = {
+                dataset_name: {column: task for column in dataset[dataset_name].column_names}
+                for dataset_name, task in router_mapping.items()
+                if isinstance(task, str) and dataset_name in dataset
+            }
+        return super().extract_dataset_metadata(
+            dataset, dataset_metadata, loss, dataset_type, router_mapping=router_mapping
+        )
 
     def run_usage_snippet(self) -> None:
         if self.usage_examples is None:

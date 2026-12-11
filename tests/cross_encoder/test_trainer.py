@@ -10,6 +10,7 @@ import torch
 from torch.utils.data import BatchSampler, DataLoader, SequentialSampler
 
 from sentence_transformers.base.evaluation import BaseEvaluator
+from sentence_transformers.base.modules import Router
 from sentence_transformers.cross_encoder import CrossEncoder, CrossEncoderTrainer, CrossEncoderTrainingArguments
 from sentence_transformers.cross_encoder.data_collator import CrossEncoderDataCollator
 from sentence_transformers.cross_encoder.evaluation import CrossEncoderCorrelationEvaluator
@@ -131,6 +132,75 @@ def test_trainer_prompt_task_columns(
         assert sorted(zip(*inputs)) == sorted(zip(*rows.values()))
         assert prompt == ("Search: " if with_metadata else None)
         assert task == ("rerank" if with_metadata else None)
+
+
+def test_trainer_per_dataset_router_mapping_without_prompts(
+    reranker_bert_tiny_model: CrossEncoder, tmp_path: Path
+) -> None:
+    """A per-dataset router_mapping alone must route each dataset's batches to its own task."""
+    train_dataset = DatasetDict(
+        {
+            "dataset_a": Dataset.from_dict({"query": ["a1", "a2"], "response": ["A1", "A2"]}),
+            "dataset_b": Dataset.from_dict({"query": ["b1", "b2"], "response": ["B1", "B2"]}),
+        }
+    )
+    args = CrossEncoderTrainingArguments(
+        output_dir=str(tmp_path),
+        router_mapping={"dataset_a": "task_a", "dataset_b": "task_b"},
+        num_train_epochs=1,
+        per_device_train_batch_size=2,
+        save_strategy="no",
+        report_to="none",
+    )
+    loss = MultipleNegativesRankingLoss(reranker_bert_tiny_model)
+    seen = []
+    original_forward = loss.forward
+
+    def track_task(inputs, labels, prompt=None, task=None):
+        seen.append((sorted(inputs[0]), task))
+        return original_forward(inputs, labels, prompt=prompt, task=task)
+
+    loss.forward = track_task
+    trainer = CrossEncoderTrainer(model=reranker_bert_tiny_model, args=args, train_dataset=train_dataset, loss=loss)
+    trainer.train()
+
+    assert sorted(seen) == [(["a1", "a2"], "task_a"), (["b1", "b2"], "task_b")]
+
+
+def test_trainer_per_dataset_router_mapping_with_router(
+    reranker_bert_tiny_model: CrossEncoder, tmp_path: Path
+) -> None:
+    """Each dataset trains its own Router route, as configured with a per-dataset router_mapping."""
+    modules = list(reranker_bert_tiny_model.children())
+    router = Router(
+        {"fast": [deepcopy(module) for module in modules], "slow": [deepcopy(module) for module in modules]},
+        default_route="fast",
+    )
+    model = CrossEncoder(modules=[router])
+    route_calls = {route: 0 for route in router.sub_modules}
+    for route, route_modules in router.sub_modules.items():
+        route_modules[0].register_forward_hook(
+            lambda *_, route=route: route_calls.__setitem__(route, route_calls[route] + 1)
+        )
+
+    pairs = Dataset.from_dict({"query": ["a", "b"], "response": ["x", "y"], "label": [1.0, 0.0]})
+    train_dataset = DatasetDict({"ds_fast": pairs, "ds_slow": pairs})
+    args = CrossEncoderTrainingArguments(
+        output_dir=str(tmp_path),
+        router_mapping={"ds_fast": "fast", "ds_slow": "slow"},
+        num_train_epochs=1,
+        per_device_train_batch_size=2,
+        save_strategy="no",
+        report_to="none",
+    )
+    trainer = CrossEncoderTrainer(
+        model=model, args=args, train_dataset=train_dataset, loss=BinaryCrossEntropyLoss(model)
+    )
+    route_calls.update(dict.fromkeys(route_calls, 0))
+    trainer.train()
+
+    assert route_calls["fast"] > 0
+    assert route_calls["slow"] > 0
 
 
 def test_model_card_reuse(reranker_bert_tiny_model_v54: CrossEncoder):
