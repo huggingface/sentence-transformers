@@ -34,8 +34,7 @@ class MultiVectorMask(Module):
       to those IDs (typically the image-patch token id for ColPali-style image documents, roughly
       halving index storage by zeroing out text-prefix token embeddings).
     - When the batch has no ``input_ids`` (e.g. raw image tensors with no text), the
-      ``attention_mask`` is used unchanged. If there is none, or it does not match
-      ``token_embeddings`` (e.g. an audio mask over the raw samples), every token counts.
+      ``attention_mask`` is used unchanged.
 
     Reusing the ``attention_mask`` key means downstream consumers (encode(), losses, and any future
     module that respects ``attention_mask``, e.g. :class:`~sentence_transformers.sentence_transformer.modules.Pooling`
@@ -130,23 +129,13 @@ class MultiVectorMask(Module):
 
         # If there's no token IDs, then we don't have to match against the skiplist
         if "input_ids" not in features:
-            token_embeddings = features.get("token_embeddings")
-            attention_mask = features.get("attention_mask")
-            # Image and audio inputs can come without an attention_mask, or with one over the raw
-            # input rather than the output tokens. Every token is scored then.
-            if token_embeddings is not None and (
-                attention_mask is None or attention_mask.shape != token_embeddings.shape[:-1]
-            ):
-                features["attention_mask"] = torch.ones(
-                    token_embeddings.shape[:-1], dtype=torch.bool, device=token_embeddings.device
-                )
             return features
 
         input_ids = features["input_ids"]
-        new_mask = features["attention_mask"].bool()
-        if task == "query":
-            expansion_positions = features.get("query_expansion_positions")
-            if expansion_positions is not None:
+        new_mask = features.get("attention_mask")
+        if new_mask is not None:
+            new_mask = new_mask.bool()
+            if task == "query" and (expansion_positions := features.get("query_expansion_positions")) is not None:
                 # Force-include the expansion positions in scoring, on top of the real tokens.
                 new_mask = new_mask | expansion_positions.bool()
         if (
@@ -154,12 +143,14 @@ class MultiVectorMask(Module):
             and self._skiplist_ids is not None
             and len(self._skiplist_ids) > 0
         ):
-            skip = self._skiplist_ids.to(input_ids.device)
-            new_mask = ~torch.isin(input_ids, skip) & new_mask
+            keep_mask = ~torch.isin(input_ids, self._skiplist_ids.to(input_ids.device))
+            new_mask = keep_mask if new_mask is None else new_mask & keep_mask
         if task != "query" and self.keep_only_token_ids:
             keep = torch.as_tensor(self.keep_only_token_ids, dtype=torch.long, device=input_ids.device)
-            new_mask = torch.isin(input_ids, keep) & new_mask
-        features["attention_mask"] = new_mask
+            keep_mask = torch.isin(input_ids, keep)
+            new_mask = keep_mask if new_mask is None else new_mask & keep_mask
+        if new_mask is not None:
+            features["attention_mask"] = new_mask
         return features
 
     def save(self, output_path: str, *args, safe_serialization: bool = True, **kwargs) -> None:

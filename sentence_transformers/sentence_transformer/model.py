@@ -26,7 +26,7 @@ from sentence_transformers.util.decorators import deprecated_kwargs
 from sentence_transformers.util.misc import _to_list
 from sentence_transformers.util.quantization import quantize_embeddings
 from sentence_transformers.util.similarity import SimilarityFunction
-from sentence_transformers.util.tensor import _tensor_to_numpy, _validate_truncate_dim
+from sentence_transformers.util.tensor import _tensor_to_numpy, _unpad_token_embeddings, _validate_truncate_dim
 
 from .fit_mixin import FitMixin
 from .model_card import SentenceTransformerModelCardData
@@ -819,6 +819,8 @@ class SentenceTransformer(BaseModel, FitMixin):
             show_progress_bar (bool, optional): Whether to output a progress bar when encoding. Defaults to None,
                 in which case the progress bar will be shown if the logger's effective level is INFO or DEBUG.
             output_value (Optional[Literal["sentence_embedding", "token_embeddings"]], optional): The type of embeddings to return.
+                With ``"token_embeddings"``, a token-level attention mask filters each input's output. Without a mask,
+                all token embeddings are returned, including any padding introduced by the processor.
             precision (Literal["float32", "int8", "uint8", "binary", "ubinary"], optional): The precision to use for the embeddings.
             convert_to_numpy (bool, optional): Whether the output should be a list of numpy vectors.
             convert_to_tensor (bool, optional): Whether the output should be one large tensor.
@@ -983,20 +985,7 @@ class SentenceTransformer(BaseModel, FitMixin):
                 out_features["sentence_embedding"] = out_features["sentence_embedding"][..., :truncate_dim]
 
             if output_value == "token_embeddings":
-                token_embeddings = out_features[output_value]
-                attention_mask = out_features.get("attention_mask")
-                # Image and audio inputs can come without an attention_mask, or with one over the raw
-                # input rather than the output tokens. As in Pooling, every token is kept then. A
-                # flattened FA2 batch has no attention_mask either, but is not one sequence per row.
-                if "cu_seq_lens_q" not in out_features and (
-                    attention_mask is None or attention_mask.shape != token_embeddings.shape[:-1]
-                ):
-                    embeddings = list(token_embeddings)
-                else:
-                    embeddings = [
-                        token_emb[attention.bool()]
-                        for token_emb, attention in zip(token_embeddings, out_features["attention_mask"])
-                    ]
+                embeddings = _unpad_token_embeddings(out_features)
             elif output_value is None:
                 embeddings = []
                 for idx in range(len(inputs_batch)):

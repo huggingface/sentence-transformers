@@ -136,9 +136,8 @@ class Pooling(Module):
             # tensor directly via scatter ops instead of re-padding back to (B, T, D) first.
             output_vectors = self._forward_flattened(token_embeddings, features, prompt_length=prompt_length)
         else:
-            if "attention_mask" in features and features["attention_mask"].size(-1) == token_embeddings.size(1):
-                attention_mask = features["attention_mask"]
-            else:
+            attention_mask = features.get("attention_mask")
+            if attention_mask is None or attention_mask.size(-1) != token_embeddings.size(1):
                 attention_mask = torch.ones(
                     token_embeddings.shape[:-1], device=token_embeddings.device, dtype=torch.int64
                 )

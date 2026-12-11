@@ -11,7 +11,7 @@ from torch import Tensor, nn
 from transformers.utils import logging
 
 from sentence_transformers.base.losses.gradcache import _create_minibatch, _get_batch_size, _minibatch_ranges
-from sentence_transformers.util import cat_padded_token_embeddings
+from sentence_transformers.util import cat_padded_token_embeddings, repad_flattened_features
 
 logger = logging.get_logger(__name__)
 
@@ -100,6 +100,8 @@ def merge_feature_batches(features_list: list[dict[str, Any]]) -> dict[str, Any]
                     # positions carry attention_mask 0 and never reach the scoring mask.
                     if first_value.is_floating_point() or first_value.is_complex():
                         return _separate_forwards(f"{key!r} is a float tensor that would need padding to combine")
+                    if first.get("attention_mask") is None:
+                        return None
                     values = [
                         F.pad(value, [0, 0] * (value.ndim - 2) + [0, max_length - value.shape[1]]) for value in values
                     ]
@@ -147,6 +149,18 @@ def _chunked_outputs(
     return [model(_create_minibatch(features, begin, end), **forward_kwargs) for begin, end in ranges]
 
 
+def _get_token_embeddings_and_mask(output: dict[str, Any]) -> tuple[Tensor, Tensor]:
+    """Return batched token embeddings and a boolean mask selecting the tokens that count toward the loss."""
+    if "cu_seq_lens_q" in output and output.get("attention_mask") is None:
+        output = repad_flattened_features(output.copy())
+    embeddings = output["token_embeddings"]
+    mask = output.get("attention_mask")
+    if mask is None:
+        # With None, MaxSim and XTR would treat all-zero token embeddings as padding.
+        mask = embeddings.new_ones(embeddings.shape[:2], dtype=torch.bool)
+    return embeddings, mask.bool()
+
+
 def chunked_padded_forward(
     model: nn.Module,
     features: dict[str, Any],
@@ -160,12 +174,10 @@ def chunked_padded_forward(
     neighbours. See :func:`_chunked_outputs` for the chunking contract.
     """
     outputs = _chunked_outputs(model, features, mini_batch_size, task)
-    if len(outputs) == 1:
-        return outputs[0]["token_embeddings"], outputs[0]["attention_mask"]
-    return cat_padded_token_embeddings(
-        [output["token_embeddings"] for output in outputs],
-        [output["attention_mask"] for output in outputs],
-    )
+    chunks = [_get_token_embeddings_and_mask(output) for output in outputs]
+    if len(chunks) == 1:
+        return chunks[0]
+    return cat_padded_token_embeddings([emb for emb, _ in chunks], [mask for _, mask in chunks])
 
 
 def embed_columns(

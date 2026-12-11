@@ -8,7 +8,7 @@ from typing import Any
 import torch.nn.functional as F
 from torch import Tensor, nn
 
-from sentence_transformers.base.losses.merged_forward import embed_columns_padded
+from sentence_transformers.base.losses.merged_forward import _get_token_embeddings_and_mask, embed_columns_padded
 from sentence_transformers.multi_vector_encoder.model import MultiVectorEncoder
 from sentence_transformers.multi_vector_encoder.scoring.colbert import _colbert_kd_scores
 from sentence_transformers.util import (
@@ -154,8 +154,7 @@ class MultiVectorDistillKLDivLoss(nn.Module):
         # MultiVectorMask has rewritten attention_mask into the per-row scoring mask.
         query_features = sentence_features[0]
         query_outputs = self.model(query_features, task=query_features.get("task", "query"))
-        queries_embeddings = query_outputs["token_embeddings"]
-        queries_mask = query_outputs["attention_mask"].bool()
+        queries_embeddings, queries_mask = _get_token_embeddings_and_mask(query_outputs)
 
         bs = queries_embeddings.size(0)
         n_ways = len(sentence_features) - 1

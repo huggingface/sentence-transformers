@@ -213,6 +213,14 @@ def test_losses_match_in_train_mode_with_dropout_zeroed(stsb_bert_tiny_model: Se
     assert merged_value.item() == pytest.approx(separate_value.item(), rel=1e-4, abs=1e-5)
 
 
+@pytest.mark.parametrize("mask_features", [{}, {"attention_mask": None}], ids=["missing", "none"])
+def test_merge_maskless_columns_only_at_equal_width(mask_features) -> None:
+    short = {"input_ids": torch.tensor([[1, 2]]), **mask_features}
+    long = {"input_ids": torch.tensor([[3, 4, 5]]), **mask_features}
+    assert merge_feature_batches([short, long]) is None
+    assert merge_feature_batches([short, short]) is not None
+
+
 def test_merge_carries_a_shared_prompt_and_refuses_per_column_prompts() -> None:
     """Pooling with ``include_prompt`` disabled applies one prompt length to the whole batch, so
     only columns sharing the prompt length may share a forward."""

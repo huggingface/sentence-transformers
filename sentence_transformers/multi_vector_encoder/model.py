@@ -34,7 +34,7 @@ from sentence_transformers.util import batch_to_device, load_file_path
 from sentence_transformers.util.kernels import _split_kernel_config
 from sentence_transformers.util.misc import _to_list, import_from_string
 from sentence_transformers.util.similarity import SimilarityFunction
-from sentence_transformers.util.tensor import _tensor_to_numpy, _validate_truncate_dim
+from sentence_transformers.util.tensor import _tensor_to_numpy, _unpad_token_embeddings, _validate_truncate_dim
 
 if TYPE_CHECKING:
     from transformers import KernelConfig
@@ -843,7 +843,8 @@ class MultiVectorEncoder(BaseModel):
             batch_size (int, optional): Batch size for the forward pass. Defaults to 32.
             show_progress_bar (bool, optional): Whether to show a progress bar. Defaults to None (auto).
             output_value (str, optional): ``"token_embeddings"`` (default) returns per-input token
-                embeddings, sliced by the scoring mask. ``None`` returns the raw per-input module
+                embeddings, sliced by the scoring mask when present. Without a mask, all token embeddings are
+                returned, including any padding introduced by the processor. ``None`` returns the raw per-input module
                 output dicts instead: every feature key (``token_embeddings``, ``attention_mask``,
                 and any extra keys custom modules wrote), unsliced and padded to each batch's
                 longest input. With ``None``, pooling and truncation still apply, but
@@ -873,7 +874,7 @@ class MultiVectorEncoder(BaseModel):
             list[Tensor] | list[ndarray] | Tensor | ndarray: By default, a list of per-input 2D tensors of
             shape ``(num_tokens_i, embedding_dim)`` (variable-length) on ``device``, or numpy arrays with
             ``convert_to_numpy=True``. With ``output_value=None``, a list of per-input feature dicts
-            (including each input's real ``attention_mask``). If a single string is passed, the outer list
+            (including the ``attention_mask`` when provided). If a single string is passed, the outer list
             is unwrapped (e.g. a bare 2D tensor for the default).
         """
         if show_progress_bar is None:
@@ -1012,11 +1013,7 @@ class MultiVectorEncoder(BaseModel):
                             item[name] = value[idx] if is_batch_first else value
                         all_embeddings.append(item)
                     continue
-                token_embeddings = features["token_embeddings"]
-                masks = features["attention_mask"].bool()
-                batch_embeddings: list[Tensor] = [
-                    token_embedding[mask] for token_embedding, mask in zip(token_embeddings, masks)
-                ]
+                batch_embeddings = _unpad_token_embeddings(features)
                 if normalize_embeddings:
                     batch_embeddings = [nn.functional.normalize(emb, p=2, dim=-1) for emb in batch_embeddings]
 

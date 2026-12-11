@@ -6,7 +6,7 @@ from typing import Any
 import torch
 from torch import Tensor, nn
 
-from sentence_transformers.base.losses.merged_forward import embed_columns_padded
+from sentence_transformers.base.losses.merged_forward import _get_token_embeddings_and_mask, embed_columns_padded
 from sentence_transformers.multi_vector_encoder.model import MultiVectorEncoder
 from sentence_transformers.util import similarity_fct_name
 
@@ -131,8 +131,7 @@ class MultiVectorMarginMSELoss(nn.Module):
         # MultiVectorMask has rewritten attention_mask into the per-row scoring mask.
         query_features = sentence_features[0]
         query_outputs = self.model(query_features, task=query_features.get("task", "query"))
-        q = query_outputs["token_embeddings"]
-        q_mask = query_outputs["attention_mask"].bool()
+        q, q_mask = _get_token_embeddings_and_mask(query_outputs)
 
         embeddings, masks = embed_columns_padded(
             self.model, sentence_features[1:], self.mini_batch_size, task_default="document"
