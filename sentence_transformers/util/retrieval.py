@@ -21,6 +21,14 @@ if TYPE_CHECKING:
     from sentence_transformers.sentence_transformer.model import SentenceTransformer
 
 
+def _slice_rows(embeddings: Tensor, start: int, end: int) -> Tensor:
+    if isinstance(embeddings, Tensor) and embeddings.is_sparse:
+        # Sparse COO tensors don't support regular slicing.
+        indices = torch.arange(start, min(end, len(embeddings)), device=embeddings.device)
+        return embeddings.index_select(0, indices)
+    return embeddings[start:end]
+
+
 def paraphrase_mining(
     model: SentenceTransformer,
     sentences: list[str],
@@ -119,14 +127,13 @@ def paraphrase_mining_embeddings(
     min_score = float("-inf")
 
     for query_start_idx in range(0, len(embeddings), query_chunk_size):
-        query_embeddings = embeddings[query_start_idx : query_start_idx + query_chunk_size]
+        query_embeddings = _slice_rows(embeddings, query_start_idx, query_start_idx + query_chunk_size)
 
         # Keep each query's top_k across all corpus chunks, so the candidates don't depend on corpus_chunk_size
         scores_top_k_values, scores_top_k_idx = None, None
         for corpus_start_idx in range(0, len(embeddings), corpus_chunk_size):
-            scores = score_function(
-                query_embeddings, embeddings[corpus_start_idx : corpus_start_idx + corpus_chunk_size]
-            ).detach()
+            corpus_embeddings = _slice_rows(embeddings, corpus_start_idx, corpus_start_idx + corpus_chunk_size)
+            scores = score_function(query_embeddings, corpus_embeddings).detach()
             chunk_values, chunk_idx = torch.topk(scores, min(top_k + 1, len(scores[0])), dim=1, largest=True)
             chunk_idx = chunk_idx + corpus_start_idx
 
@@ -218,21 +225,13 @@ def semantic_search(
     # while every query still receives the corpus chunks in order.
     for corpus_start_idx in range(0, len(corpus_embeddings), corpus_chunk_size):
         corpus_end_idx = min(corpus_start_idx + corpus_chunk_size, len(corpus_embeddings))
-        if corpus_embeddings.is_sparse:
-            indices = torch.arange(corpus_start_idx, corpus_end_idx, device=corpus_embeddings.device)
-            corpus_chunk = corpus_embeddings.index_select(0, indices)
-        else:
-            corpus_chunk = corpus_embeddings[corpus_start_idx:corpus_end_idx]
+        corpus_chunk = _slice_rows(corpus_embeddings, corpus_start_idx, corpus_end_idx)
         if normalize_chunks:
             corpus_chunk = normalize_embeddings(_convert_to_batch_tensor(corpus_chunk))
 
         for query_start_idx in range(0, len(query_embeddings), query_chunk_size):
             query_end_idx = min(query_start_idx + query_chunk_size, len(query_embeddings))
-            if query_embeddings.is_sparse:
-                indices = torch.arange(query_start_idx, query_end_idx, device=query_embeddings.device)
-                query_chunk = query_embeddings.index_select(0, indices)
-            else:
-                query_chunk = query_embeddings[query_start_idx:query_end_idx]
+            query_chunk = _slice_rows(query_embeddings, query_start_idx, query_end_idx)
 
             # Compute cosine similarities
             if normalize_chunks:
@@ -312,7 +311,8 @@ def community_detection(
         range(0, len(embeddings), batch_size), desc="Finding clusters", disable=not show_progress_bar
     ):
         # Compute cosine similarity scores
-        cos_scores = embeddings[start_idx : start_idx + batch_size] @ embeddings.T
+        batch = _slice_rows(embeddings, start_idx, start_idx + batch_size)
+        cos_scores = dot_score(batch, embeddings)
 
         top_k_values, _ = cos_scores.topk(k=min_community_size, largest=True)
         large_enough_mask = top_k_values[:, -1] >= threshold
