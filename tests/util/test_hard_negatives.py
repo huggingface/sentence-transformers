@@ -17,6 +17,7 @@ from torch import Tensor
 
 from sentence_transformers import CrossEncoder
 from sentence_transformers.sentence_transformer.model import SentenceTransformer
+from sentence_transformers.sentence_transformer.modules import BoW
 from sentence_transformers.util import cos_sim, mine_hard_negatives, pairwise_cos_sim
 
 pytest.importorskip("datasets", exc_type=ModuleNotFoundError)
@@ -1034,6 +1035,42 @@ def test_cache_respects_prompt(
     # A second, distinct query_prompt must add a new cache file, not reuse the first prompt's.
     assert query_files_a != query_files_b
     assert query_files_a.issubset(query_files_b)
+
+
+@pytest.mark.parametrize(
+    ("prompt_name", "prompt_kwargs", "query"),
+    [
+        ("query", {}, "fruit"),
+        ("search", {"query_prompt_name": "search"}, "fruit"),
+        ("document", {}, "apple pear"),
+        ("index", {"corpus_prompt_name": "index"}, "apple pear"),
+    ],
+)
+def test_cache_respects_registered_prompt(
+    tmp_path: Path, prompt_name: str, prompt_kwargs: dict[str, str], query: str
+) -> None:
+    model = SentenceTransformer(
+        modules=[BoW(["fruit", "apple", "pear"])], prompts={prompt_name: "apple "}, device="cpu"
+    )
+    dataset = Dataset.from_dict({"query": [query], "positive": ["fruit study"]})
+
+    def mine(cache_folder: str | None) -> str:
+        result = mine_hard_negatives(
+            dataset,
+            model,
+            corpus=["apple", "pear"],
+            num_negatives=1,
+            cache_folder=cache_folder,
+            verbose=False,
+            **prompt_kwargs,
+        )
+        return result[0]["negative"]
+
+    first = mine(str(tmp_path))
+    model.prompts[prompt_name] = "pear "
+    expected = mine(None)
+    assert first != expected
+    assert mine(str(tmp_path)) == expected
 
 
 def test_multiple_positives_per_query(

@@ -252,8 +252,8 @@ def mine_hard_negatives(
         cache_folder (str, optional): Directory path for caching embeddings. If provided, the function will save
             ``query_embeddings_{hash}.npy`` and ``corpus_embeddings_{hash}.npy`` under this folder after the first run,
             and on subsequent calls will load from these files if they exist to avoid recomputation. The hashes are
-            computed based on the model name, the query/corpus prompts, and the queries/corpus, so changing the prompt
-            arguments invalidates the cache rather than silently returning embeddings from a different prompt.
+            computed separately for queries and documents using the model name, input texts, and the prompt text
+            selected by ``encode_query`` or ``encode_document``, including prompts registered on the model.
             Defaults to None.
         as_triplets (bool, optional): Deprecated. Use `output_format` instead. Defaults to None.
         margin (float, optional): Deprecated. Use `absolute_margin` or `relative_margin` instead. Defaults to None.
@@ -466,14 +466,20 @@ def mine_hard_negatives(
         os.makedirs(cache_folder, exist_ok=True)
 
         model_name = model.model_card_data.base_model or ""
-        query_hash = hashlib.sha256(
-            repr((model_name, query_prompt, query_prompt_name, queries)).encode(),
-            usedforsecurity=False,
-        ).hexdigest()
-        corpus_hash = hashlib.sha256(
-            repr((model_name, corpus_prompt, corpus_prompt_name, corpus)).encode(),
-            usedforsecurity=False,
-        ).hexdigest()
+
+        def cache_key(texts: list[str], prompt: str | None, prompt_name: str | None, roles: tuple[str, ...]) -> str:
+            key = (model_name, prompt, prompt_name, texts)
+            if prompt is None:
+                # Mirror encode_query and encode_document when no prompt was passed explicitly.
+                name = prompt_name
+                if name is None:
+                    name = next((role for role in roles if role in model.prompts), None)
+                # Even a missing prompt must be distinct from old keys that omitted the resolved text.
+                key += (model._resolve_prompt(None, name),)
+            return hashlib.sha256(repr(key).encode(), usedforsecurity=False).hexdigest()
+
+        query_hash = cache_key(queries, query_prompt, query_prompt_name, ("query",))
+        corpus_hash = cache_key(corpus, corpus_prompt, corpus_prompt_name, ("document", "passage", "corpus"))
 
         query_cache_file = os.path.join(cache_folder, f"query_embeddings_{query_hash}.npy")
         corpus_cache_file = os.path.join(cache_folder, f"corpus_embeddings_{corpus_hash}.npy")
