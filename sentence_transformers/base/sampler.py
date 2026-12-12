@@ -659,7 +659,9 @@ class NoDuplicatesBatchSampler(DefaultBatchSampler):
                 current_position = next_position
 
             if not full_batch:
-                # NOTE: some indices might still have been ignored here
+                # Each deferred row shares a key with this batch. A later batch can take at most one row per fixed key.
+                if self.drop_last and self._row_hashes is not None and len(batch_values) < self.batch_size:
+                    return
                 if not self.drop_last:
                     yield batch_indices
 
