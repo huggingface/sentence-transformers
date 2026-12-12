@@ -206,28 +206,50 @@ def test_missing_positives(always_rerank_positives: bool, at_k: int) -> None:
 
 
 @pytest.mark.parametrize("always_rerank_positives", [False, True])
-def test_repeated_hit_does_not_replace_missing_positive(always_rerank_positives: bool) -> None:
-    samples = [{"query": "q", "positive": ["A", "B"], "documents": ["X", "A", "A"]}]
+@pytest.mark.parametrize(
+    ("positive", "documents", "at_k", "filtered_docs", "forced_docs", "base_scores"),
+    [
+        (["A", "B"], ["X", "A", "A"], 10, ["X", "A"], ["A", "B", "X"], (0.25, 0.5, 1 / (1 + log2(3)))),
+        (["A", "B"], ["A", "A", "B"], 2, ["A", "B"], ["A", "B"], (1.0, 1.0, 1.0)),
+        (["A", "A"], ["A", "A", "A"], 2, ["A", "A"], ["A", "A"], (1.0, 1.0, 1.0)),
+        (["A", "B"], ["X", "X", "A", "A"], 2, ["X", "X", "A"], ["A", "B", "X", "X"], (1 / 6, 0.0, 0.0)),
+    ],
+    ids=["missing-positive", "move-into-top-k", "repeated-annotation", "repeated-negative"],
+)
+def test_repeated_positive_hits(
+    positive: list[str],
+    documents: list[str],
+    at_k: int,
+    filtered_docs: list[str],
+    forced_docs: list[str],
+    base_scores: tuple[float, float, float],
+    always_rerank_positives: bool,
+) -> None:
+    samples = [{"query": "q", "positive": positive, "documents": documents}]
     scores = {"A": 2.0, "B": 1.0, "X": 0.0}
     model = Mock()
     model.predict.side_effect = lambda pairs, **kwargs: np.array([scores[doc] for _, doc in pairs])
 
-    results = CrossEncoderRerankingEvaluator(samples, always_rerank_positives=always_rerank_positives)(model)
-
-    discount = 1 / log2(3)
-    assert results == pytest.approx(
-        {
-            "base_map": 0.25,
-            "base_ndcg@10": discount / (1 + discount),
-            "base_mrr@10": 0.5,
-            "map": 1.0 if always_rerank_positives else 0.5,
-            "ndcg@10": 1.0 if always_rerank_positives else 1 / (1 + discount),
-            "mrr@10": 1.0,
-        }
+    results = CrossEncoderRerankingEvaluator(samples, always_rerank_positives=always_rerank_positives, at_k=at_k)(
+        model
     )
-    expected_docs = ["A", "B", "X"] if always_rerank_positives else ["X", "A"]
+
+    expected_docs = forced_docs if always_rerank_positives else filtered_docs
     model.predict.assert_called_once()
     assert model.predict.call_args.args[0] == [["q", doc] for doc in expected_docs]
+
+    base_map, base_mrr, base_ndcg = base_scores
+    missing_b = "B" in positive and "B" not in expected_docs
+    assert results == pytest.approx(
+        {
+            "base_map": base_map,
+            f"base_mrr@{at_k}": base_mrr,
+            f"base_ndcg@{at_k}": base_ndcg,
+            "map": 0.5 if missing_b else 1.0,
+            f"mrr@{at_k}": 1.0,
+            f"ndcg@{at_k}": 1 / (1 + 1 / log2(3)) if missing_b else 1.0,
+        }
+    )
 
 
 @pytest.mark.parametrize("num_positives", [1, 3])

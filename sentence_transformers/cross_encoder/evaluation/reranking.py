@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import logging
+from collections import Counter
 from typing import TYPE_CHECKING
 
 import numpy as np
@@ -45,9 +46,11 @@ class CrossEncoderRerankingEvaluator(BaseEvaluator):
             - 'negative' (optional): A list of negative (irrelevant) documents. Mutually exclusive with 'documents'.
             - 'documents' (optional): A list of all documents, including the positive ones. This list is assumed to be
               ranked by similarity, with the most similar documents first. Mutually exclusive with 'negative'.
-              Each string in ``positive`` matches one occurrence of the same text in ``documents``, in rank order.
-              Extra copies of positive texts are removed before applying ``at_k`` and reranking.
-        at_k (int, optional): Only consider the top k most similar documents to each query for the evaluation. Defaults to 10.
+              Each string in ``positive`` matches at most one occurrence of the same text in retrieval order.
+              Extra matches are removed before computing the baseline and reranking, so later documents move up.
+              Repeated negatives are kept.
+        at_k (int, optional): Cutoff for MRR and NDCG in each ranking. It does not limit the documents passed to
+            the model or used to compute MAP. Defaults to 10.
         always_rerank_positives (bool): If True, always evaluate with all positives included. If False, only include
             the positives that are already in the documents list. Always set to True if your ``samples`` contain ``negative``
             instead of ``documents``. When using ``documents``, setting this to True will result in a more useful evaluation
@@ -183,15 +186,19 @@ class CrossEncoderRerankingEvaluator(BaseEvaluator):
             documents = instance.get("documents", None)
 
             if documents is not None:
-                remaining_positives = list(positive)
+                remaining_positives = Counter(doc for doc in positive if isinstance(doc, str))
                 docs = []
                 base_is_relevant = []
                 for doc in documents:
-                    relevant = doc in positive
-                    if relevant and isinstance(doc, str):
-                        if doc not in remaining_positives:
-                            continue
-                        remaining_positives.remove(doc)
+                    if not isinstance(doc, str):
+                        relevant = doc in positive
+                    elif doc not in remaining_positives:
+                        relevant = False
+                    elif remaining_positives[doc] == 0:
+                        continue
+                    else:
+                        remaining_positives[doc] -= 1
+                        relevant = True
                     docs.append(doc)
                     base_is_relevant.append(int(relevant))
 
