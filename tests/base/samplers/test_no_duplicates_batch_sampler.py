@@ -5,12 +5,13 @@ import io
 import logging
 import random
 import wave
+from itertools import combinations
 
 import numpy as np
 import pytest
 import torch
 from packaging.version import parse as parse_version
-from torch.utils.data import ConcatDataset
+from torch.utils.data import ConcatDataset, DataLoader
 
 import sentence_transformers.base.sampler as sampler_module
 from sentence_transformers.base.sampler import NoDuplicatesBatchSampler, ProportionalBatchSampler, _sample_value_str
@@ -381,6 +382,168 @@ def test_no_duplicates_batch_sampler_caps_resample_passes(caplog) -> None:
     assert len(batches) == 1 + sampler_module._MAX_RESAMPLE_PASSES
     assert all(len(batch) == 4 for batch in batches)
     assert f"yielded only {len(batches)} of the expected {len(sampler)} batches" in caplog.text
+
+
+class _UnprunedSampler(NoDuplicatesBatchSampler):
+    """Preserve the original greedy order and scan every leftover batch."""
+
+    def _iter_one_pass(self, get_sample_values, has_overlap):
+        order = torch.randperm(len(self.dataset), generator=self.generator, dtype=torch.int32)
+        pending = dict.fromkeys(order.tolist())
+        while pending:
+            batch = []
+            keys = set()
+            for i in pending:
+                values = get_sample_values(i)
+                if keys.isdisjoint(values):
+                    batch.append(i)
+                    keys.update(values)
+                    if len(batch) == self.batch_size:
+                        break
+            for i in batch:
+                del pending[i]
+            if len(batch) == self.batch_size or not self.drop_last:
+                yield batch
+
+
+def _samplers(dataset, batch_size, drop_last, hashed=True, **kwargs):
+    if hashed and not is_xxhash_available():
+        pytest.skip("xxhash not installed")
+    return [
+        cls(
+            dataset,
+            batch_size,
+            drop_last,
+            generator=torch.Generator(),
+            seed=42,
+            precompute_hashes=hashed,
+            precompute_num_proc=PRECOMPUTE_NUM_PROC,
+            **kwargs,
+        )
+        for cls in (NoDuplicatesBatchSampler, _UnprunedSampler)
+    ]
+
+
+def _check_epoch(actual, reference):
+    batches = list(actual)
+    assert batches == list(reference)
+    assert torch.equal(actual.generator.get_state(), reference.generator.get_state())
+    return batches
+
+
+@pytest.mark.parametrize("n", range(1, 6))
+@pytest.mark.parametrize("drop_last", [False, True])
+def test_all_small_conflict_graphs(n: int, drop_last: bool) -> None:
+    # Assign a shared key to each edge and pad each row with its own private key.
+    edges = list(combinations(range(n), 2))
+    dataset = Dataset.from_dict({"id": list(range(n))})
+    for size in range(1, n + 2):
+        actual, reference = _samplers(dataset, size, drop_last)
+        for mask in range(1 << len(edges)):
+            keys = np.repeat(np.arange(n, dtype=np.int64)[:, None], max(1, n - 1), axis=1)
+            for bit, (i, j) in enumerate(edges):
+                if mask & (1 << bit):
+                    keys[i, j - 1] = keys[j, i] = n + bit
+            actual._row_hashes = reference._row_hashes = keys
+            _check_epoch(actual, reference)
+
+
+@pytest.mark.parametrize("drop_last", [False, True])
+def test_identical_rows_skip_only_the_unusable_tail(drop_last: bool) -> None:
+    dataset = Dataset.from_dict({"text": ["shared"] * 12})
+    actual, reference = _samplers(dataset, 3, drop_last)
+    batches = _check_epoch(actual, reference)
+    assert len(batches) == (0 if drop_last else len(dataset))
+
+    # Count reads so this test fails if the optimization disappears.
+    reads = []
+
+    def read(i):
+        reads.append(i)
+        return actual._row_hashes[i]
+
+    list(actual._iter_one_pass(read, lambda row, keys: not keys.isdisjoint(row)))
+    assert len(reads) == (12 if drop_last else sum(range(1, 13)))
+
+
+def test_an_incomplete_batch_can_leave_a_full_batch() -> None:
+    # The first row blocks both other rows, but those two rows can go together.
+    first, left, right = torch.randperm(3, generator=torch.Generator().manual_seed(42), dtype=torch.int32).tolist()
+    rows = [None] * 3
+    rows[first] = {"a": "x", "b": "y"}
+    rows[left] = {"a": "x", "b": "u"}
+    rows[right] = {"a": "v", "b": "y"}
+    dataset = Dataset.from_list(rows)
+    assert _check_epoch(*_samplers(dataset, 2, False)) == [[first], [left, right]]
+    assert _check_epoch(*_samplers(dataset, 2, True)) == [[left, right]]
+
+
+@pytest.mark.parametrize("drop_last", [False, True])
+def test_rows_without_keys(drop_last: bool) -> None:
+    dataset = Dataset.from_dict({"dataset_name": ["ignored"] * 7})
+    batches = _check_epoch(*_samplers(dataset, 3, drop_last))
+    assert list(map(len, batches)) == ([3, 3] if drop_last else [3, 3, 1])
+
+
+def test_empty_string_is_a_shared_key() -> None:
+    dataset = Dataset.from_dict({"anchor": ["", "b", ""], "positive": ["a", "", "c"]})
+    assert _check_epoch(*_samplers(dataset, 2, True)) == []
+
+
+def test_unhashed_rows_can_change_between_scans() -> None:
+    def dataset():
+        seen = set()
+
+        def transform(batch):
+            values = [i if i in seen else -1 for i in batch["id"]]
+            seen.update(batch["id"])
+            return {"value": values}
+
+        return Dataset.from_dict({"id": list(range(3))}).with_transform(transform)
+
+    # Each row has the same value on its first read and a distinct value on its next read.
+    actual, reference = _samplers(dataset(), 2, True, hashed=False)
+    reference.dataset = dataset()
+    order = torch.randperm(3, generator=torch.Generator().manual_seed(42), dtype=torch.int32)
+    assert _check_epoch(actual, reference) == [order[1:].tolist()]
+
+
+def test_short_pass_still_uses_the_resampling_budget() -> None:
+    # Only one full batch fits per pass. The advertised length exceeds the pass budget.
+    dataset = Dataset.from_dict({"text": ["rare"] + ["common"] * 9})
+    actual, reference = _samplers(dataset, 2, True)
+    batches = _check_epoch(actual, reference)
+    assert len(batches) == 1 + sampler_module._MAX_RESAMPLE_PASSES < len(actual)
+    assert all(0 in batch for batch in batches)
+    generator = torch.Generator().manual_seed(42)
+    for _ in range(1 + sampler_module._MAX_RESAMPLE_PASSES):
+        torch.randperm(len(dataset), generator=generator, dtype=torch.int32)
+    assert torch.equal(actual.generator.get_state(), generator.get_state())
+
+
+@pytest.mark.parametrize("hashed", [False, True])
+@pytest.mark.parametrize("drop_last", [False, True])
+def test_dataloader_replays_multicolumn_epochs(hashed: bool, drop_last: bool) -> None:
+    dataset = Dataset.from_dict(
+        {
+            "id": list(range(16)),
+            "anchor": ["x", "y", "z", "x"] * 4,
+            "positive": ["a", "x", "c", "d"] * 4,
+            "negative": ["c", "e", "b", "d"] * 4,
+        }
+    )
+    actual, reference = _samplers(dataset, 2, drop_last, hashed, valid_label_columns=["id"])
+    loaders = [
+        DataLoader(dataset, batch_sampler=sampler, generator=torch.Generator().manual_seed(7))
+        for sampler in (actual, reference)
+    ]
+    for epoch in (0, 1, 3, 0):
+        actual.set_epoch(epoch)
+        reference.set_epoch(epoch)
+        left, right = [[batch["id"].tolist() for batch in loader] for loader in loaders]
+        assert left == right
+        assert torch.equal(actual.generator.get_state(), reference.generator.get_state())
+        assert torch.equal(loaders[0].generator.get_state(), loaders[1].generator.get_state())
 
 
 @pytest.mark.skipif(not is_xxhash_available(), reason="xxhash not installed")
