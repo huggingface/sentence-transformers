@@ -240,6 +240,19 @@ def test_paraphrase_mining_embeddings_preserves_score_buffer() -> None:
     torch.testing.assert_close(scores, original_scores)
 
 
+def test_paraphrase_mining_sparse_chunks() -> None:
+    embeddings = torch.tensor([[1.0, 0.0], [0.0, 1.0], [1.0, 1.0], [1.0, 0.0]])
+    pairs = paraphrase_mining_embeddings(embeddings.to_sparse(), query_chunk_size=2, corpus_chunk_size=3)
+    expected = paraphrase_mining_embeddings(embeddings)
+    assert {(i, j): score for score, i, j in pairs} == pytest.approx({(i, j): score for score, i, j in expected})
+
+
+def test_community_detection_sparse_batches() -> None:
+    embeddings = torch.tensor([[1.0, 0.0], [0.0, 1.0], [1.0, 0.0], [0.0, 1.0]])
+    communities = community_detection(embeddings.to_sparse(), min_community_size=2, batch_size=2)
+    assert communities == community_detection(embeddings, min_community_size=2)
+
+
 def test_community_detection_two_clear_communities():
     """Test case with two clear communities."""
     embeddings = torch.tensor(
