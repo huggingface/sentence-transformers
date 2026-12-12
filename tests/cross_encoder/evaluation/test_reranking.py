@@ -247,3 +247,26 @@ def test_zero_cutoff(documents: list[str]) -> None:
         assert results[f"{prefix}map"] == pytest.approx(1 / (2 * len(documents)))
         assert results[f"{prefix}mrr@0"] == 0.0
         assert results[f"{prefix}ndcg@0"] == 0.0
+
+
+@pytest.mark.parametrize("unranked_first", [False, True])
+def test_model_card_delta_mixed_formats(unranked_first: bool) -> None:
+    # The base_* metrics only cover samples with "documents", so the model card delta must compare
+    # against the reranked scores of those same samples, not against samples without a first-stage ranking.
+    ranked = {"query": "q1", "positive": ["r1"], "documents": ["r1", "n1"]}
+    unranked = {"query": "q2", "positive": ["r2"], "negative": ["n2"]}
+    samples = [unranked, ranked] if unranked_first else [ranked, unranked]
+    scores = {"r1": 2.0, "n1": 1.0, "r2": 1.0, "n2": 2.0}
+    model = Mock()
+    model.predict.side_effect = lambda pairs, **kwargs: np.array([scores[doc] for _, doc in pairs])
+
+    results = CrossEncoderRerankingEvaluator(samples, at_k=1, always_rerank_positives=False)(model)
+
+    assert results["mrr@1"] == pytest.approx(0.5)
+    assert results["base_mrr@1"] == pytest.approx(1.0)
+    model_card_metrics = model.model_card_data.set_evaluation_metrics.call_args.args[1]
+    # The ranked query's order is unchanged by reranking, so the delta must be zero rather than -0.5
+    assert model_card_metrics["mrr@1"] == "0.5000 (+0.0000)"
+    assert model_card_metrics["ndcg@1"] == "0.5000 (+0.0000)"
+    # MAP still credits the unranked query (positive at rank 2), but it has no baseline, so it is excluded from the delta
+    assert model_card_metrics["map"] == "0.7500 (+0.0000)"

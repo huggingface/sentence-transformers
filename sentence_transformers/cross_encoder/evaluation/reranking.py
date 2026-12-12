@@ -154,6 +154,8 @@ class CrossEncoderRerankingEvaluator(BaseEvaluator):
         base_ap_scores = []
         num_positives = []
         num_negatives = []
+        # Whether each sample has a first-stage ranking ("documents"), i.e. contributes to the base_* metrics
+        has_baseline = []
 
         all_pairs = []  # flat list of [query, doc] pairs for model.predict()
         sample_metadata = []
@@ -198,6 +200,7 @@ class CrossEncoderRerankingEvaluator(BaseEvaluator):
                 docs = positive + negative
                 is_relevant = [1] * len(positive) + [0] * len(negative)
 
+            has_baseline.append(documents is not None)
             num_positives.append(len(positive))
             num_negatives.append(len(is_relevant) - sum(is_relevant))
 
@@ -274,10 +277,16 @@ class CrossEncoderRerankingEvaluator(BaseEvaluator):
             logger.info(f"MRR@{self.at_k}:  {mean_base_mrr * 100:.2f} -> {mean_mrr * 100:.2f}")
             logger.info(f"NDCG@{self.at_k}: {mean_base_ndcg * 100:.2f} -> {mean_ndcg * 100:.2f}")
 
+            # The base_* metrics only cover samples with a first-stage ranking ("documents"), so compute the
+            # model card delta against the reranked scores of those same samples rather than of all samples.
+            has_baseline_mask = np.array(has_baseline, dtype=bool)
+            comparable_mrr = np.mean(np.array(all_mrr_scores)[has_baseline_mask])
+            comparable_ndcg = np.mean(np.array(all_ndcg_scores)[has_baseline_mask])
+            comparable_ap = np.mean(np.array(all_ap_scores)[has_baseline_mask])
             model_card_metrics = {
-                "map": f"{mean_ap:.4f} ({mean_ap - mean_base_ap:+.4f})",
-                f"mrr@{self.at_k}": f"{mean_mrr:.4f} ({mean_mrr - mean_base_mrr:+.4f})",
-                f"ndcg@{self.at_k}": f"{mean_ndcg:.4f} ({mean_ndcg - mean_base_ndcg:+.4f})",
+                "map": f"{mean_ap:.4f} ({comparable_ap - mean_base_ap:+.4f})",
+                f"mrr@{self.at_k}": f"{mean_mrr:.4f} ({comparable_mrr - mean_base_mrr:+.4f})",
+                f"ndcg@{self.at_k}": f"{mean_ndcg:.4f} ({comparable_ndcg - mean_base_ndcg:+.4f})",
             }
             metrics.update(base_metrics)
         else:
