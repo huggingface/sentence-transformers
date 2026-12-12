@@ -53,6 +53,14 @@ def test_contrastive_loss_does_not_warn_for_binary_labels() -> None:
     assert torch.isfinite(value)
 
 
+def test_contrastive_loss_accepts_bool_labels() -> None:
+    # A boolean label column (e.g. "is_duplicate") is collated into a bool tensor
+    expected = ContrastiveLoss(_EchoModel())(_features(), torch.tensor([1, 0]))
+    value = ContrastiveLoss(_EchoModel())(_features(), torch.tensor([True, False]))
+
+    torch.testing.assert_close(value, expected)
+
+
 def test_contrastive_loss_only_checks_the_first_batch() -> None:
     # The label check runs once, on the first forward, to avoid a per-step device sync. Non-binary
     # labels that first appear in a later batch are therefore not flagged (labels are fixed per run).

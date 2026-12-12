@@ -68,6 +68,17 @@ def _explicit_cosent_loss(loss_fn, embeddings, labels):
     return torch.logsumexp(torch.stack(terms), dim=0) + scores.sum() * 0
 
 
+def test_angle_loss_accepts_bool_labels_with_negatives(dummy_model) -> None:
+    torch.manual_seed(0)
+    embeddings = [torch.randn(4, 8) for _ in range(3)]
+    loss = AnglELoss(dummy_model)
+
+    expected = loss.compute_loss_from_embeddings(embeddings, torch.tensor([1, 0, 1, 0]))
+    value = loss.compute_loss_from_embeddings(embeddings, torch.tensor([True, False, True, False]))
+
+    torch.testing.assert_close(value, expected)
+
+
 @pytest.mark.parametrize("loss_class", [CoSENTLoss, AnglELoss, SparseCoSENTLoss, SparseAnglELoss])
 @pytest.mark.parametrize("label_shape", [(0,), (2,), (4,), (3, 3)])
 def test_cosent_rejects_mismatched_label_counts(dummy_model, loss_class, label_shape):
