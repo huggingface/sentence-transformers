@@ -16,6 +16,8 @@ from sentence_transformers.util.similarity import (
     manhattan_sim,
     maxsim,
     maxsim_pairwise,
+    mean_maxsim,
+    mean_maxsim_pairwise,
     pairwise_angle_sim,
     pairwise_cos_sim,
     pairwise_dot_score,
@@ -819,6 +821,21 @@ def test_maxsim_pairwise_half_precision_accumulates_in_float32() -> None:
     list_scores = maxsim_pairwise(list(queries.unbind(0)), list(documents.unbind(0)))
     assert list_scores.dtype == torch.float32
     assert torch.allclose(list_scores, reference, atol=0.05)
+
+
+@pytest.mark.parametrize("score_fn", [maxsim, maxsim_pairwise, mean_maxsim, mean_maxsim_pairwise])
+@pytest.mark.parametrize("numpy_first", [False, True])
+def test_maxsim_mixed_bfloat16_and_numpy(score_fn, numpy_first: bool) -> None:
+    # A bf16 encoder returns bf16 tensors, but convert_to_numpy=True produces float32 arrays.
+    tensors = torch.tensor([[[1.0, 0.0], [0.0, 1.0]], [[1.0, 1.0], [1.0, 0.0]]], dtype=torch.bfloat16)
+    arrays = np.array([[[0.999, 0.0], [0.0, 0.5]], [[0.2, 0.7], [0.9, 0.1]]], dtype=np.float32)
+    a, b = (arrays, tensors) if numpy_first else (tensors, arrays)
+    mask = torch.tensor([[True, True], [True, False]])
+
+    expected = score_fn(torch.as_tensor(a).float(), torch.as_tensor(b).float(), a_mask=mask, b_mask=mask)
+    actual = score_fn(a, b, a_mask=mask, b_mask=mask, chunk_elements=1)
+
+    torch.testing.assert_close(actual, expected)
 
 
 def test_maxsim_fully_masked_document_scores_sentinel(caplog) -> None:

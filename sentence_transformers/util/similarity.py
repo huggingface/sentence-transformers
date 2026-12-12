@@ -492,6 +492,15 @@ def _maxsim(
     return scores
 
 
+def _maxsim_token_scores(equation: str, a: Tensor, b: Tensor) -> Tensor:
+    # A bf16 encoder can return bf16 tensors for queries but float32 NumPy arrays for documents.
+    # einsum needs a common dtype. Promote only the chunks being scored.
+    if a.dtype != b.dtype:
+        dtype = torch.promote_types(a.dtype, b.dtype)
+        a, b = a.to(dtype), b.to(dtype)
+    return torch.einsum(equation, a, b)
+
+
 def _maxsim_score_documents(a: Tensor, b: Tensor, a_mask: Tensor | None, b_mask: Tensor | None) -> Tensor:
     """Score one chunk of documents against every query, returned as ``(a_batch, b_batch)`` float32.
     Pulled out of :func:`maxsim` so the chunk loop stays readable. Reducing the chunk all the way down
@@ -508,7 +517,7 @@ def _maxsim_score_documents(a: Tensor, b: Tensor, a_mask: Tensor | None, b_mask:
         return _fill_empty_document_scores(
             torch.zeros(a.shape[0], b.shape[0], dtype=torch.float32, device=b.device), empty
         )
-    scores = torch.einsum("ash,bth->abst", a, b)
+    scores = _maxsim_token_scores("ash,bth->abst", a, b)
     # Documents reduced with max, so masked (padding) tokens are sent to the dtype minimum: multiplying
     # by 0 would let a padding token win the max over a genuinely negative similarity, and a finite fill
     # (e.g. _EMPTY_DOCUMENT_SCORE, a final-score sentinel) could still be undercut by unnormalized real
@@ -723,7 +732,7 @@ def _maxsim_score_pairs(a: Tensor, b: Tensor, a_mask: Tensor | None, b_mask: Ten
         # Every document is zero-width, nothing to take the max over.
         empty = torch.ones(b.shape[0], dtype=torch.bool, device=b.device)
         return _fill_empty_document_scores(torch.zeros(b.shape[0], dtype=torch.float32, device=b.device), empty)
-    scores = torch.einsum("bsh,bth->bst", a, b)
+    scores = _maxsim_token_scores("bsh,bth->bst", a, b)
     # Documents reduced with max (mask to dtype min so padding never wins, see
     # :func:`_maxsim_score_documents`). Queries reduced with sum (mask to 0). Filled in place: a copy
     # here doubles the largest live tensor.
