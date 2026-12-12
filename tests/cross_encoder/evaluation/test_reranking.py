@@ -205,6 +205,31 @@ def test_missing_positives(always_rerank_positives: bool, at_k: int) -> None:
     assert model.predict.call_args.args[0] == [["q", doc] for doc in expected_docs]
 
 
+@pytest.mark.parametrize("always_rerank_positives", [False, True])
+def test_repeated_hit_does_not_replace_missing_positive(always_rerank_positives: bool) -> None:
+    samples = [{"query": "q", "positive": ["A", "B"], "documents": ["X", "A", "A"]}]
+    scores = {"A": 2.0, "B": 1.0, "X": 0.0}
+    model = Mock()
+    model.predict.side_effect = lambda pairs, **kwargs: np.array([scores[doc] for _, doc in pairs])
+
+    results = CrossEncoderRerankingEvaluator(samples, always_rerank_positives=always_rerank_positives)(model)
+
+    discount = 1 / log2(3)
+    assert results == pytest.approx(
+        {
+            "base_map": 0.25,
+            "base_ndcg@10": discount / (1 + discount),
+            "base_mrr@10": 0.5,
+            "map": 1.0 if always_rerank_positives else 0.5,
+            "ndcg@10": 1.0 if always_rerank_positives else 1 / (1 + discount),
+            "mrr@10": 1.0,
+        }
+    )
+    expected_docs = ["A", "B", "X"] if always_rerank_positives else ["X", "A"]
+    model.predict.assert_called_once()
+    assert model.predict.call_args.args[0] == [["q", doc] for doc in expected_docs]
+
+
 @pytest.mark.parametrize("num_positives", [1, 3])
 @pytest.mark.parametrize("documents", [["p1"], ["p1", "n1", "n2"]])
 def test_unchanged_ranking(num_positives: int, documents: list[str]) -> None:

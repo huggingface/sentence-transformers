@@ -45,6 +45,8 @@ class CrossEncoderRerankingEvaluator(BaseEvaluator):
             - 'negative' (optional): A list of negative (irrelevant) documents. Mutually exclusive with 'documents'.
             - 'documents' (optional): A list of all documents, including the positive ones. This list is assumed to be
               ranked by similarity, with the most similar documents first. Mutually exclusive with 'negative'.
+              Each string in ``positive`` matches one occurrence of the same text in ``documents``, in rank order.
+              Extra copies of positive texts are removed before applying ``at_k`` and reranking.
         at_k (int, optional): Only consider the top k most similar documents to each query for the evaluation. Defaults to 10.
         always_rerank_positives (bool): If True, always evaluate with all positives included. If False, only include
             the positives that are already in the documents list. Always set to True if your ``samples`` contain ``negative``
@@ -181,18 +183,28 @@ class CrossEncoderRerankingEvaluator(BaseEvaluator):
             documents = instance.get("documents", None)
 
             if documents is not None:
-                base_is_relevant = [int(sample in positive) for sample in documents]
-                base_pred_scores = np.arange(len(documents), 0, -1)
+                remaining_positives = list(positive)
+                docs = []
+                base_is_relevant = []
+                for doc in documents:
+                    relevant = doc in positive
+                    if relevant and isinstance(doc, str):
+                        if doc not in remaining_positives:
+                            continue
+                        remaining_positives.remove(doc)
+                    docs.append(doc)
+                    base_is_relevant.append(int(relevant))
+
+                base_pred_scores = np.arange(len(docs), 0, -1)
                 base_mrr, base_ndcg, base_ap = self.compute_metrics(base_is_relevant, base_pred_scores, len(positive))
                 base_mrr_scores.append(base_mrr)
                 base_ndcg_scores.append(base_ndcg)
                 base_ap_scores.append(base_ap)
 
                 if self.always_rerank_positives:
-                    docs = positive + [doc for doc in documents if doc not in positive]
+                    docs = positive + [doc for doc, relevant in zip(docs, base_is_relevant) if not relevant]
                     is_relevant = [1] * len(positive) + [0] * (len(docs) - len(positive))
                 else:
-                    docs = documents
                     is_relevant = base_is_relevant
             else:
                 docs = positive + negative
