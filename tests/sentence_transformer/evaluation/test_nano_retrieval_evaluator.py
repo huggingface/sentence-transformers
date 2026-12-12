@@ -11,6 +11,7 @@ from sentence_transformers.multi_vector_encoder.evaluation import MultiVectorNan
 from sentence_transformers.multi_vector_encoder.modules import HierarchicalTokenPooling
 from sentence_transformers.sentence_transformer.evaluation import NanoRetrievalEvaluator
 from sentence_transformers.sparse_encoder.evaluation import SparseNanoRetrievalEvaluator
+from sentence_transformers.util import cos_sim, dot_score
 from tests.sentence_transformer.evaluation.test_nanobeir_evaluator import LocalNanoBEIREvaluator
 
 
@@ -144,6 +145,21 @@ def test_nano_retrieval_main_score_function(
     assert evaluator.score_function_names == [main_score_function]
     assert all(part.score_function_names == [main_score_function] for part in evaluator.evaluators)
     assert metrics["sequential_score"] == metrics[evaluator.primary_metric]
+
+
+def test_nano_retrieval_selects_custom_main_score_function(nano_datasets, word_embeddings_model):
+    evaluator = NanoRetrievalEvaluator(
+        nano_datasets.dataset_id,
+        score_functions={"cosine": cos_sim, "custom-dot": dot_score},
+        main_score_function="custom-dot",
+        ndcg_at_k=[1],
+        write_csv=False,
+    )
+    metrics = SequentialEvaluator([evaluator])(word_embeddings_model)
+
+    assert evaluator.primary_metric == "custom-nano_mean_custom-dot_ndcg@1"
+    assert metrics["sequential_score"] == metrics[evaluator.primary_metric]
+    assert "custom-nano_mean_cosine_ndcg@1" in metrics
 
 
 @pytest.mark.parametrize(

@@ -11,6 +11,8 @@ from tqdm import tqdm
 from sentence_transformers.base.evaluation.evaluator import BaseEvaluator
 from sentence_transformers.sentence_transformer.evaluation.information_retrieval import (
     InformationRetrievalEvaluator,
+    _resolve_main_score_function,
+    _score_function_name,
 )
 from sentence_transformers.util import is_datasets_available
 from sentence_transformers.util.similarity import SimilarityFunction
@@ -207,7 +209,7 @@ class NanoRetrievalEvaluator(BaseEvaluator):
         self.score_functions = score_functions
         self.score_function_names = sorted(list(self.score_functions.keys())) if score_functions else []
         self._score_functions_from_model = score_functions is None
-        self.main_score_function = SimilarityFunction(main_score_function) if main_score_function else None
+        self.main_score_function = _resolve_main_score_function(main_score_function, score_functions)
         self.truncate_dim = truncate_dim
         self.name = self._get_aggregate_name()
 
@@ -320,7 +322,8 @@ class NanoRetrievalEvaluator(BaseEvaluator):
                 )[0]
                 self.primary_metric = f"{score_function}_ndcg@{max(self.ndcg_at_k)}"
             else:
-                self.primary_metric = f"{self.main_score_function.value}_ndcg@{max(self.ndcg_at_k)}"
+                name = _score_function_name(self.main_score_function)
+                self.primary_metric = f"{name}_ndcg@{max(self.ndcg_at_k)}"
 
         avg_queries = np.mean([len(evaluator.queries) for evaluator in self.evaluators])
         avg_corpus = np.mean([len(evaluator.corpus) for evaluator in self.evaluators])

@@ -185,6 +185,24 @@ def test_main_score_function_is_evaluated(test_data, stsb_bert_tiny_model: Sente
     assert isinstance(results[ir_evaluator.primary_metric], float)
 
 
+def test_custom_main_score_function_selects_primary_metric(test_data, mock_model):
+    queries, corpus, relevant_docs = test_data
+    evaluator = InformationRetrievalEvaluator(
+        queries=queries,
+        corpus=corpus,
+        relevant_docs=relevant_docs,
+        score_functions={"cosine": cos_sim, "negative-cosine": lambda a, b: -cos_sim(a, b)},
+        main_score_function="negative-cosine",
+        ndcg_at_k=[1],
+        write_csv=False,
+    )
+    metrics = evaluator(mock_model)
+
+    assert evaluator.primary_metric == "negative-cosine_ndcg@1"
+    assert metrics[evaluator.primary_metric] == 0.0
+    assert metrics["cosine_ndcg@1"] == 1.0
+
+
 def test_metrics_are_independent_of_corpus_chunk_size(stsb_bert_tiny_model: SentenceTransformer):
     """Duplicate documents produce exact score ties: breaking them by corpus_id keeps every metric
     identical across corpus_chunk_size values."""
