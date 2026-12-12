@@ -22,7 +22,7 @@ def _reference_loss(embeddings, labels, distance_metric, margin):
     if not losses:
         return embeddings.sum() * 0
     losses = torch.stack(losses)
-    return losses.sum() / ((losses > 1e-16).sum() + 1e-16)
+    return losses.sum() / max((losses > 1e-16).sum().item(), 1)
 
 
 @pytest.mark.parametrize(
@@ -85,3 +85,16 @@ def test_batch_all_retains_gradient_at_zero_hinge():
 
     torch.testing.assert_close(loss, torch.tensor(4 / 3))
     torch.testing.assert_close(embeddings.grad, torch.tensor([[0.0], [5 / 3], [-7 / 3], [2 / 3]]))
+
+
+@pytest.mark.parametrize("dtype", [torch.float16, torch.float32])
+def test_batch_all_zero_loss_does_not_amplify_hinge_gradient(dtype):
+    # Only (anchor=1, positive=0, negative=2) is at the margin (2 - 7 + 5 = 0). All other triplets are easy.
+    embeddings = torch.tensor([[0.0], [2.0], [9.0], [10.0]], dtype=dtype, requires_grad=True)
+    labels = torch.tensor([0, 0, 1, 1])
+
+    loss = BatchAllTripletLoss(nn.Identity()).compute_loss_from_embeddings([embeddings], labels)
+    loss.backward()
+
+    assert loss.item() == 0.0
+    torch.testing.assert_close(embeddings.grad, torch.tensor([[-1.0], [2.0], [-1.0], [0.0]], dtype=dtype))
