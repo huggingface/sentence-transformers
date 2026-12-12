@@ -241,7 +241,7 @@ def save_to_hub_args_decorator(func):
 
         # If positional args are used, adjust for the new "token" keyword argument
         if len(args) >= 2:
-            args = (*args[:2], None, *args[2:])
+            args = (*args[:2], kwargs.pop("token", None), *args[2:])
 
         return func(self, *args, **kwargs)
 

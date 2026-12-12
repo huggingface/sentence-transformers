@@ -467,3 +467,31 @@ class TestSaveToHubArgsDecorator:
 
         args, _ = func(None, "repo")
         assert args == ("repo",)
+
+    def test_positional_organization_with_token_kwarg(self):
+        """The explicit token keyword fills the inserted token slot instead of colliding with it."""
+
+        @save_to_hub_args_decorator
+        def func(self, repo_id, organization=None, token=None, private=None):
+            return repo_id, organization, token, private
+
+        assert func(None, "repo", "org", token="explicit-token", private=True) == (
+            "repo",
+            "org",
+            "explicit-token",
+            True,
+        )
+
+    def test_positional_private_with_token_kwarg(self):
+        """Legacy positional private arguments keep their slot when token is given by keyword."""
+
+        @save_to_hub_args_decorator
+        def func(self, repo_id, organization=None, token=None, private=None):
+            return repo_id, organization, token, private
+
+        assert func(None, "repo", "org", True, token="explicit-token") == (
+            "repo",
+            "org",
+            "explicit-token",
+            True,
+        )
