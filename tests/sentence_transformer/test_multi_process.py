@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import os
 import queue
 from concurrent.futures import ThreadPoolExecutor
 from threading import Event
@@ -10,6 +11,7 @@ import pytest
 import torch
 
 from sentence_transformers import SentenceTransformer
+from sentence_transformers.util.environment import get_device_count
 from tests.utils import CrashingModel
 
 # These tests fail if optimum.intel.openvino is imported, because openvinotoolkit/nncf
@@ -165,7 +167,7 @@ def test_multi_process_encode_same_as_standard_encode(inference_device: str):
     if inference_device == "cpu":
         devices = ["cpu"] * 2
     else:
-        count = getattr(torch, inference_device).device_count()
+        count = get_device_count(inference_device)
         # Spread up to four workers across the visible devices.
         devices = [f"{inference_device}:{i}" for i in range(0, count, max(1, count // 4))][:4]
     pool = model.start_multi_process_pool(devices)
@@ -174,8 +176,8 @@ def test_multi_process_encode_same_as_standard_encode(inference_device: str):
     finally:
         model.stop_multi_process_pool(pool)
 
-    # Should produce the same embeddings
-    atol = 1e-3 if inference_device == "neuron" else 1e-6
+    # Should produce the same embeddings. TPU workers start with TorchTPU's default bfloat16 matmul precision.
+    atol = {"neuron": 1e-3, "tpu": 3e-2}.get(inference_device, 1e-6)
     np.testing.assert_allclose(embeddings_standard, embeddings_multi, atol=atol, rtol=1e-5)
 
 
@@ -482,3 +484,61 @@ def test_multi_process_pool_selects_all_xpus(monkeypatch) -> None:
     model.start_multi_process_pool()
 
     assert [call.kwargs["args"][0] for call in context.Process.call_args_list] == ["xpu:0", "xpu:1"]
+
+
+def _mock_tpu_pool_context(monkeypatch: pytest.MonkeyPatch, device_count: int = 4, initialized: bool = False):
+    """Mock TorchTPU and the spawn context, recording the TPU visibility each worker is started with."""
+    monkeypatch.setattr(torch, "tpu", Mock(is_initialized=lambda: initialized), raising=False)
+    monkeypatch.setattr("sentence_transformers.base.model.get_device_count", lambda device_type: device_count)
+    context = Mock()
+    visible_at_start = []
+    context.Process.return_value.start.side_effect = lambda: visible_at_start.append(
+        os.environ.get("TPU_VISIBLE_DEVICES")
+    )
+    monkeypatch.setattr(torch.multiprocessing, "get_context", lambda method: context)
+    return context, visible_at_start
+
+
+def test_multi_process_pool_selects_all_tpus(monkeypatch: pytest.MonkeyPatch) -> None:
+    model = SentenceTransformer(modules=[torch.nn.Identity()], device="cpu")
+    monkeypatch.setattr(model, "get_device_name", lambda: "tpu")
+    monkeypatch.delenv("TPU_VISIBLE_DEVICES", raising=False)
+    context, visible_at_start = _mock_tpu_pool_context(monkeypatch, device_count=4)
+
+    model.start_multi_process_pool()
+
+    # Every worker sees only its own chip, as its first device
+    assert [call.kwargs["args"][0] for call in context.Process.call_args_list] == ["tpu:0"] * 4
+    assert visible_at_start == ["0", "1", "2", "3"]
+    assert "TPU_VISIBLE_DEVICES" not in os.environ
+
+
+def test_multi_process_pool_tpu_respects_visible_devices(monkeypatch: pytest.MonkeyPatch) -> None:
+    model = SentenceTransformer(modules=[torch.nn.Identity()], device="cpu")
+    monkeypatch.setenv("TPU_VISIBLE_DEVICES", "1,3")
+    context, visible_at_start = _mock_tpu_pool_context(monkeypatch, device_count=2)
+
+    model.start_multi_process_pool(["tpu:0", "tpu:1"])
+
+    assert visible_at_start == ["1", "3"]
+    assert os.environ["TPU_VISIBLE_DEVICES"] == "1,3"
+
+
+@pytest.mark.parametrize(
+    ("target_devices", "initialized", "match"),
+    [
+        (["tpu:0", "tpu:1"], True, "fresh parent process"),
+        (["tpu:0", "tpu:4"], False, "TPU device index 4 exceeds the 4 visible chips"),
+        (["tpu:1", "tpu:1"], False, "Each TPU worker must use a different chip"),
+    ],
+)
+def test_multi_process_pool_tpu_validation(
+    monkeypatch: pytest.MonkeyPatch, target_devices: list[str], initialized: bool, match: str
+) -> None:
+    model = SentenceTransformer(modules=[torch.nn.Identity()], device="cpu")
+    monkeypatch.delenv("TPU_VISIBLE_DEVICES", raising=False)
+    context, _ = _mock_tpu_pool_context(monkeypatch, device_count=4, initialized=initialized)
+
+    with pytest.raises(ValueError, match=match):
+        model.start_multi_process_pool(target_devices)
+    context.Process.assert_not_called()

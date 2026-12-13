@@ -24,6 +24,7 @@ from sentence_transformers.sentence_transformer.modules import (
 from sentence_transformers.sentence_transformer.modules.tokenizer import WhitespaceTokenizer
 from sentence_transformers.sparse_encoder.modules import SparseStaticEmbedding
 from sentence_transformers.util import is_datasets_available
+from sentence_transformers.util.environment import is_torch_tpu_available
 
 if is_datasets_available():
     from datasets import DatasetDict, load_dataset
@@ -122,18 +123,33 @@ def cache_hub_revision_resolution():
 
 @pytest.hookimpl(trylast=True)
 def pytest_collection_modifyitems(items: list[pytest.Item]) -> None:
-    # Neuron workers need free cores before other tests initialize the parent runtime.
-    neuron_pool_test = (
-        "tests/sentence_transformer/test_multi_process.py::test_multi_process_encode_same_as_standard_encode[neuron]"
-    )
-    items.sort(key=lambda item: item.nodeid != neuron_pool_test)
+    # Neuron and TPU workers need free devices before other tests initialize the parent runtime.
+    pool_tests = {
+        f"tests/sentence_transformer/test_multi_process.py::test_multi_process_encode_same_as_standard_encode[{device}]"
+        for device in ("neuron", "tpu")
+    }
+    items.sort(key=lambda item: item.nodeid not in pool_tests)
 
 
-@pytest.fixture(params=["cpu", "cuda", "neuron"])
+if is_torch_tpu_available():
+    # TorchTPU defaults float32 matmuls to bfloat16 precision; compare against CPU at full float32 precision.
+    torch.set_float32_matmul_precision("highest")
+
+
+def _is_device_available(device: str) -> bool:
+    if device == "cpu":
+        return True
+    if device == "tpu":
+        # TorchTPU's own `torch.tpu.is_available` is internal to PyTorch.
+        return is_torch_tpu_available()
+    return hasattr(torch, device) and getattr(torch, device).is_available()
+
+
+@pytest.fixture(params=["cpu", "cuda", "neuron", "tpu"])
 def inference_device(request: pytest.FixtureRequest) -> str:
     """Run each dependent test once per listed device, skipping unavailable accelerators."""
     device = request.param
-    if device != "cpu" and not (hasattr(torch, device) and getattr(torch, device).is_available()):
+    if not _is_device_available(device):
         pytest.skip(f"{device} is not available")
     return device
 
