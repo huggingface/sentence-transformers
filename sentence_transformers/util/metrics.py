@@ -21,6 +21,8 @@ def _reciprocal_rank(y_true: list[int] | np.ndarray, y_score: list[float] | np.n
         return 0.0
 
     best_positive_score = positive_scores.max()
+    if np.isnan(best_positive_score):
+        raise ValueError("y_score must not contain NaN values")
     first_rank = 1 + np.count_nonzero(scores > best_positive_score)
     tied_positives = np.count_nonzero(positive_scores == best_positive_score)
     tied_count = np.count_nonzero(scores == best_positive_score)
