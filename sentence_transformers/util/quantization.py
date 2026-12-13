@@ -531,6 +531,9 @@ def quantize_embeddings(
 
         q_vals = embeddings - starts
         q_vals /= steps
+        # Division by the rounded step can put the upper endpoint just below 255.
+        # Constant dimensions have no span and must stay in the first bucket.
+        np.copyto(q_vals, 255, where=(embeddings == ranges[1]) & (ranges[1] > starts))
         np.floor(q_vals, out=q_vals)
         np.clip(q_vals, 0, 255, out=q_vals)
         if precision == "int8":
