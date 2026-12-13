@@ -6,7 +6,10 @@ import torch
 from sentence_transformers.sentence_transformer.losses.batch_hard_soft_margin_triplet import (
     BatchHardSoftMarginTripletLoss,
 )
-from sentence_transformers.sentence_transformer.losses.batch_hard_triplet import BatchHardTripletLossDistanceFunction
+from sentence_transformers.sentence_transformer.losses.batch_hard_triplet import (
+    BatchHardTripletLoss,
+    BatchHardTripletLossDistanceFunction,
+)
 from sentence_transformers.sentence_transformer.losses.batch_semi_hard_triplet import BatchSemiHardTripletLoss
 from sentence_transformers.sentence_transformer.losses.triplet import TripletDistanceMetric, TripletLoss
 
@@ -121,6 +124,24 @@ def test_semi_hard_triplet_tied_maximum_negative_gradients(dummy_model):
 
     torch.testing.assert_close(loss, torch.tensor(3.25))
     torch.testing.assert_close(embeddings.grad, torch.tensor([[-1.0], [0.25], [-0.25], [0.875], [0.125]]))
+
+
+@pytest.mark.parametrize(
+    ("loss_class", "expected_gradient"),
+    [(BatchHardTripletLoss, -0.5), (BatchHardSoftMarginTripletLoss, -0.25)],
+)
+def test_batch_hard_triplet_tied_negative_gradients(dummy_model, loss_class, expected_gradient):
+    embeddings = torch.eye(4, requires_grad=True)
+    labels = torch.tensor([0, 0, 1, 1])
+    loss_fn = loss_class(dummy_model, distance_metric=BatchHardTripletLossDistanceFunction.cosine_distance)
+
+    loss = loss_fn.compute_loss_from_embeddings([embeddings], labels)
+    loss.backward()
+
+    # All off-diagonal distances are 1. Each positive pair contributes twice to the batch mean,
+    # and no valid negative affects these coordinates. Softplus halves the gradient at zero.
+    positive_gradients = embeddings.grad[torch.arange(4), [1, 0, 3, 2]]
+    torch.testing.assert_close(positive_gradients, torch.full((4,), expected_gradient))
 
 
 @pytest.mark.parametrize("separation", [10.0, 1000.0])
