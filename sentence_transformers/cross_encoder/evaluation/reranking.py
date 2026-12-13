@@ -317,6 +317,6 @@ class CrossEncoderRerankingEvaluator(BaseEvaluator):
         config_dict = {
             "at_k": self.at_k,
         }
-        if self.samples and "documents" in self.samples[0]:
+        if any("documents" in sample for sample in self.samples):
             config_dict["always_rerank_positives"] = self.always_rerank_positives
         return config_dict

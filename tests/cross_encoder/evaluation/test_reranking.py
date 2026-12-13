@@ -270,3 +270,13 @@ def test_model_card_delta_mixed_formats(unranked_first: bool) -> None:
     assert model_card_metrics["ndcg@1"] == "0.5000 (+0.0000)"
     # MAP still credits the unranked query (positive at rank 2), but it has no baseline, so it is excluded from the delta
     assert model_card_metrics["map"] == "0.7500 (+0.0000)"
+
+
+@pytest.mark.parametrize("unranked_first", [False, True])
+def test_config_dict_mixed_formats(unranked_first: bool) -> None:
+    """always_rerank_positives must be kept in the config whichever sample comes first."""
+    ranked = {"query": "q1", "positive": ["r1"], "documents": []}
+    unranked = {"query": "q2", "positive": ["r2"], "negative": ["n2"]}
+    samples = [unranked, ranked] if unranked_first else [ranked, unranked]
+    evaluator = CrossEncoderRerankingEvaluator(samples, at_k=1, always_rerank_positives=False)
+    assert evaluator.get_config_dict() == {"at_k": 1, "always_rerank_positives": False}
