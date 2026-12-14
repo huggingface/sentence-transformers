@@ -821,6 +821,16 @@ def test_maxsim_pairwise_half_precision_accumulates_in_float32() -> None:
     assert torch.allclose(list_scores, reference, atol=0.05)
 
 
+@pytest.mark.parametrize("score_fn", [maxsim, maxsim_pairwise])
+def test_maxsim_mixed_bfloat16_and_numpy(score_fn) -> None:
+    embedding = torch.tensor([[0.6, 0.8]], dtype=torch.bfloat16)
+    array = embedding.float().numpy()
+    expected = score_fn(embedding.float(), embedding.float())
+
+    torch.testing.assert_close(score_fn(embedding, array), expected)
+    torch.testing.assert_close(score_fn(array, embedding), expected)
+
+
 def test_maxsim_fully_masked_document_scores_sentinel(caplog) -> None:
     """A document without any unmasked token scores the -1e9 sentinel instead of overflowing to
     -inf, other documents stay unaffected, and a one-shot warning names the likely causes."""

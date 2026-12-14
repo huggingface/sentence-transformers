@@ -149,16 +149,18 @@ def test_maxsim_ragged_and_empty_inputs(loader, embeddings):
 
 @pytest.mark.parametrize("padded", [False, True])
 @pytest.mark.parametrize("pairwise", [False, True])
-def test_maxsim_generated_masks_support_boolean_mask_providers(loader, monkeypatch, embeddings, padded, pairwise):
+def test_maxsim_provider_receives_matching_dtypes_and_boolean_masks(loader, monkeypatch, embeddings, padded, pairwise):
     operation = ScaledMaxSimPairwise if pairwise else ScaledMaxSim
     reference = _maxsim_score_pairs if pairwise else _maxsim_score_documents
 
     def forward(self, a, b, a_mask, b_mask):
+        assert a.dtype == b.dtype == torch.float32
         assert a_mask.dtype == b_mask.dtype == torch.bool
         return 2 * reference(a, b, a_mask, b_mask)
 
     monkeypatch.setattr(operation, "forward", forward)
     a, b = embeddings
+    a = a.bfloat16()
     if not padded:
         a, b = [a[0, :1], a[1]], [b[0, :2], b[1]]
     selected = scorer()
