@@ -35,6 +35,12 @@ def test_reciprocal_rank(as_array, labels, scores, k, expected):
     assert _reciprocal_rank(labels, scores, k=k) == pytest.approx(expected)
 
 
+@pytest.mark.parametrize("scores", [[np.nan, 0.5], [0.5, np.nan]])
+def test_reciprocal_rank_rejects_nan_scores(scores):
+    with pytest.raises(ValueError, match="NaN"):
+        _reciprocal_rank([1, 0], scores, k=1)
+
+
 @pytest.mark.parametrize("k", [1, 2, 10])
 @pytest.mark.parametrize(
     ("labels", "scores"),
