@@ -1,12 +1,17 @@
 from __future__ import annotations
 
+import os
 import tempfile
 from contextlib import nullcontext
 from copy import deepcopy
+from datetime import timedelta
 from pathlib import Path
 
 import pytest
 import torch
+import torch.distributed as dist
+import torch.multiprocessing as mp
+from torch.nn.utils import parameters_to_vector
 from torch.utils.data import BatchSampler, DataLoader, SequentialSampler
 
 from sentence_transformers.base.evaluation import BaseEvaluator
@@ -546,3 +551,44 @@ def test_fit_with_custom_batch_sampler(
         show_progress_bar=False,
     )
     assert "uses a custom `batch_sampler`, whose batch grouping `fit()` does not preserve" in caplog.text
+
+
+def _train_cross_encoder_ddp(rank: int, tmp_path: Path, model: CrossEncoder, ddp_kwargs: dict) -> None:
+    torch.set_num_threads(1)
+    os.environ.update(RANK=str(rank), WORLD_SIZE="2", LOCAL_RANK=str(rank), LOCAL_WORLD_SIZE="2")
+    dist.init_process_group(
+        "gloo", rank=rank, world_size=2, init_method=(tmp_path / "store").as_uri(), timeout=timedelta(seconds=60)
+    )
+    try:
+        model = deepcopy(model)
+        initial = parameters_to_vector(model.parameters()).detach()
+        # Opposite labels ensure that unsynchronized workers update the model differently.
+        dataset = Dataset.from_dict({"query": ["query"] * 32, "answer": ["answer"] * 32, "label": [float(rank)] * 32})
+        args = CrossEncoderTrainingArguments(
+            output_dir=str(tmp_path),
+            use_cpu=True,
+            max_steps=2,
+            save_strategy="no",
+            report_to="none",
+            disable_tqdm=True,
+            **ddp_kwargs,
+        )
+        CrossEncoderTrainer(model=model, args=args, train_dataset=dataset).train()
+
+        weights = parameters_to_vector(model.parameters()).detach()
+        gathered = [torch.empty_like(weights) for _ in range(2)]
+        dist.all_gather(gathered, weights)
+        assert not torch.equal(initial, weights)
+        torch.testing.assert_close(gathered[0], gathered[1], rtol=0, atol=0)
+    finally:
+        dist.destroy_process_group()
+
+
+@pytest.mark.skipif(not dist.is_available() or not dist.is_gloo_available(), reason="Gloo is unavailable")
+@pytest.mark.parametrize("ddp_kwargs", [{}, {"ddp_static_graph": True}], ids=["default", "static_graph"])
+def test_cross_encoder_ddp_synchronizes_weights(
+    tmp_path: Path, reranker_bert_tiny_model: CrossEncoder, ddp_kwargs: dict
+) -> None:
+    if "ddp_static_graph" in ddp_kwargs and not hasattr(CrossEncoderTrainingArguments, "ddp_static_graph"):
+        pytest.skip("This version of Transformers does not support ddp_static_graph")
+    mp.spawn(_train_cross_encoder_ddp, args=(tmp_path, reranker_bert_tiny_model.cpu(), ddp_kwargs), nprocs=2)
