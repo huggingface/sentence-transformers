@@ -11,12 +11,16 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock
 
+import numpy as np
 import pytest
 import torch
+from tokenizers import Tokenizer
+from tokenizers.models import WordLevel
 from torch import Tensor
 
 from sentence_transformers import CrossEncoder
 from sentence_transformers.sentence_transformer.model import SentenceTransformer
+from sentence_transformers.sentence_transformer.modules import StaticEmbedding
 from sentence_transformers.util import cos_sim, mine_hard_negatives, pairwise_cos_sim
 
 pytest.importorskip("datasets", exc_type=ModuleNotFoundError)
@@ -982,6 +986,54 @@ def test_non_faiss_batched_search_matches_single_batch(
                 assert batched_scores == pytest.approx(single_scores, rel=1e-6, abs=1e-7)
         else:
             assert batched[column] == single[column]
+
+
+@pytest.fixture
+def local_mining_model() -> SentenceTransformer:
+    vocab = {"query": 0, "positive": 1, "negative": 2, "[UNK]": 3}
+    tokenizer = Tokenizer(WordLevel(vocab, unk_token="[UNK]"))
+    return SentenceTransformer(
+        modules=[StaticEmbedding(tokenizer, embedding_weights=torch.eye(len(vocab)))],
+        device="cpu",
+    )
+
+
+def test_cache_does_not_publish_an_interrupted_write(
+    local_mining_model: SentenceTransformer, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    dataset = Dataset.from_dict({"query": ["query"], "passage": ["positive"]})
+    original_save = np.save
+
+    def interrupt_save(file, array, **kwargs):
+        original_save(file, array, **kwargs)
+        raise OSError("interrupted embedding write")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(np, "save", interrupt_save)
+        with pytest.raises(OSError, match="interrupted embedding write"):
+            mine_hard_negatives(
+                dataset,
+                local_mining_model,
+                corpus=["negative"],
+                num_negatives=1,
+                cache_folder=str(tmp_path),
+                verbose=False,
+            )
+
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_cache_rebuilds_a_truncated_embedding_file(local_mining_model: SentenceTransformer, tmp_path: Path) -> None:
+    dataset = Dataset.from_dict({"query": ["query"], "passage": ["positive"]})
+    options = dict(corpus=["negative"], num_negatives=1, cache_folder=str(tmp_path), verbose=False)
+    expected = mine_hard_negatives(dataset, local_mining_model, **options)
+    query_cache = next(tmp_path.glob("query_embeddings_*.npy"))
+    query_cache.write_bytes(query_cache.read_bytes()[:-1])
+
+    rebuilt = mine_hard_negatives(dataset, local_mining_model, **options)
+
+    assert rebuilt.to_dict() == expected.to_dict()
+    assert np.load(query_cache).shape == (1, 4)
 
 
 def test_cache(dataset: Dataset, static_retrieval_mrl_en_v1_model: SentenceTransformer, tmp_path: Path) -> None:

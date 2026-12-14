@@ -4,6 +4,8 @@ import hashlib
 import logging
 import os
 import random
+from pathlib import Path
+from tempfile import TemporaryDirectory
 from typing import TYPE_CHECKING, Literal
 
 import numpy as np
@@ -21,6 +23,25 @@ if TYPE_CHECKING:
 
     from sentence_transformers.cross_encoder.model import CrossEncoder
     from sentence_transformers.sentence_transformer.model import SentenceTransformer
+
+
+def _load_cached_embeddings(path: str) -> np.ndarray | None:
+    try:
+        return np.load(path, allow_pickle=False)
+    except FileNotFoundError:
+        return None
+    except (EOFError, ValueError) as exc:
+        logger.warning("Ignoring incomplete or invalid embedding cache %s: %s", path, exc)
+        return None
+
+
+def _save_cached_embeddings(path: str, embeddings: np.ndarray) -> None:
+    # Stage on the same filesystem, then publish the completed array atomically.
+    destination = Path(path)
+    with TemporaryDirectory(dir=destination.parent) as temporary_directory:
+        temp_path = Path(temporary_directory) / destination.name
+        np.save(temp_path, embeddings, allow_pickle=False)
+        temp_path.replace(destination)
 
 
 def mine_hard_negatives(
@@ -251,7 +272,7 @@ def mine_hard_negatives(
         verbose (bool): Whether to print statistics and logging. Defaults to True.
         cache_folder (str, optional): Directory path for caching embeddings. If provided, the function will save
             ``query_embeddings_{hash}.npy`` and ``corpus_embeddings_{hash}.npy`` under this folder after the first run,
-            and on subsequent calls will load from these files if they exist to avoid recomputation. The hashes are
+            and on subsequent calls will reuse readable cache files and regenerate unreadable ones. The hashes are
             computed based on the model name, the query/corpus prompts, and the queries/corpus, so changing the prompt
             arguments invalidates the cache rather than silently returning embeddings from a different prompt.
             Defaults to None.
@@ -478,18 +499,20 @@ def mine_hard_negatives(
         query_cache_file = os.path.join(cache_folder, f"query_embeddings_{query_hash}.npy")
         corpus_cache_file = os.path.join(cache_folder, f"corpus_embeddings_{corpus_hash}.npy")
 
-        if os.path.exists(query_cache_file):
-            query_embeddings = np.load(query_cache_file)
-            if verbose:
-                print(f"[Cache] Loaded query embeddings from {query_cache_file} (shape={query_embeddings.shape})")
+        query_embeddings = _load_cached_embeddings(query_cache_file)
+        if verbose and query_embeddings is not None:
+            print(f"[Cache] Loaded query embeddings from {query_cache_file} (shape={query_embeddings.shape})")
 
-        if os.path.exists(corpus_cache_file):
-            corpus_embeddings = np.load(corpus_cache_file)
-            if verbose:
-                print(f"[Cache] Loaded corpus embeddings from {corpus_cache_file} (shape={corpus_embeddings.shape})")
+        corpus_embeddings = _load_cached_embeddings(corpus_cache_file)
+        if verbose and corpus_embeddings is not None:
+            print(f"[Cache] Loaded corpus embeddings from {corpus_cache_file} (shape={corpus_embeddings.shape})")
+
+    # Remember which arrays need to be published, including any unreadable cache entries.
+    query_cache_miss = query_embeddings is None
+    corpus_cache_miss = corpus_embeddings is None
 
     # Embed the corpus and the queries
-    if corpus_embeddings is None or query_embeddings is None:
+    if corpus_cache_miss or query_cache_miss:
         if use_multi_process:
             pool = model.start_multi_process_pool(
                 target_devices=None if isinstance(use_multi_process, bool) else use_multi_process
@@ -524,13 +547,13 @@ def mine_hard_negatives(
                 model.stop_multi_process_pool(pool)
 
     if cache_folder:
-        if not os.path.exists(query_cache_file):
-            np.save(query_cache_file, query_embeddings)
+        if query_cache_miss:
+            _save_cached_embeddings(query_cache_file, query_embeddings)
             if verbose:
                 print(f"[Cache] Saved query embeddings to {query_cache_file}")
 
-        if not os.path.exists(corpus_cache_file):
-            np.save(corpus_cache_file, corpus_embeddings)
+        if corpus_cache_miss:
+            _save_cached_embeddings(corpus_cache_file, corpus_embeddings)
             if verbose:
                 print(f"[Cache] Saved corpus embeddings to {corpus_cache_file}")
 
