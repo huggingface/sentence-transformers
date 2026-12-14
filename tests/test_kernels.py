@@ -3,6 +3,7 @@ from __future__ import annotations
 import pickle
 from copy import deepcopy
 from functools import partial
+from importlib import import_module
 from types import SimpleNamespace
 
 import pytest
@@ -38,7 +39,8 @@ from sentence_transformers.sentence_transformer.modules import Dense, Normalize
 from sentence_transformers.util import maxsim, maxsim_pairwise
 from sentence_transformers.util.similarity import _maxsim_score_documents, _maxsim_score_pairs
 
-pytest.importorskip("kernels", minversion="0.17.2")
+kernels = pytest.importorskip("kernels", minversion="0.17.2")
+kernel_layer = import_module(kernels.LayerRepository.__module__)
 
 
 class ScaledMaxSim(nn.Module):
@@ -80,8 +82,6 @@ class InferenceWard(SingletonWard):
 
 @pytest.fixture
 def loader(monkeypatch):
-    import kernels.layer.layer as layer
-
     calls = []
     module = SimpleNamespace(
         layers=SimpleNamespace(
@@ -96,9 +96,12 @@ def loader(monkeypatch):
             Gelu=ReferenceGelu,
         )
     )
-    monkeypatch.setattr(layer, "get_kernel", lambda *args, **kwargs: calls.append((args, kwargs)) or module)
-    monkeypatch.setattr(layer.LayerRepository, "_resolve_revision", lambda self: "test")
-    monkeypatch.setattr(layer, "_CACHED_LAYER", {})
+    monkeypatch.setattr(kernel_layer, "get_kernel", lambda *args, **kwargs: calls.append((args, kwargs)) or module)
+    if hasattr(kernels.LayerRepository, "_resolve_revision"):
+        monkeypatch.setattr(
+            kernels.LayerRepository, "_resolve_revision", lambda self: self._revision or f"v{self._version}"
+        )
+    monkeypatch.setattr(kernel_layer, "_CACHED_LAYER", {})
     return calls
 
 
@@ -695,10 +698,10 @@ def test_backbone_settings_pass_through_model_kwargs(loader, monkeypatch, embedd
     original = PreTrainedModel.set_use_kernels
     preferences = KernelConfig(inherit_mapping=False)
 
-    def configure(module, use_kernels, kernel_config=None, **kwargs):
+    def configure(module, use_kernels, kernel_config=None, *args, **kwargs):
         if use_kernels:
             calls.append((use_kernels, deepcopy(kernel_config)))
-        return original(module, use_kernels, kernel_config, **kwargs)
+        return original(module, use_kernels, kernel_config, *args, **kwargs)
 
     monkeypatch.setattr(PreTrainedModel, "set_use_kernels", configure)
     options = {"kernel_config": scorer_config()} if model_class is MultiVectorEncoder else {}
@@ -785,9 +788,9 @@ def test_loaded_backbone_kernels_are_refreshed_after_device_placement(
     calls = []
     original = PreTrainedModel.set_use_kernels
 
-    def configure(module, use_kernels, kernel_config=None, **kwargs):
+    def configure(module, *args, **kwargs):
         calls.append(module.device.type)
-        return original(module, use_kernels, kernel_config, **kwargs)
+        return original(module, *args, **kwargs)
 
     monkeypatch.setattr(PreTrainedModel, "set_use_kernels", configure)
     preferences = KernelConfig({"GeLU": {"cuda": "test/kernel:Gelu"}}, inherit_mapping=False)
@@ -815,15 +818,15 @@ def test_loaded_backbone_kernels_are_refreshed_after_device_placement(
 
 
 def test_loaded_model_kernel_settings_are_runtime_only(loader, tmp_path, embeddings):
-    model = MultiVectorEncoder(
-        "sentence-transformers-testing/stsb-bert-tiny-safetensors", device="cpu", kernel_config=scorer_config()
-    )
+    model_name = "sentence-transformers-testing/stsb-bert-tiny-safetensors"
+    backbone_default = BertModel.from_pretrained(model_name).use_kernels
+    model = MultiVectorEncoder(model_name, device="cpu", kernel_config=scorer_config())
     torch.testing.assert_close(model.similarity(*embeddings), 2 * maxsim(*embeddings))
     model.save_pretrained(str(tmp_path), create_model_card=False)
     restored = MultiVectorEncoder(str(tmp_path), device="cpu")
     assert restored.use_kernels is False
     assert restored.kernel_config is None
-    assert restored.transformers_model.use_kernels is False
+    assert restored.transformers_model.use_kernels is backbone_default
     torch.testing.assert_close(restored.similarity(*embeddings), maxsim(*embeddings))
     torch.testing.assert_close(restored.state_dict(), model.state_dict())
 
@@ -836,7 +839,7 @@ def test_model_config_routes_backbone_maxsim_and_ward_without_mutating_inputs(lo
     original_mapping = deepcopy(preferences.kernel_mapping)
     model_kwargs = {"dtype": torch.float32}
 
-    def configure(module, use_kernels, kernel_config=None):
+    def configure(module, use_kernels, kernel_config=None, *args, **kwargs):
         if use_kernels:
             calls.append((use_kernels, deepcopy(kernel_config)))
 
@@ -866,8 +869,7 @@ def test_model_kernel_options_require_torch_backend(model_class):
 
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA is required")
 @pytest.mark.parametrize("options", [{"use_kernels": True}, {"kernel_config": KernelConfig()}])
-def test_model_enables_default_cuda_providers(loader, monkeypatch, embeddings, options):
-    monkeypatch.setattr("kernels.layer.layer.LayerRepository._resolve_revision", lambda self: f"v{self._version}")
+def test_model_enables_default_cuda_providers(loader, embeddings, options):
     model = MultiVectorEncoder(modules=[Normalize()], device="cpu", **options)
     gpu = tuple(value.cuda() for value in embeddings)
     assert not loader
@@ -875,19 +877,17 @@ def test_model_enables_default_cuda_providers(loader, monkeypatch, embeddings, o
     torch.testing.assert_close(model.similarity_pairwise(*gpu), 2 * maxsim_pairwise(*gpu))
     assert len(loader) == 2
     assert all(args == ("sentence-transformers/late-interaction-kernels",) for args, _ in loader)
-    assert all(kwargs["revision"] == "v0" for _, kwargs in loader)
+    assert all(kwargs.get("version") == 0 or kwargs.get("revision") == "v0" for _, kwargs in loader)
     assert all(
         kwargs["trust_remote_code"] == ["sentence-transformers/late-interaction-kernels"] for _, kwargs in loader
     )
 
 
 def test_missing_build_falls_back_and_other_errors_propagate(loader, monkeypatch, embeddings):
-    import kernels.layer.layer as layer
-
     def unavailable(*args, **kwargs):
         raise FileNotFoundError("no build")
 
-    monkeypatch.setattr(layer, "get_kernel", unavailable)
+    monkeypatch.setattr(kernel_layer, "get_kernel", unavailable)
     torch.testing.assert_close(scorer()(*embeddings), maxsim(*embeddings))
     pooler = HierarchicalTokenPooling(2, kernel_config=config(STWardClustering="SingletonWard"))
     torch.testing.assert_close(
@@ -897,7 +897,7 @@ def test_missing_build_falls_back_and_other_errors_propagate(loader, monkeypatch
     def broken(*args, **kwargs):
         raise RuntimeError("broken provider")
 
-    monkeypatch.setattr(layer, "get_kernel", broken)
+    monkeypatch.setattr(kernel_layer, "get_kernel", broken)
     with pytest.raises(RuntimeError, match="broken provider"):
         scorer()(*embeddings)
 
@@ -909,7 +909,7 @@ def test_missing_ward_build_computes_reference_distances_on_cpu(loader, monkeypa
     def missing(*args, **kwargs):
         raise FileNotFoundError("No compatible build")
 
-    monkeypatch.setattr("kernels.layer.layer.get_kernel", missing)
+    monkeypatch.setattr(kernel_layer, "get_kernel", missing)
     devices = []
 
     class CheckDistances(TorchDispatchMode):
