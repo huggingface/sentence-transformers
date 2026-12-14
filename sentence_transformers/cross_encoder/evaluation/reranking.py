@@ -23,13 +23,11 @@ class CrossEncoderRerankingEvaluator(BaseEvaluator):
     documents and sorts them in decreasing order. Then, ``MRR@10``, ``NDCG@10`` and ``MAP`` are computed to measure the quality of the ranking.
     MRR is averaged over all possible orderings of documents with equal scores.
 
-    The evaluator expects a list of samples. Each sample is a dictionary with the mandatory "query" and "positive" keys,
-    and either a "negative" or a "documents" key. The "query" is the search query, the "positive" is a list of relevant
-    documents, and the "negative" is a list of irrelevant documents. Alternatively, the "documents" key can be used to
-    provide a list of all documents, including the positive ones. In this case, the evaluator will assume that the list
-    is already ranked by similarity, with the most similar documents first, and will report both the reranking performance
-    as well as the performance before reranking. This can be useful to measure the improvement of the reranking on
-    top of a first-stage retrieval (e.g. a SentenceTransformer model).
+    Each sample must include a search query ("query") and a list of relevant documents ("positive").
+    Use the same format for all samples in an evaluation. Provide either "negative" for a list of irrelevant
+    documents or "documents" for a ranked list of all retrieved documents, most similar first.
+    With "documents", the evaluator reports scores before and after reranking so you can measure the improvement
+    over first-stage retrieval (e.g. a SentenceTransformer model).
 
     Note that the maximum score is 1.0 by default, because all positive documents are included in the ranking. This
     can be toggled off by using samples with ``documents`` instead of ``negative``, i.e. ranked lists of all documents
@@ -154,22 +152,24 @@ class CrossEncoderRerankingEvaluator(BaseEvaluator):
         base_ap_scores = []
         num_positives = []
         num_negatives = []
-        # Whether each sample has a first-stage ranking ("documents"), i.e. contributes to the base_* metrics
-        has_baseline = []
 
         all_pairs = []  # flat list of [query, doc] pairs for model.predict()
         sample_metadata = []
+        candidate_key = "documents" if "documents" in self.samples[0] else "negative"
 
         for instance in self.samples:
             if "query" not in instance:
                 raise ValueError("CrossEncoderRerankingEvaluator requires a 'query' key in each sample.")
             if "positive" not in instance:
                 raise ValueError("CrossEncoderRerankingEvaluator requires a 'positive' key in each sample.")
-            if ("negative" in instance and "documents" in instance) or (
-                "negative" not in instance and "documents" not in instance
-            ):
+            if ("negative" in instance) == ("documents" in instance):
                 raise ValueError(
                     "CrossEncoderRerankingEvaluator requires exactly one of 'negative' and 'documents' in each sample."
+                )
+            if candidate_key not in instance:
+                raise ValueError(
+                    "CrossEncoderRerankingEvaluator cannot mix samples with 'negative' and samples with 'documents'. "
+                    "Evaluate each format separately."
                 )
 
             query = instance["query"]
@@ -200,7 +200,6 @@ class CrossEncoderRerankingEvaluator(BaseEvaluator):
                 docs = positive + negative
                 is_relevant = [1] * len(positive) + [0] * len(negative)
 
-            has_baseline.append(documents is not None)
             num_positives.append(len(positive))
             num_negatives.append(len(is_relevant) - sum(is_relevant))
 
@@ -277,16 +276,10 @@ class CrossEncoderRerankingEvaluator(BaseEvaluator):
             logger.info(f"MRR@{self.at_k}:  {mean_base_mrr * 100:.2f} -> {mean_mrr * 100:.2f}")
             logger.info(f"NDCG@{self.at_k}: {mean_base_ndcg * 100:.2f} -> {mean_ndcg * 100:.2f}")
 
-            # The base_* metrics only cover samples with a first-stage ranking ("documents"), so compute the
-            # model card delta against the reranked scores of those same samples rather than of all samples.
-            has_baseline_mask = np.array(has_baseline, dtype=bool)
-            comparable_mrr = np.mean(np.array(all_mrr_scores)[has_baseline_mask])
-            comparable_ndcg = np.mean(np.array(all_ndcg_scores)[has_baseline_mask])
-            comparable_ap = np.mean(np.array(all_ap_scores)[has_baseline_mask])
             model_card_metrics = {
-                "map": f"{mean_ap:.4f} ({comparable_ap - mean_base_ap:+.4f})",
-                f"mrr@{self.at_k}": f"{mean_mrr:.4f} ({comparable_mrr - mean_base_mrr:+.4f})",
-                f"ndcg@{self.at_k}": f"{mean_ndcg:.4f} ({comparable_ndcg - mean_base_ndcg:+.4f})",
+                "map": f"{mean_ap:.4f} ({mean_ap - mean_base_ap:+.4f})",
+                f"mrr@{self.at_k}": f"{mean_mrr:.4f} ({mean_mrr - mean_base_mrr:+.4f})",
+                f"ndcg@{self.at_k}": f"{mean_ndcg:.4f} ({mean_ndcg - mean_base_ndcg:+.4f})",
             }
             metrics.update(base_metrics)
         else:
@@ -317,6 +310,6 @@ class CrossEncoderRerankingEvaluator(BaseEvaluator):
         config_dict = {
             "at_k": self.at_k,
         }
-        if any("documents" in sample for sample in self.samples):
+        if "documents" in self.samples[0]:
             config_dict["always_rerank_positives"] = self.always_rerank_positives
         return config_dict
