@@ -50,6 +50,7 @@ def test_negative_format(reranker_bert_tiny_model: CrossEncoder, monkeypatch, sa
     evaluator = CrossEncoderRerankingEvaluator(samples_type(samples), name="neg-test")
     results = evaluator(reranker_bert_tiny_model)
 
+    assert "always_rerank_positives" not in evaluator.get_config_dict()
     store_metrics.assert_called_once_with(evaluator, results, -1, -1)
     assert "neg-test_map" in results
     assert f"neg-test_mrr@{evaluator.at_k}" in results
@@ -152,6 +153,18 @@ def test_validation_errors() -> None:
         CrossEncoderRerankingEvaluator([{"query": "q", "positive": ["a"], "negative": ["b"], "documents": ["c"]}])(
             None
         )
+
+
+@pytest.mark.parametrize("unranked_first", [False, True])
+def test_mixed_formats_raise(unranked_first: bool) -> None:
+    ranked = {"query": "q1", "positive": ["r1"], "documents": ["r1", "n1"]}
+    unranked = {"query": "q2", "positive": ["r2"], "negative": ["n2"]}
+    samples = [unranked, ranked] if unranked_first else [ranked, unranked]
+    model = Mock()
+
+    with pytest.raises(ValueError, match="cannot mix"):
+        CrossEncoderRerankingEvaluator(samples)(model)
+    model.predict.assert_not_called()
 
 
 def test_empty_documents() -> None:
