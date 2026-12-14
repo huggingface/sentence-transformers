@@ -8,6 +8,7 @@ import pytest
 import torch
 import torch.distributed as dist
 import torch.multiprocessing as mp
+from packaging.version import Version
 from torch import nn
 from torch.nn.parallel import DistributedDataParallel
 
@@ -33,7 +34,14 @@ def _run_cross_encoder_ddp(rank: int, world_size: int, init_method: str, model_p
             model.train()
             reference = deepcopy(model)
 
-            ddp = DistributedDataParallel(model, **ddp_kwargs)
+            # Older torch versions can't broadcast buffers between multiple forward passes
+            ddp = DistributedDataParallel(model, broadcast_buffers=False, **ddp_kwargs)
+            if (
+                loss_class is CachedMultipleNegativesRankingLoss
+                and ddp.find_unused_parameters
+                and Version(torch.__version__) < Version("2.4")
+            ):
+                continue  # not supported by the cached losses
             trainer = CrossEncoderTrainer.__new__(CrossEncoderTrainer)
             loss_fn = trainer.override_model_in_loss(loss_class(model, **loss_kwargs), ddp)
             reference_loss_fn = loss_class(reference, **loss_kwargs)
