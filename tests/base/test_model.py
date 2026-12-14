@@ -31,7 +31,7 @@ from sentence_transformers.base.modules.module import Module
 
 @pytest.mark.parametrize("model_class", [SentenceTransformer, MultiVectorEncoder])
 def test_encode_image_tokens(model_class) -> None:
-    model = model_class("hf-internal-testing/tiny-random-ViTModel", device="cpu")
+    model = model_class("huggingface-mic/vit-mic", device="cpu")
     images = [Image.new("RGB", (18, 30), "red"), Image.new("RGB", (30, 24), "blue")]
     embeddings = model.encode(images, output_value="token_embeddings")
     for image, embedding in zip(images, embeddings, strict=True):

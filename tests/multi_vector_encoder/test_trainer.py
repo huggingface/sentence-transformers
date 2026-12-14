@@ -98,7 +98,7 @@ def test_train_with_mnr(mve_bert_tiny_model: MultiVectorEncoder, triplet_dataset
 
 
 def test_train_with_image_pairs() -> None:
-    model = MultiVectorEncoder("hf-internal-testing/tiny-random-ViTModel")
+    model = MultiVectorEncoder("huggingface-mic/vit-mic")
     images = [Image.new("RGB", (30, 30), color) for color in ("black", "white", "red", "blue")]
     dataset = Dataset.from_dict({"query": images[:2], "positive": images[2:]})
     with patch.object(mnrl_module, "all_gather_padded", wraps=mnrl_module.all_gather_padded) as gather:
