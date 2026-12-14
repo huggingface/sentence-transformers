@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import collections
 import json
 import logging
 import os
@@ -42,13 +41,13 @@ class PhraseTokenizer(WordTokenizer):
         return self.vocab
 
     def set_vocab(self, vocab: Iterable[str]):
-        self.vocab = vocab
-        self.word2idx = collections.OrderedDict([(word, idx) for idx, word in enumerate(vocab)])
+        self.vocab = list(vocab)
+        self.word2idx = {word: idx for idx, word in enumerate(self.vocab)}
 
         # Check for ngram in vocab
         self.ngram_lookup = set()
         self.ngram_lengths = set()
-        for word in vocab:
+        for word in self.vocab:
             if self.ngram_separator is not None and self.ngram_separator in word:
                 # Sum words might me malformed in e.g. google news word2vec, containing two or more _ after each other
                 ngram_count = word.count(self.ngram_separator) + 1
@@ -56,7 +55,7 @@ class PhraseTokenizer(WordTokenizer):
                     self.ngram_lookup.add(word)
                     self.ngram_lengths.add(ngram_count)
 
-        if len(vocab) > 0:
+        if self.vocab:
             logger.info(f"PhraseTokenizer - Phrase ngram lengths: {self.ngram_lengths}")
             logger.info(f"PhraseTokenizer - Num phrases: {len(self.ngram_lookup)}")
 
@@ -105,7 +104,7 @@ class PhraseTokenizer(WordTokenizer):
         with open(os.path.join(output_path, "phrasetokenizer_config.json"), "w") as fOut:
             json.dump(
                 {
-                    "vocab": list(self.word2idx.keys()),
+                    "vocab": self.vocab,
                     "stop_words": list(self.stop_words),
                     "do_lower_case": self.do_lower_case,
                     "ngram_separator": self.ngram_separator,
