@@ -9,7 +9,7 @@ import torch
 import sentence_transformers.sentence_transformer.modules.word_embeddings as word_embeddings_module
 from sentence_transformers import SentenceTransformer
 from sentence_transformers.sentence_transformer.modules import CNN, LSTM, Pooling, WordEmbeddings
-from sentence_transformers.sentence_transformer.modules.tokenizer import WhitespaceTokenizer
+from sentence_transformers.sentence_transformer.modules.tokenizer import PhraseTokenizer, WhitespaceTokenizer
 
 
 @pytest.mark.parametrize("trust_remote_code", [False, True])
@@ -98,6 +98,25 @@ def test_from_text_file_creates_independent_default_tokenizers(tmp_path):
     assert first_model.tokenizer is not second_model.tokenizer
     assert list(first_model.tokenizer.get_vocab()) == ["PADDING_TOKEN", "apple", "banana"]
     assert list(second_model.tokenizer.get_vocab()) == ["PADDING_TOKEN", "carrot", "date"]
+
+
+@pytest.mark.parametrize("tokenizer_cls", [WhitespaceTokenizer, PhraseTokenizer])
+def test_word_embeddings_preserves_duplicate_vocab_rows_on_reload(tmp_path, tokenizer_cls):
+    if tokenizer_cls is PhraseTokenizer:
+        pytest.importorskip("nltk", exc_type=ImportError)
+
+    vectors = tmp_path / "vectors.txt"
+    vectors.write_text("apple 1 0\napple 0 1\npear 2 3\n", encoding="utf-8")
+    words = WordEmbeddings.from_text_file(str(vectors), tokenizer=tokenizer_cls())
+    model = SentenceTransformer(modules=[words, Pooling(2)], device="cpu")
+    texts = ["apple", "pear"]
+    expected = model.encode(texts, convert_to_tensor=True)
+    torch.testing.assert_close(expected, torch.tensor([[0.0, 1.0], [2.0, 3.0]]))
+
+    path = str(tmp_path / "model")
+    model.save(path)
+    reloaded = SentenceTransformer(path, device="cpu")
+    torch.testing.assert_close(reloaded.encode(texts, convert_to_tensor=True), expected)
 
 
 @pytest.mark.parametrize(

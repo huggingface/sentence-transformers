@@ -295,17 +295,18 @@ class TestSetWidgetExamples:
         assert data.widget == []
         assert data.usage_examples is None
 
-    def test_generates_examples_for_plain_text_dataset(self) -> None:
-        # A plain text dataset (no transform) must still produce widget examples: the skip above is targeted.
+    @pytest.mark.parametrize("generate_widget_examples", [True, False])
+    def test_plain_text_dataset(self, generate_widget_examples: bool) -> None:
         dataset = Dataset.from_dict(
             {
                 "anchor": [f"anchor sentence {i}" for i in range(10)],
                 "positive": [f"positive sentence {i}" for i in range(10)],
             }
         )
-        data = _make_model_card_data()
+        data = _make_model_card_data(generate_widget_examples=generate_widget_examples)
         data.set_widget_examples(dataset)
-        assert data.widget
+        assert bool(data.widget) is generate_widget_examples
+        assert bool(data.usage_examples) is generate_widget_examples
 
 
 class TestIsTypedMediaDict:
@@ -768,17 +769,20 @@ class TestSetMultimodalPredictExample:
         # Should be raw images, NOT dicts, CLIP can't process combined inputs
         assert not isinstance(model.model_card_data.usage_examples[0], dict)
 
-    def test_image_only_model(self, stsb_bert_tiny_model: SentenceTransformer) -> None:
-        """Image-only model: usage_examples is a list of images, not dicts."""
+    @pytest.mark.parametrize("generate_widget_examples", [True, False])
+    def test_image_only_model(self, stsb_bert_tiny_model: SentenceTransformer, generate_widget_examples: bool) -> None:
         model = stsb_bert_tiny_model
+        data = model.model_card_data
+        data.generate_widget_examples = generate_widget_examples
         dd = self._make_image_dataset()
 
         with patch.object(type(model), "modalities", new_callable=PropertyMock, return_value=["image"]):
-            model.model_card_data._set_multimodal_usage_examples(dd)
+            data.set_widget_examples(dd)
 
-        assert model.model_card_data.usage_examples is not None
-        assert len(model.model_card_data.usage_examples) == 3
-        assert not isinstance(model.model_card_data.usage_examples[0], dict)
+        assert data.widget == []
+        assert data.usage_examples is not None
+        assert len(data.usage_examples) == 3
+        assert all(isinstance(example, PILModule.Image) for example in data.usage_examples)
 
     def test_text_only_model_skips(self, stsb_bert_tiny_model: SentenceTransformer) -> None:
         """Text-only model does not produce multimodal usage_examples."""
