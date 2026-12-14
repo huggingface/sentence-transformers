@@ -18,7 +18,7 @@ from __future__ import annotations
 
 import bisect
 from collections.abc import Iterable, Iterator
-from contextlib import contextmanager, nullcontext
+from contextlib import AbstractContextManager, contextmanager, nullcontext
 from functools import partial
 from typing import Any
 
@@ -310,6 +310,43 @@ def _ddp_replay_context(model: Any, synchronize: bool) -> Iterator[None]:
             yield
 
 
+def _capture_autocast_state(device_type: str) -> tuple[str, torch.dtype, bool] | None:
+    """Capture active autocast settings during forward so Phase-3 replay matches Phase 1."""
+    try:
+        if not torch.is_autocast_enabled(device_type):
+            return None
+        dtype = torch.get_autocast_dtype(device_type)
+    except TypeError:
+        # PyTorch < 2.4: is_autocast_enabled() takes no arguments (CUDA-only).
+        if device_type == "cuda":
+            if not torch.is_autocast_enabled():
+                return None
+            dtype = torch.get_autocast_gpu_dtype()
+        elif device_type == "cpu":
+            if not torch.is_autocast_cpu_enabled():
+                return None
+            dtype = torch.get_autocast_cpu_dtype()
+        else:
+            return None
+    except RuntimeError:
+        return None
+    return (device_type, dtype, torch.is_autocast_cache_enabled())
+
+
+def _autocast_context(
+    autocast_state: tuple[str, torch.dtype, bool] | None,
+) -> AbstractContextManager[Any]:
+    if autocast_state is None:
+        return nullcontext()
+    device_type, dtype, cache_enabled = autocast_state
+    return torch.amp.autocast(
+        device_type=device_type,
+        dtype=dtype,
+        enabled=True,
+        cache_enabled=cache_enabled,
+    )
+
+
 def _backward_hook(
     grad_output: Tensor,
     sentence_features: Iterable[dict[str, Tensor]],
@@ -317,6 +354,7 @@ def _backward_hook(
     cache: list[list[Tensor]],
     random_states: list[list[RandContext]],
     ranges: list[list[tuple[int, int]] | None],
+    autocast_state: tuple[str, torch.dtype, bool] | None = None,
 ) -> None:
     """A backward hook to backpropagate the cached gradients mini-batch by mini-batch.
 
@@ -326,12 +364,14 @@ def _backward_hook(
     :class:`CachedLossMixin` provides the standard implementation, and the cross-encoder
     ``CachedMultipleNegativesRankingLoss`` satisfies the contract with its own adapter.
 
-    ``cache``, ``random_states`` and ``ranges`` belong to one specific forward pass and are passed in
-    rather than read off ``loss_obj``, so that a second forward pass before the first backward pass
-    cannot make this hook back-propagate the wrong batch's gradients. Replaying the forward pass's
-    mini-batch ``ranges`` also matters because modules may modify the features in place between the
+    ``cache``, ``random_states``, ``ranges`` and ``autocast_state`` belong to one specific forward pass
+    and are passed in rather than read off ``loss_obj``, so that a second forward pass before the first
+    backward pass cannot make this hook back-propagate the wrong batch's gradients. Replaying the forward
+    pass's mini-batch ``ranges`` also matters because modules may modify the features in place between the
     two passes (e.g. ``Pooling`` with ``include_prompt=False`` zeroes prompt tokens in the attention
-    mask), which would change recomputed token-budget boundaries.
+    mask), which would change recomputed token-budget boundaries. ``autocast_state`` restores the forward
+    pass's ``torch.amp.autocast`` context during mini-batch re-embedding while keeping ``backward()``
+    outside autocast.
 
     Every mini-batch is scaled by ``grad_output``, which is whatever the outer backward pass hands us,
     so the fp16 gradient scaler and the gradient accumulation division reach all of them.
@@ -371,7 +411,8 @@ def _backward_hook(
                 remaining -= 1
                 # Advancing the iterator runs the forward, which must also be inside no_sync.
                 with _ddp_replay_context(model, synchronize=remaining == 0):
-                    reps_mb, *_ = next(iterator)
+                    with _autocast_context(autocast_state):
+                        reps_mb, *_ = next(iterator)
                     if not reps_mb.requires_grad:
                         continue
                     last_trainable = (embed_kwargs, index)
@@ -405,8 +446,10 @@ def _backward_hook(
             iterator = loss_obj.embed_minibatch_iter(**embed_kwargs)
             with model.no_sync():
                 for _ in range(index):
-                    next(iterator)
-            reps_mb, *_ = next(iterator)
+                    with _autocast_context(autocast_state):
+                        next(iterator)
+            with _autocast_context(autocast_state):
+                reps_mb, *_ = next(iterator)
             reps_mb.backward(torch.zeros_like(reps_mb))
 
 
@@ -544,6 +587,7 @@ class CachedLossMixin:
                 cache=cache,
                 random_states=random_states,
                 ranges=ranges,
+                autocast_state=_capture_autocast_state(loss.device.type),
             )
         )
         return loss

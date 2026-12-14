@@ -9,7 +9,7 @@ import torch
 import tqdm
 from torch import Tensor, nn
 
-from sentence_transformers.base.losses.gradcache import RandContext, _backward_hook
+from sentence_transformers.base.losses.gradcache import RandContext, _backward_hook, _capture_autocast_state
 from sentence_transformers.cross_encoder.losses.multiple_negatives_ranking import MultipleNegativesRankingLoss
 from sentence_transformers.cross_encoder.model import CrossEncoder
 from sentence_transformers.util import batch_to_device
@@ -278,6 +278,7 @@ class CachedMultipleNegativesRankingLoss(MultipleNegativesRankingLoss):
                 cache=[cache],
                 random_states=[random_states],
                 ranges=[None],
+                autocast_state=_capture_autocast_state(loss.device.type),
             )
         )
         return loss

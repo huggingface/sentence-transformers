@@ -560,3 +560,93 @@ class TestFlattenedMinibatchSlicing:
     def test_end_is_clamped_to_the_sequence_count(self) -> None:
         features = self._flattened([4, 6])
         assert _create_minibatch(features, 0, 99)["input_ids"].tolist() == [list(range(10))]
+
+
+class _AutocastRecordingModel(nn.Module):
+    def __init__(self, device_type: str) -> None:
+        super().__init__()
+        self.device_type = device_type
+        self.linear = nn.Linear(8, 8)
+        self.forward_autocast_states: list[tuple[bool, torch.dtype | None]] = []
+
+    def forward(self, features: dict[str, torch.Tensor]) -> dict[str, torch.Tensor]:
+        enabled = torch.is_autocast_enabled(self.device_type)
+        dtype = torch.get_autocast_dtype(self.device_type) if enabled else None
+        self.forward_autocast_states.append((enabled, dtype))
+        return {"sentence_embedding": self.linear(features["input_ids"])}
+
+
+class _TinyCachedLoss(nn.Module, CachedLossMixin):
+    def __init__(self, model: nn.Module, mini_batch_size: int = 4) -> None:
+        super().__init__()
+        self.model = model
+        self.mini_batch_size = mini_batch_size
+        self.show_progress_bar = False
+
+    def calculate_loss(self, reps, labels=None, *, with_backward: bool = False):
+        anchors, positives = torch.cat(reps[0]), torch.cat(reps[1])
+        loss = torch.nn.functional.cross_entropy(
+            anchors @ positives.T,
+            torch.arange(anchors.size(0), device=anchors.device),
+        )
+        if with_backward:
+            loss.backward()
+        return loss.detach()
+
+    def forward(self, sentence_features, labels=None):
+        return self.forward_cached(sentence_features, labels)
+
+
+@pytest.mark.parametrize(
+    ("device_type", "dtype"),
+    [
+        ("cpu", torch.bfloat16),
+        pytest.param(
+            "cuda",
+            torch.bfloat16,
+            marks=pytest.mark.skipif(
+                not (torch.cuda.is_available() and torch.cuda.is_bf16_supported()),
+                reason="CUDA bf16 not available",
+            ),
+        ),
+        pytest.param(
+            "cuda",
+            torch.float16,
+            marks=pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA not available"),
+        ),
+    ],
+)
+def test_gradcache_preserves_autocast_in_backward_replay(device_type: str, dtype: torch.dtype) -> None:
+    device = torch.device(device_type)
+    model = _AutocastRecordingModel(device_type).to(device)
+    loss_fn = _TinyCachedLoss(model, mini_batch_size=4)
+
+    anchors = {"input_ids": torch.randn(8, 8, device=device)}
+    positives = {"input_ids": torch.randn(8, 8, device=device)}
+
+    with torch.amp.autocast(device_type=device_type, dtype=dtype):
+        loss = loss_fn([anchors, positives])
+
+    # Phase 1: 2 columns * 2 mini-batches = 4 forward passes inside autocast
+    assert model.forward_autocast_states == [(True, dtype)] * 4
+
+    # Standard AMP usage: loss.backward() runs outside the autocast block
+    loss.backward()
+
+    # Phase 3: 4 replay forward passes must restore the Phase-1 autocast context
+    assert model.forward_autocast_states == [(True, dtype)] * 8
+    assert model.linear.weight.grad is not None
+    assert torch.isfinite(model.linear.weight.grad).all()
+
+
+def test_gradcache_keeps_autocast_disabled_when_forward_not_autocast() -> None:
+    model = _AutocastRecordingModel("cpu")
+    loss_fn = _TinyCachedLoss(model, mini_batch_size=4)
+
+    anchors = {"input_ids": torch.randn(8, 8)}
+    positives = {"input_ids": torch.randn(8, 8)}
+
+    loss = loss_fn([anchors, positives])
+    loss.backward()
+
+    assert model.forward_autocast_states == [(False, None)] * 8

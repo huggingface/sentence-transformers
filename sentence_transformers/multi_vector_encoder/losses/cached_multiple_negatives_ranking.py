@@ -13,6 +13,7 @@ from torch import Tensor, nn
 from sentence_transformers.base.losses.gradcache import (
     RandContext,
     _backward_hook,
+    _capture_autocast_state,
     _create_minibatch,
     _minibatch_ranges,
     _validate_mini_batch_num_tokens,
@@ -345,6 +346,7 @@ class CachedMultiVectorMultipleNegativesRankingLoss(nn.Module):
                 cache=cache,
                 random_states=random_states,
                 ranges=ranges,
+                autocast_state=_capture_autocast_state(loss.device.type),
             )
         )
         return loss
