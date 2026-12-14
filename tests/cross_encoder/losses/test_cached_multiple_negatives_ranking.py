@@ -3,7 +3,7 @@ from __future__ import annotations
 import pytest
 import torch
 
-from sentence_transformers.cross_encoder import CrossEncoder
+from sentence_transformers.cross_encoder import CrossEncoder, CrossEncoderTrainer
 from sentence_transformers.cross_encoder.losses import CachedMultipleNegativesRankingLoss, MultipleNegativesRankingLoss
 from tests.sentence_transformer.losses.utils import disable_dropout
 
@@ -216,4 +216,115 @@ def test_cached_ce_mnrl_prompt_reaches_the_backward_pass(reranker_bert_tiny_mode
     assert len(forward_logits) == len(backward_logits) > 0
     for index, (forward, backward) in enumerate(zip(forward_logits, backward_logits)):
         assert torch.equal(forward, backward), f"mini-batch {index} was re-predicted with different inputs"
+    assert any(param.grad is not None and param.grad.abs().sum() > 0 for param in model.model.parameters())
+
+
+VARIED_ANSWERS = [f"answer {letter}" + " and more" * extra for letter, extra in zip("abcdef", [2, 40, 0, 15, 1, 25])]
+
+
+def _spy_on_pairs(loss_fn: CachedMultipleNegativesRankingLoss) -> list[list[tuple[str, str]]]:
+    seen = []
+    predict_minibatch = loss_fn.predict_minibatch
+
+    def spy(**kwargs):
+        seen.append(kwargs["pairs"])
+        return predict_minibatch(**kwargs)
+
+    loss_fn.predict_minibatch = spy
+    return seen
+
+
+@pytest.mark.parametrize("negatives", [None, NEGATIVES])
+@pytest.mark.parametrize("mini_batch_size", [2, 5, 64])
+def test_cached_ce_mnrl_length_sorting_matches_mnrl(
+    reranker_bert_tiny_model_v54: CrossEncoder, mini_batch_size: int, negatives: list[str] | None
+) -> None:
+    model = reranker_bert_tiny_model_v54
+    _disable_dropout(model)
+    model.model.train()
+    inputs = [QUERIES, VARIED_ANSWERS] + ([negatives] if negatives else [])
+
+    def loss_and_grads(loss_fn: torch.nn.Module) -> tuple[float, dict]:
+        model.model.zero_grad()
+        torch.manual_seed(12)
+        loss = loss_fn(inputs, None)
+        loss.backward()
+        return loss.item(), _gradients(model)
+
+    cached_loss_fn = CachedMultipleNegativesRankingLoss(model, mini_batch_size=mini_batch_size)
+    seen = _spy_on_pairs(cached_loss_fn)
+    cached_loss, cached_grads = loss_and_grads(cached_loss_fn)
+    plain_loss, plain_grads = loss_and_grads(MultipleNegativesRankingLoss(model))
+
+    forward_lengths = [len(query) + len(answer) for pairs in seen[: len(seen) // 2] for query, answer in pairs]
+    assert forward_lengths == sorted(forward_lengths, reverse=True)
+    assert cached_loss == pytest.approx(plain_loss, rel=1e-4, abs=1e-5)
+    assert cached_grads and sum(grad.abs().sum() for grad in cached_grads.values()) > 0
+    for name, grad in cached_grads.items():
+        torch.testing.assert_close(grad, plain_grads[name], rtol=1e-4, atol=1e-5, msg=name)
+
+
+def test_cached_ce_mnrl_length_sorting_under_no_grad(reranker_bert_tiny_model_v54: CrossEncoder) -> None:
+    model = reranker_bert_tiny_model_v54
+    model.model.eval()
+
+    with torch.no_grad():
+        torch.manual_seed(12)
+        cached = CachedMultipleNegativesRankingLoss(model, mini_batch_size=2)([QUERIES, VARIED_ANSWERS], None)
+        torch.manual_seed(12)
+        plain = MultipleNegativesRankingLoss(model)([QUERIES, VARIED_ANSWERS], None)
+
+    assert cached.item() == pytest.approx(plain.item(), rel=1e-4, abs=1e-5)
+
+
+def test_cached_ce_mnrl_keeps_order_for_flattened_inputs(
+    reranker_bert_tiny_model_v54: CrossEncoder, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    model = reranker_bert_tiny_model_v54
+    monkeypatch.setattr(model, "_can_flatten_inputs", lambda: True)
+    loss_fn = CachedMultipleNegativesRankingLoss(model, mini_batch_size=64)
+    seen = _spy_on_pairs(loss_fn)
+
+    loss_fn([QUERIES, VARIED_ANSWERS], None)
+
+    assert seen[0][: len(QUERIES)] == list(zip(QUERIES, VARIED_ANSWERS))
+
+
+def test_cached_ce_mnrl_calls_overrides_with_the_original_order(reranker_bert_tiny_model_v54: CrossEncoder) -> None:
+    seen = []
+
+    class CustomLoss(CachedMultipleNegativesRankingLoss):
+        def calculate_loss(self, logits, batch_size):
+            seen.append(torch.cat(logits).detach().clone())
+            return super().calculate_loss(logits, batch_size)
+
+        def calculate_loss_and_cache_gradients(self, logits, batch_size):
+            return super().calculate_loss_and_cache_gradients(logits, batch_size)
+
+    model = reranker_bert_tiny_model_v54
+    _disable_dropout(model)
+
+    CustomLoss(model, mini_batch_size=2)([QUERIES, VARIED_ANSWERS], None).backward()
+
+    positives = model.predict(list(zip(QUERIES, VARIED_ANSWERS)), activation_fn=torch.nn.Identity())
+    torch.testing.assert_close(seen[0][: len(QUERIES)].cpu(), torch.tensor(positives), rtol=1e-4, atol=1e-4)
+
+
+def test_cached_ce_mnrl_with_a_wrapped_model(reranker_bert_tiny_model_v54: CrossEncoder) -> None:
+    class Wrapper(torch.nn.Module):
+        def __init__(self, module: CrossEncoder) -> None:
+            super().__init__()
+            self.module = module
+            self.device = module.device
+
+        def forward(self, *args, **kwargs):
+            return self.module(*args, **kwargs)
+
+    model = reranker_bert_tiny_model_v54
+    loss_fn = CachedMultipleNegativesRankingLoss(model, mini_batch_size=2)
+    trainer = CrossEncoderTrainer.__new__(CrossEncoderTrainer)
+    trainer.override_model_in_loss(loss_fn, Wrapper(model))
+
+    loss_fn([QUERIES, VARIED_ANSWERS], None).backward()
+
     assert any(param.grad is not None and param.grad.abs().sum() > 0 for param in model.model.parameters())

@@ -5,6 +5,7 @@ from contextlib import nullcontext
 from functools import partial
 from typing import Any
 
+import numpy as np
 import torch
 import tqdm
 from torch import Tensor, nn
@@ -62,7 +63,8 @@ class CachedMultipleNegativesRankingLoss(MultipleNegativesRankingLoss):
             num_negatives (int, optional): Number of in-batch negatives to sample for each anchor. Defaults to 4.
             scale (int, optional): Output of similarity function is multiplied by scale value. Defaults to 10.0.
             activation_fn (:class:`~torch.nn.Module`): Activation function applied to the logits before computing the loss. Defaults to :class:`~torch.nn.Sigmoid`.
-            mini_batch_size (int, optional): Mini-batch size for the forward pass. This informs the memory usage. Defaults to 32.
+            mini_batch_size (int, optional): Mini-batch size for the forward pass. This informs the memory usage. Pairs
+                are sorted by length to reduce padding, unless the inputs are flattened. Defaults to 32.
             show_progress_bar (bool, optional): Whether to show a progress bar during the forward pass. Defaults to False.
 
         .. note::
@@ -140,6 +142,13 @@ class CachedMultipleNegativesRankingLoss(MultipleNegativesRankingLoss):
                 f"{self.__class__.__name__} expects a model with 1 output label, "
                 f"but got a model with {self.model.num_labels} output labels."
             )
+
+    def _get_prediction_order(self, pairs: list) -> Tensor:
+        """Order the pairs from long to short to reduce padding."""
+        if self.model._can_flatten_inputs():
+            # No padding to save, and sorting would put all the longest pairs in one mini-batch
+            return torch.arange(len(pairs))
+        return torch.from_numpy(np.argsort([-CrossEncoder._input_length(pair) for pair in pairs], kind="stable"))
 
     def predict_minibatch(
         self,
@@ -246,6 +255,8 @@ class CachedMultipleNegativesRankingLoss(MultipleNegativesRankingLoss):
             candidates.extend(negatives)
 
         pairs = list(zip(anchors, candidates))
+        order = self._get_prediction_order(pairs)
+        pairs = [pairs[idx] for idx in order.tolist()]
         grad_enabled = torch.is_grad_enabled()
 
         logits = []
@@ -258,15 +269,24 @@ class CachedMultipleNegativesRankingLoss(MultipleNegativesRankingLoss):
             prompt=prompt,
             task=task,
         ):
-            logits.append(minibatch_logits.detach().requires_grad_())
+            logits.append(minibatch_logits.detach())
             random_states.append(random_state)
+
+        # Restore the original order for the loss
+        mini_batch_sizes = [len(minibatch_logits) for minibatch_logits in logits]
+        sorted_logits = torch.cat(logits)
+        order = order.to(sorted_logits.device)
+        logits = torch.empty_like(sorted_logits)
+        logits[order] = sorted_logits
 
         if not grad_enabled:
             # If grad is not enabled (e.g. in evaluation), then we don't have to worry about the gradients or backward hook
-            return self.calculate_loss(logits, batch_size)
+            return self.calculate_loss([logits], batch_size)
 
         # Step (2): Calculate the loss, backward up to the logits and cache the gradients wrt. to the logits
-        loss, cache = self.calculate_loss_and_cache_gradients(logits, batch_size)
+        loss, cache = self.calculate_loss_and_cache_gradients([logits.requires_grad_()], batch_size)
+        # The backward hook goes through the sorted mini-batches again
+        cache = list(torch.cat(cache)[order].split(mini_batch_sizes))
 
         # Step (3): a 2nd prediction step with gradients, connecting the cached gradients into
         # the backward chain. The hook gets this pass's cache, so another forward cannot clobber it.
