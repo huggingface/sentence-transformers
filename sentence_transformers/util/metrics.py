@@ -19,6 +19,8 @@ def _reciprocal_rank(y_true: list[int] | np.ndarray, y_score: list[float] | np.n
     positive_scores = scores[np.asarray(y_true, dtype=bool)]
     if positive_scores.size == 0:
         return 0.0
+    if np.isnan(scores).any():
+        raise ValueError("Cannot compute reciprocal rank with NaN scores.")
 
     best_positive_score = positive_scores.max()
     first_rank = 1 + np.count_nonzero(scores > best_positive_score)
