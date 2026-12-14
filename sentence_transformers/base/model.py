@@ -644,6 +644,9 @@ class BaseModel(nn.Sequential, PeftAdapterMixin, ABC):
                     if key in module_kwarg_keys or (hasattr(module, "forward_kwargs") and key in module.forward_kwargs)
                 }
             input = module(input, **module_kwargs)
+        # DDP can't find the output tensors in a BatchEncoding, as it's not a real dict
+        if isinstance(input, Mapping) and not isinstance(input, dict):
+            input = dict(input)
         return input
 
     def compile(self, *args, **kwargs) -> None:
