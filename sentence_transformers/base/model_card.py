@@ -530,15 +530,17 @@ class BaseModelCardData(CardData):
         self.best_model_step = step
 
     def set_widget_examples(self, dataset: Dataset | DatasetDict) -> None:
-        if not self.generate_widget_examples:
-            return
-
         if isinstance(dataset, (IterableDataset, IterableDatasetDict)):
             # We can't set widget examples from an IterableDataset without losing data
             return
 
         if isinstance(dataset, Dataset):
             dataset = DatasetDict(dataset=dataset)
+
+        if not self.generate_widget_examples:
+            if self.model and not self.model.supports("text"):
+                self._set_multimodal_usage_examples(dataset)
+            return
 
         self.widget = []
         # Pick 5 random datasets to generate widget examples from
