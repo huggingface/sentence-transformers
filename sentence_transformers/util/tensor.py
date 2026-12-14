@@ -288,6 +288,16 @@ def repad_flattened_features(features: dict[str, Any]) -> dict[str, Any]:
     return features
 
 
+def _unpad_token_embeddings(features: dict[str, Any]) -> list[Tensor]:
+    embeddings = features["token_embeddings"]
+    mask = features.get("attention_mask")
+    if mask is not None:
+        return [row[keep] for row, keep in zip(embeddings, mask.bool(), strict=True)]
+    if "cu_seq_lens_q" in features:
+        return list(embeddings.squeeze(0).split(features["cu_seq_lens_q"].diff().tolist()))
+    return list(embeddings.unbind())
+
+
 def stack_padded_token_embeddings(embeddings: list[Tensor], masks: list[Tensor]) -> tuple[Tensor, Tensor]:
     """Stack a list of ``(B, T_i, D)`` token embeddings and their ``(B, T_i)`` masks along
     ``dim=1``, padding each column up to the batch-wide max token count.

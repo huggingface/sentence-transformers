@@ -23,13 +23,11 @@ class CrossEncoderRerankingEvaluator(BaseEvaluator):
     documents and sorts them in decreasing order. Then, ``MRR@10``, ``NDCG@10`` and ``MAP`` are computed to measure the quality of the ranking.
     MRR is averaged over all possible orderings of documents with equal scores.
 
-    The evaluator expects a list of samples. Each sample is a dictionary with the mandatory "query" and "positive" keys,
-    and either a "negative" or a "documents" key. The "query" is the search query, the "positive" is a list of relevant
-    documents, and the "negative" is a list of irrelevant documents. Alternatively, the "documents" key can be used to
-    provide a list of all documents, including the positive ones. In this case, the evaluator will assume that the list
-    is already ranked by similarity, with the most similar documents first, and will report both the reranking performance
-    as well as the performance before reranking. This can be useful to measure the improvement of the reranking on
-    top of a first-stage retrieval (e.g. a SentenceTransformer model).
+    Each sample must include a search query ("query") and a list of relevant documents ("positive").
+    Use the same format for all samples in an evaluation. Provide either "negative" for a list of irrelevant
+    documents or "documents" for a ranked list of all retrieved documents, most similar first.
+    With "documents", the evaluator reports scores before and after reranking so you can measure the improvement
+    over first-stage retrieval (e.g. a SentenceTransformer model).
 
     Note that the maximum score is 1.0 by default, because all positive documents are included in the ranking. This
     can be toggled off by using samples with ``documents`` instead of ``negative``, i.e. ranked lists of all documents
@@ -157,17 +155,21 @@ class CrossEncoderRerankingEvaluator(BaseEvaluator):
 
         all_pairs = []  # flat list of [query, doc] pairs for model.predict()
         sample_metadata = []
+        candidate_key = "documents" if "documents" in self.samples[0] else "negative"
 
         for instance in self.samples:
             if "query" not in instance:
                 raise ValueError("CrossEncoderRerankingEvaluator requires a 'query' key in each sample.")
             if "positive" not in instance:
                 raise ValueError("CrossEncoderRerankingEvaluator requires a 'positive' key in each sample.")
-            if ("negative" in instance and "documents" in instance) or (
-                "negative" not in instance and "documents" not in instance
-            ):
+            if ("negative" in instance) == ("documents" in instance):
                 raise ValueError(
                     "CrossEncoderRerankingEvaluator requires exactly one of 'negative' and 'documents' in each sample."
+                )
+            if candidate_key not in instance:
+                raise ValueError(
+                    "CrossEncoderRerankingEvaluator cannot mix samples with 'negative' and samples with 'documents'. "
+                    "Evaluate each format separately."
                 )
 
             query = instance["query"]
@@ -308,6 +310,6 @@ class CrossEncoderRerankingEvaluator(BaseEvaluator):
         config_dict = {
             "at_k": self.at_k,
         }
-        if self.samples and "documents" in self.samples[0]:
+        if "documents" in self.samples[0]:
             config_dict["always_rerank_positives"] = self.always_rerank_positives
         return config_dict

@@ -537,6 +537,11 @@ class BaseModelCardData(CardData):
         if isinstance(dataset, Dataset):
             dataset = DatasetDict(dataset=dataset)
 
+        if not self.generate_widget_examples:
+            if self.model and not self.model.supports("text"):
+                self._set_multimodal_usage_examples(dataset)
+            return
+
         self.widget = []
         # Pick 5 random datasets to generate widget examples from
         dataset_names = Counter(random.choices(list(dataset.keys()), k=5))

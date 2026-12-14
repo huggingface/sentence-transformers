@@ -15,6 +15,7 @@ from torch import Tensor, nn
 
 from sentence_transformers.base.modules.module import Module
 from sentence_transformers.util.kernels import _configure_kernel, use_kernel_forward_from_hub
+from sentence_transformers.util.tensor import _unpad_token_embeddings
 
 if TYPE_CHECKING:
     from transformers import KernelConfig
@@ -96,7 +97,6 @@ class BaseTokenPooling(Module, ABC):
             return features
 
         token_embeddings = features["token_embeddings"]
-        attention_mask = features["attention_mask"].bool()
         device = token_embeddings.device
 
         if token_embeddings.shape[0] == 0:
@@ -104,7 +104,7 @@ class BaseTokenPooling(Module, ABC):
             return features
 
         # Gather valid tokens because attention masks can contain holes as well as trailing padding.
-        documents = [embedding[mask] for embedding, mask in zip(token_embeddings, attention_mask)]
+        documents = _unpad_token_embeddings(features)
         pooled_documents = self._pool_documents(documents)
 
         # Always right-pad back to (B, max_t, D). The output padding side is an internal detail:
