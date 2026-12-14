@@ -58,9 +58,7 @@ word_embedding_model = Transformer(model_name, max_seq_length=max_seq_length)
 # Apply mean pooling
 pooling_model = Pooling(
     word_embedding_model.get_embedding_dimension(),
-    pooling_mode_mean_tokens=True,
-    pooling_mode_cls_token=False,
-    pooling_mode_max_tokens=False,
+    pooling_mode="mean",
 )
 model = SentenceTransformer(modules=[word_embedding_model, pooling_model])
 

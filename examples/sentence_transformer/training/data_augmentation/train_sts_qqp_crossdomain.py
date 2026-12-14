@@ -95,9 +95,7 @@ word_embedding_model = Transformer(model_name, max_seq_length=max_seq_length, mo
 # Apply mean pooling to get one fixed sized sentence vector
 pooling_model = Pooling(
     word_embedding_model.get_embedding_dimension(),
-    pooling_mode_mean_tokens=True,
-    pooling_mode_cls_token=False,
-    pooling_mode_max_tokens=False,
+    pooling_mode="mean",
 )
 
 bi_encoder = SentenceTransformer(modules=[word_embedding_model, pooling_model])
