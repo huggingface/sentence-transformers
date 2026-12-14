@@ -726,10 +726,19 @@ def test_semantic_search_usearch_float_index_preserves_native_scores(dtype: str,
 
 
 @pytest.mark.parametrize("precision", ["int8", "uint8"])
-def test_scalar_quantize_preserves_upper_endpoint(precision: str) -> None:
-    # In float32, 0.01 / (0.01 / 255) rounds to 254.99998 before flooring.
-    ranges = np.array([[0.0, 3.0], [0.01, 3.0]], dtype=np.float32)
-    embeddings = np.array([[0.00999, 3.0], [0.01, 3.0]], dtype=np.float32)
+@pytest.mark.parametrize(
+    ("dtype", "range_dtype", "upper"),
+    [
+        (np.float32, np.float32, 0.01),
+        (np.float64, np.float32, 0.01),
+        (np.float64, np.float64, 0.09),
+    ],
+)
+def test_scalar_quantize_preserves_upper_endpoint(
+    precision: str, dtype, range_dtype, upper: float
+) -> None:
+    ranges = np.array([[0.0, 3.0], [upper, 3.0]], dtype=range_dtype)
+    embeddings = np.array([[upper * 0.999, 3.0], [upper, 3.0]], dtype=dtype)
 
     result = quantize_embeddings(embeddings, precision, ranges=ranges)
 
