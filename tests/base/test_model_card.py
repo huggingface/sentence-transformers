@@ -307,6 +307,19 @@ class TestSetWidgetExamples:
         data.set_widget_examples(dataset)
         assert data.widget
 
+    @pytest.mark.parametrize("generate_widget_examples", [True, False])
+    def test_widget_examples_follow_generate_widget_examples(self, generate_widget_examples) -> None:
+        dataset = Dataset.from_dict(
+            {
+                "anchor": [f"anchor sentence {i}" for i in range(10)],
+                "positive": [f"positive sentence {i}" for i in range(10)],
+            }
+        )
+        data = _make_model_card_data(generate_widget_examples=generate_widget_examples)
+        data.set_widget_examples(dataset)
+        assert bool(data.widget) is generate_widget_examples
+        assert bool(data.usage_examples) is generate_widget_examples
+
 
 class TestIsTypedMediaDict:
     def test_audio_dict(self) -> None:
