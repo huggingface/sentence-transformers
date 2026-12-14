@@ -483,22 +483,16 @@ def _maxsim(
         score_chunks = []
         for d_start, d_end in document_ranges:
             chunk_b, chunk_b_mask = _pad_chunk(b, b_mask, d_start, d_end, scoring_device, "b_mask")
-            score_chunks.append(score_chunk(chunk_a, chunk_b, chunk_a_mask, chunk_b_mask).to(result_device))
+            dtype = torch.promote_types(chunk_a.dtype, chunk_b.dtype)
+            score_chunks.append(
+                score_chunk(chunk_a.to(dtype), chunk_b.to(dtype), chunk_a_mask, chunk_b_mask).to(result_device)
+            )
         query_score_chunks.append(score_chunks[0] if len(score_chunks) == 1 else torch.cat(score_chunks, dim=1))
     # cat copies even a single chunk, which is the common case of a batch that fits the budget.
     scores = query_score_chunks[0] if len(query_score_chunks) == 1 else torch.cat(query_score_chunks, dim=0)
     if query_token_counts is not None:
         scores = scores / query_token_counts.to(device=scores.device, dtype=scores.dtype).unsqueeze(1)
     return scores
-
-
-def _maxsim_token_scores(equation: str, a: Tensor, b: Tensor) -> Tensor:
-    # A bf16 encoder can return bf16 tensors for queries but float32 NumPy arrays for documents.
-    # einsum needs a common dtype. Promote only the chunks being scored.
-    if a.dtype != b.dtype:
-        dtype = torch.promote_types(a.dtype, b.dtype)
-        a, b = a.to(dtype), b.to(dtype)
-    return torch.einsum(equation, a, b)
 
 
 def _maxsim_score_documents(a: Tensor, b: Tensor, a_mask: Tensor | None, b_mask: Tensor | None) -> Tensor:
@@ -517,7 +511,7 @@ def _maxsim_score_documents(a: Tensor, b: Tensor, a_mask: Tensor | None, b_mask:
         return _fill_empty_document_scores(
             torch.zeros(a.shape[0], b.shape[0], dtype=torch.float32, device=b.device), empty
         )
-    scores = _maxsim_token_scores("ash,bth->abst", a, b)
+    scores = torch.einsum("ash,bth->abst", a, b)
     # Documents reduced with max, so masked (padding) tokens are sent to the dtype minimum: multiplying
     # by 0 would let a padding token win the max over a genuinely negative similarity, and a finite fill
     # (e.g. _EMPTY_DOCUMENT_SCORE, a final-score sentinel) could still be undercut by unnormalized real
@@ -659,7 +653,10 @@ def _maxsim_pairwise(
     for start, end in ranges:
         chunk_a, chunk_a_mask = _pad_chunk(a, a_mask, start, end, scoring_device, "a_mask")
         chunk_b, chunk_b_mask = _pad_chunk(b, b_mask, start, end, scoring_device, "b_mask")
-        score_chunks.append(score_chunk(chunk_a, chunk_b, chunk_a_mask, chunk_b_mask).to(result_device))
+        dtype = torch.promote_types(chunk_a.dtype, chunk_b.dtype)
+        score_chunks.append(
+            score_chunk(chunk_a.to(dtype), chunk_b.to(dtype), chunk_a_mask, chunk_b_mask).to(result_device)
+        )
     scores = score_chunks[0] if len(score_chunks) == 1 else torch.cat(score_chunks, dim=0)
     if query_token_counts is not None:
         scores = scores / query_token_counts.to(device=scores.device, dtype=scores.dtype)
@@ -732,7 +729,7 @@ def _maxsim_score_pairs(a: Tensor, b: Tensor, a_mask: Tensor | None, b_mask: Ten
         # Every document is zero-width, nothing to take the max over.
         empty = torch.ones(b.shape[0], dtype=torch.bool, device=b.device)
         return _fill_empty_document_scores(torch.zeros(b.shape[0], dtype=torch.float32, device=b.device), empty)
-    scores = _maxsim_token_scores("bsh,bth->bst", a, b)
+    scores = torch.einsum("bsh,bth->bst", a, b)
     # Documents reduced with max (mask to dtype min so padding never wins, see
     # :func:`_maxsim_score_documents`). Queries reduced with sum (mask to 0). Filled in place: a copy
     # here doubles the largest live tensor.
