@@ -17,6 +17,7 @@ import numpy as np
 import pytest
 import torch
 from huggingface_hub import CommitInfo, HfApi, RepoUrl
+from PIL import Image
 from torch import Tensor, nn
 from transformers import AutoModel, BertConfig, BertModel, BertTokenizer, T5Config, T5EncoderModel
 
@@ -26,6 +27,19 @@ from sentence_transformers.base.model import BaseModel
 from sentence_transformers.base.model_card import BaseModelCardData
 from sentence_transformers.base.modules import Dense
 from sentence_transformers.base.modules.module import Module
+
+
+@pytest.mark.parametrize("model_class", [SentenceTransformer, MultiVectorEncoder])
+def test_encode_image_tokens(model_class) -> None:
+    model = model_class("huggingface-mic/vit-mic", device="cpu")
+    images = [Image.new("RGB", (18, 30), "red"), Image.new("RGB", (30, 24), "blue")]
+    embeddings = model.encode(images, output_value="token_embeddings")
+    for image, embedding in zip(images, embeddings, strict=True):
+        raw = model.encode(image, output_value=None)
+        assert "attention_mask" not in raw
+        torch.testing.assert_close(embedding, raw["token_embeddings"])
+    with model[0].register_forward_hook(lambda module, args, output: output | {"attention_mask": None}):
+        torch.testing.assert_close(model.encode(images[0], output_value="token_embeddings"), embeddings[0])
 
 
 @pytest.mark.parametrize("model_class", [SentenceTransformer, MultiVectorEncoder])
