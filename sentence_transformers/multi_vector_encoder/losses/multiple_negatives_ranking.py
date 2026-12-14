@@ -8,7 +8,7 @@ import torch
 import torch.nn.functional as F
 from torch import Tensor, nn
 
-from sentence_transformers.base.losses.merged_forward import embed_columns_padded
+from sentence_transformers.base.losses.merged_forward import _get_token_embeddings_and_mask, embed_columns_padded
 from sentence_transformers.multi_vector_encoder.model import MultiVectorEncoder
 from sentence_transformers.multi_vector_encoder.scoring.colbert import _colbert_scores
 from sentence_transformers.util import (
@@ -145,8 +145,7 @@ class MultiVectorMultipleNegativesRankingLoss(nn.Module):
         # kwargs and rewrites the output attention_mask into the per-row scoring mask.
         query_features = sentence_features[0]
         query_outputs = self.model(query_features, task=query_features.get("task", "query"))
-        query_embeddings = query_outputs["token_embeddings"]
-        q_mask = query_outputs["attention_mask"].bool()
+        query_embeddings, q_mask = _get_token_embeddings_and_mask(query_outputs)
 
         batch_size = query_embeddings.size(0)
         N = len(sentence_features) - 1

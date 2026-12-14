@@ -26,6 +26,8 @@ AI assistance is welcome. These expectations apply to all contributors, whether 
 
 8. **Fix the cause, not the symptom.** Explain the underlying cause and why your change addresses it, following existing patterns where possible. If the problem originates in a dependency such as [Transformers](https://github.com/huggingface/transformers) or [huggingface_hub](https://github.com/huggingface/huggingface_hub), report it upstream and link the issue or fix in your contribution. Explain why any workaround in Sentence Transformers is necessary.
 
+9. **Allow maintainer edits.** When opening a PR from a fork, leave **Allow edits from maintainers** enabled when available. Maintainers may push changes directly to your PR branch to prepare it for merge. If you need to keep the setting disabled, mention it in the PR description. [GitHub's instructions for enabling maintainer edits](https://docs.github.com/en/pull-requests/how-tos/work-with-forks/allowing-changes-to-a-pull-request-branch-created-from-a-fork)
+
 Maintainer review time is limited. By default, you can have up to two non-draft PRs open at a time. If you've had at least three PRs merged into Sentence Transformers, you're automatically exempt. If you need more than two PRs reviewed in parallel, you can [request an exemption](https://github.com/huggingface/sentence-transformers/issues/4488#need-an-exemption).
 
 We may close submissions that are unverified, duplicative, out of scope, or disproportionately costly to review. Repeated low-effort submissions may result in restrictions on further contributions.

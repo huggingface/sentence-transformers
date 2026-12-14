@@ -483,7 +483,10 @@ def _maxsim(
         score_chunks = []
         for d_start, d_end in document_ranges:
             chunk_b, chunk_b_mask = _pad_chunk(b, b_mask, d_start, d_end, scoring_device, "b_mask")
-            score_chunks.append(score_chunk(chunk_a, chunk_b, chunk_a_mask, chunk_b_mask).to(result_device))
+            dtype = torch.promote_types(chunk_a.dtype, chunk_b.dtype)
+            score_chunks.append(
+                score_chunk(chunk_a.to(dtype), chunk_b.to(dtype), chunk_a_mask, chunk_b_mask).to(result_device)
+            )
         query_score_chunks.append(score_chunks[0] if len(score_chunks) == 1 else torch.cat(score_chunks, dim=1))
     # cat copies even a single chunk, which is the common case of a batch that fits the budget.
     scores = query_score_chunks[0] if len(query_score_chunks) == 1 else torch.cat(query_score_chunks, dim=0)
@@ -650,7 +653,10 @@ def _maxsim_pairwise(
     for start, end in ranges:
         chunk_a, chunk_a_mask = _pad_chunk(a, a_mask, start, end, scoring_device, "a_mask")
         chunk_b, chunk_b_mask = _pad_chunk(b, b_mask, start, end, scoring_device, "b_mask")
-        score_chunks.append(score_chunk(chunk_a, chunk_b, chunk_a_mask, chunk_b_mask).to(result_device))
+        dtype = torch.promote_types(chunk_a.dtype, chunk_b.dtype)
+        score_chunks.append(
+            score_chunk(chunk_a.to(dtype), chunk_b.to(dtype), chunk_a_mask, chunk_b_mask).to(result_device)
+        )
     scores = score_chunks[0] if len(score_chunks) == 1 else torch.cat(score_chunks, dim=0)
     if query_token_counts is not None:
         scores = scores / query_token_counts.to(device=scores.device, dtype=scores.dtype)
