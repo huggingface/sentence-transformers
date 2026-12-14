@@ -127,10 +127,10 @@ def test_semi_hard_triplet_tied_maximum_negative_gradients(dummy_model):
 
 
 @pytest.mark.parametrize(
-    ("loss_class", "expected_gradient"),
-    [(BatchHardTripletLoss, -0.5), (BatchHardSoftMarginTripletLoss, -0.25)],
+    ("loss_class", "scale"),
+    [(BatchHardTripletLoss, 0.25), (BatchHardSoftMarginTripletLoss, 0.125)],
 )
-def test_batch_hard_triplet_tied_negative_gradients(dummy_model, loss_class, expected_gradient):
+def test_batch_hard_triplet_tied_negative_gradients(dummy_model, loss_class, scale):
     embeddings = torch.eye(4, requires_grad=True)
     labels = torch.tensor([0, 0, 1, 1])
     loss_fn = loss_class(dummy_model, distance_metric=BatchHardTripletLossDistanceFunction.cosine_distance)
@@ -138,10 +138,19 @@ def test_batch_hard_triplet_tied_negative_gradients(dummy_model, loss_class, exp
     loss = loss_fn.compute_loss_from_embeddings([embeddings], labels)
     loss.backward()
 
-    # All off-diagonal distances are 1. Each positive pair contributes twice to the batch mean,
-    # and no valid negative affects these coordinates. Softplus halves the gradient at zero.
-    positive_gradients = embeddings.grad[torch.arange(4), [1, 0, 3, 2]]
-    torch.testing.assert_close(positive_gradients, torch.full((4,), expected_gradient))
+    # Each anchor selects its only positive and the first of two tied negatives.
+    expected = torch.tensor([[0, -2, 2, 1], [-2, 0, 1, 0], [2, 1, 0, -2], [1, 0, -2, 0]])
+    torch.testing.assert_close(embeddings.grad, scale * expected)
+
+
+@pytest.mark.parametrize("loss_class", [BatchHardTripletLoss, BatchHardSoftMarginTripletLoss])
+def test_batch_hard_triplet_no_negatives(dummy_model, loss_class):
+    embeddings = torch.tensor([[0.0], [1.0]], requires_grad=True)
+    loss = loss_class(dummy_model).compute_loss_from_embeddings([embeddings], torch.tensor([0, 0]))
+    loss.backward()
+
+    assert loss.item() == 0
+    torch.testing.assert_close(embeddings.grad, torch.zeros_like(embeddings))
 
 
 @pytest.mark.parametrize("separation", [10.0, 1000.0])

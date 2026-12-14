@@ -110,38 +110,8 @@ class BatchHardSoftMarginTripletLoss(BatchHardTripletLoss):
         Returns:
             Label_Sentence_Triplet: scalar tensor containing the triplet loss
         """
-        batch_size = embeddings.shape[0]
-        if labels.numel() != batch_size:
-            raise ValueError(
-                f"{self.__class__.__name__} expects {batch_size} labels (one per example), "
-                f"but got {labels.numel()} labels with shape {tuple(labels.shape)}."
-            )
-        labels = labels.view(-1)
-
-        pairwise_dist = self.distance_metric(embeddings)
-
-        # For each anchor, get the hardest positive
-        # First, we need to get a mask for every valid positive (they should have same label)
-        mask_anchor_positive = BatchHardTripletLoss.get_anchor_positive_triplet_mask(labels).float()
-
-        # We put to 0 any element where (a, p) is not valid (valid if a != p and label(a) == label(p))
-        anchor_positive_dist = mask_anchor_positive * pairwise_dist
-
-        # shape (batch_size, 1)
-        hardest_positive_dist, _ = anchor_positive_dist.max(1, keepdim=True)
-
-        # Adding the row maximum can leave the anchor tied with a valid negative and misdirect its gradient.
-        mask_anchor_negative = BatchHardTripletLoss.get_anchor_negative_triplet_mask(labels)
-        anchor_negative_dist = pairwise_dist.masked_fill(~mask_anchor_negative, float("inf"))
-        hardest_negative_dist, _ = anchor_negative_dist.min(1, keepdim=True)
-
-        # Combine biggest d(a, p) and smallest d(a, n) into final triplet loss with soft margin
-        # tl = hardest_positive_dist - hardest_negative_dist + margin
-        # tl[tl < 0] = 0
-        tl = F.softplus(hardest_positive_dist - hardest_negative_dist)
-        triplet_loss = tl.mean()
-
-        return triplet_loss
+        hardest_positive, hardest_negative = self._get_hardest_distances(labels, embeddings)
+        return F.softplus(hardest_positive - hardest_negative).mean()
 
     def get_config_dict(self) -> dict[str, Any]:
         return {
