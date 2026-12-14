@@ -12,7 +12,7 @@ import sys
 import tempfile
 import traceback
 from abc import ABC, abstractmethod
-from collections import OrderedDict
+from collections import OrderedDict, UserDict
 from collections.abc import Callable, Mapping, Sequence
 from copy import deepcopy
 from functools import cached_property
@@ -644,10 +644,8 @@ class BaseModel(nn.Sequential, PeftAdapterMixin, ABC):
                     if key in module_kwarg_keys or (hasattr(module, "forward_kwargs") and key in module.forward_kwargs)
                 }
             input = module(input, **module_kwargs)
-        # DDP can't find the output tensors in a BatchEncoding, as it's not a real dict
-        if isinstance(input, Mapping) and not isinstance(input, dict):
-            input = dict(input)
-        return input
+        # DDP skips UserDict wrappers such as BatchEncoding when looking for output tensors.
+        return input.data if isinstance(input, UserDict) else input
 
     def compile(self, *args, **kwargs) -> None:
         """
