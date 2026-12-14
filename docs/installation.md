@@ -7,14 +7,16 @@ We recommend **Python 3.10+**, **[PyTorch 2.2+](https://pytorch.org/get-started/
 - **Audio:** Adds dependencies for models that process audio inputs.
 - **Video:** Adds dependencies for models that process video inputs.
 - **Training:** Adds dependencies for training and finetuning models.
-- **ONNX:** Adds dependencies for loading, saving, inference, optimizing, and quantizing of models using the ONNX backend.
+- **ONNX:** Installing `[onnx]` or `[onnx-gpu]` can select an older Sentence Transformers release because of a [dependency conflict with v6](https://github.com/huggingface/sentence-transformers/issues/4426). For v6, use PyTorch or OpenVINO.
 - **OpenVINO:** Adds dependencies for loading, saving, and inference of models using the OpenVINO backend.
 - **Development**: All of the above plus some dependencies for developing Sentence Transformers, see [Editable Install](#editable-install).
 
 ```{eval-rst}
 | To pass :class:`torchcodec.AudioDecoder <torchcodec.decoders.AudioDecoder>` or :class:`torchcodec.VideoDecoder <torchcodec.decoders.VideoDecoder>` instances as inputs, you must install `torchcodec <https://github.com/pytorch/torchcodec>`_ separately, e.g. with: ``pip install torchcodec``.
-| Note that you can mix and match the various extras, e.g. ``pip install -U "sentence-transformers[train,image,video,onnx-gpu]"``.
+| Note that you can mix and match the various extras, e.g. ``pip install -U "sentence-transformers[train,image,video,openvino]"``.
 ```
+
+After installation, we recommend [logging in to Hugging Face](#log-in-to-hugging-face) for higher Hugging Face Hub rate limits and access to private or gated models and datasets your account can read.
 
 ## Install with uv
 
@@ -62,15 +64,15 @@ We recommend **Python 3.10+**, **[PyTorch 2.2+](https://pytorch.org/get-started/
 
 .. tab:: ONNX
 
-    For GPU and CPU:
-    ::
+    The ONNX extras cannot currently be installed with Sentence Transformers v6. The commands below install v5.
 
-        uv pip install -U "sentence-transformers[onnx-gpu]"
+    For CPU inference::
 
-    For CPU only:
-    ::
+        uv pip install -U "sentence-transformers[onnx]==5.*"
 
-        uv pip install -U "sentence-transformers[onnx]"
+    For NVIDIA GPU inference::
+
+        uv pip install -U "sentence-transformers[onnx-gpu]==5.*"
 
 .. tab:: OpenVINO
 
@@ -132,15 +134,15 @@ We recommend **Python 3.10+**, **[PyTorch 2.2+](https://pytorch.org/get-started/
 
 .. tab:: ONNX
 
-    For GPU and CPU:
-    ::
+    The ONNX extras cannot currently be installed with Sentence Transformers v6. The commands below install v5.
 
-        pip install -U "sentence-transformers[onnx-gpu]"
+    For CPU inference::
 
-    For CPU only:
-    ::
+        pip install -U "sentence-transformers[onnx]==5.*"
 
-        pip install -U "sentence-transformers[onnx]"
+    For NVIDIA GPU inference::
+
+        pip install -U "sentence-transformers[onnx-gpu]==5.*"
 
 .. tab:: OpenVINO
 
@@ -204,15 +206,15 @@ The base package is available on conda-forge. Extras (e.g. `[image]`, `[train]`)
 
 .. tab:: ONNX
 
-    For GPU and CPU:
-    ::
+    The ONNX extras cannot currently be installed with Sentence Transformers v6. The commands below install v5.
 
-        pip install -U "sentence-transformers[onnx-gpu]"
+    For CPU inference::
 
-    For CPU only:
-    ::
+        pip install -U "sentence-transformers[onnx]==5.*"
 
-        pip install -U "sentence-transformers[onnx]"
+    For NVIDIA GPU inference::
+
+        pip install -U "sentence-transformers[onnx-gpu]==5.*"
 
 .. tab:: OpenVINO
 
@@ -276,15 +278,7 @@ You can install `sentence-transformers` directly from source to take advantage o
 
 .. tab:: ONNX
 
-    For GPU and CPU:
-    ::
-
-        pip install -U "sentence-transformers[onnx-gpu] @ git+https://github.com/huggingface/sentence-transformers.git"
-
-    For CPU only:
-    ::
-
-        pip install -U "sentence-transformers[onnx] @ git+https://github.com/huggingface/sentence-transformers.git"
+    The ONNX extras cannot currently be installed from ``main``. To use ONNX with Sentence Transformers v5, follow the `pip instructions <#install-with-pip>`_.
 
 .. tab:: OpenVINO
 
@@ -299,6 +293,32 @@ You can install `sentence-transformers` directly from source to take advantage o
         pip install -U "sentence-transformers[dev] @ git+https://github.com/huggingface/sentence-transformers.git"
 
 ```
+
+## Log in to Hugging Face
+
+We recommend logging in to Hugging Face before downloading models or datasets. Logging in provides [higher Hugging Face Hub rate limits](https://huggingface.co/docs/hub/rate-limits), even with a free account, and lets you download private or gated models and datasets your account can read. Public, ungated models can still be downloaded without logging in.
+
+Run the following command in your terminal and follow the prompts. The `hf` command is included with `huggingface_hub`, a dependency of Sentence Transformers:
+
+```bash
+hf auth login
+```
+
+Alternatively, log in from Python or a notebook:
+
+```python
+from huggingface_hub import login
+
+login()
+```
+
+Sentence Transformers uses your saved credentials automatically by default, so you can continue loading models with the same code. To check your login, run `hf auth whoami`.
+
+For servers, containers, or CI, provide a Hugging Face access token through the [`HF_TOKEN` environment variable](https://huggingface.co/docs/huggingface_hub/package_reference/environment_variables#hf_token) before starting Python. This takes precedence over a saved token.
+
+A token with read access is sufficient for downloading models and datasets. Uploading models requires write access to the destination repository. Create tokens in your [Hugging Face settings](https://huggingface.co/settings/tokens) and see [token permissions](https://huggingface.co/docs/hub/security-tokens) for details. For gated models, your account must also have been granted access to the model.
+
+For more details, see the [Hugging Face authentication guide](https://huggingface.co/docs/huggingface_hub/quick-start#authentication).
 
 ## Editable Install
 

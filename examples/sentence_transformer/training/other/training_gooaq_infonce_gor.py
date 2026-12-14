@@ -1,3 +1,9 @@
+# /// script
+# requires-python = ">=3.10"
+# dependencies = [
+#     "sentence-transformers[train]>=6.3.0",
+# ]
+# ///
 """
 This script trains a sentence transformer using a combination of InfoNCE (via MultipleNegativesRankingLoss)
 and Global Orthogonal Regularization (GOR) loss. The combination helps learn embeddings that are both
@@ -126,7 +132,6 @@ dev_evaluator(model)
 short_model_name = model_name if "/" not in model_name else model_name.split("/")[-1]
 run_name = f"{short_model_name}-gooaq-infonce-gor"
 args = SentenceTransformerTrainingArguments(
-    # Required parameter:
     output_dir=f"models/{run_name}",
     # Optional training parameters:
     num_train_epochs=num_epochs,
@@ -134,8 +139,7 @@ args = SentenceTransformerTrainingArguments(
     per_device_eval_batch_size=train_batch_size,
     learning_rate=2e-5,
     warmup_ratio=0.1,
-    fp16=False,  # Set to False if you get an error that your GPU can't run on FP16
-    bf16=True,  # Set to True if you have a GPU that supports BF16
+    bf16=True,  # Replace with fp16=True if your GPU lacks BF16 support
     # Use NO_DUPLICATES to ensure each batch has unique samples, which benefits MultipleNegativesRankingLoss
     batch_sampler=BatchSamplers.NO_DUPLICATES,
     # Optional tracking/debugging parameters:
@@ -169,7 +173,7 @@ final_output_dir = f"models/{run_name}/final"
 model.save_pretrained(final_output_dir)
 
 # 9. (Optional) save the model to the Hugging Face Hub!
-# It is recommended to run `hf auth login` to log into your Hugging Face account first
+# Uploading requires a token with write access, provided via `hf auth login` or `HF_TOKEN`.
 try:
     model.push_to_hub(run_name)
 except Exception:

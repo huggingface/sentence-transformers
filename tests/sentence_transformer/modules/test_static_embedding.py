@@ -14,17 +14,12 @@ from safetensors.torch import save_file
 from tokenizers import Tokenizer
 from tokenizers.models import WordLevel
 from tokenizers.pre_tokenizers import Whitespace
+from transformers import PreTrainedTokenizerFast
 from transformers import __version__ as transformers_version
 
 from sentence_transformers import SentenceTransformer
 from sentence_transformers.sentence_transformer.modules.static_embedding import StaticEmbedding
 
-try:
-    import model2vec
-except ImportError:
-    model2vec = None
-
-skip_if_no_model2vec = pytest.mark.skipif(model2vec is None, reason="The model2vec library is not installed.")
 skip_if_transformers_5_or_higher = pytest.mark.skipif(
     Version(transformers_version) >= Version("5.0.0rc0"), reason="Transformers version is v5.0.0rc0 or higher."
 )
@@ -47,6 +42,20 @@ def test_tokenize(static_embedding: StaticEmbedding) -> None:
     assert "offsets" in tokens
 
 
+@pytest.mark.parametrize("tokenizer_kwargs", [{"padding": True}, {"truncation": True, "max_length": 4}])
+def test_tokenize_after_transformers_tokenizer_call(tokenizer: Tokenizer, tokenizer_kwargs: dict[str, Any]) -> None:
+    """Calls of the transformers tokenizer that a StaticEmbedding was created with don't change its tokenization"""
+    transformers_tokenizer = PreTrainedTokenizerFast(tokenizer_object=tokenizer, pad_token="[PAD]")
+    static_embedding = StaticEmbedding(transformers_tokenizer, embedding_dim=32)
+    texts = ["Hello world!", "This sentence is a bit longer than the first one."]
+    expected = static_embedding.preprocess(texts)
+
+    transformers_tokenizer(texts, **tokenizer_kwargs)
+    tokens = static_embedding.preprocess(texts)
+    assert torch.equal(tokens["input_ids"], expected["input_ids"])
+    assert torch.equal(tokens["offsets"], expected["offsets"])
+
+
 def test_forward(static_embedding: StaticEmbedding) -> None:
     texts = ["Hello world!", "How are you?"]
     tokens = static_embedding.preprocess(texts)
@@ -64,8 +73,8 @@ def test_save_and_load(tmp_path: Path, static_embedding: StaticEmbedding) -> Non
 
 
 @skip_if_transformers_5_or_higher()  # Model2vec distillation is not yet compatible with transformers v5+
-@skip_if_no_model2vec()
 def test_from_distillation() -> None:
+    pytest.importorskip("model2vec", exc_type=ImportError)
     model = StaticEmbedding.from_distillation("sentence-transformers-testing/stsb-bert-tiny-safetensors", pca_dims=32)
     # The shape has been 29528 for <0.5.0, 29525 for 0.5.0, and 29524 for >=0.6.0, so let's make a safer test
     # that checks the first dimension is close to 29525 and the second dimension is 32.
@@ -108,8 +117,8 @@ def test_from_distillation_passes_device_to_model2vec(
     assert captured == {"model_name": "dummy-teacher", "device": device_kwargs.get("device")}
 
 
-@skip_if_no_model2vec()
 def test_from_model2vec() -> None:
+    pytest.importorskip("model2vec", exc_type=ImportError)
     model = StaticEmbedding.from_model2vec("minishlab/M2V_base_output")
     assert model.embedding.weight.shape == (29528, 256)
 
@@ -155,8 +164,22 @@ def test_load_model2vec_small_weights(tmp_path: Path, embedding_dtype: torch.dty
     torch.testing.assert_close(output, expected, rtol=1e-6, atol=0)
 
 
-@skip_if_no_model2vec()
+def test_load_model2vec_int8_embeddings(tmp_path: Path) -> None:
+    tokenizer = Tokenizer(WordLevel({"[UNK]": 0, "hello": 1, "world": 2}, unk_token="[UNK]"))
+    tokenizer.pre_tokenizer = Whitespace()
+    tokenizer.save(str(tmp_path / "tokenizer.json"))
+    embeddings = torch.tensor([[0, 0], [127, -3], [-64, 9]], dtype=torch.int8)
+    save_file({"embeddings": embeddings}, str(tmp_path / "model.safetensors"))
+
+    model = StaticEmbedding.load(str(tmp_path))
+    assert model.embedding.weight.dtype == torch.float32
+    output = model(model.preprocess(["hello world", "world"]))["sentence_embedding"]
+    torch.testing.assert_close(output, torch.tensor([[31.5, 3.0], [-64.0, 9.0]]))
+
+
 def test_from_model2vec_mapping_and_weights(tmp_path: Path) -> None:
+    pytest.importorskip("model2vec", exc_type=ImportError)
+
     import numpy as np
     from model2vec import StaticModel
 

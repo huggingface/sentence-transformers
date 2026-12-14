@@ -5,7 +5,6 @@ import logging
 import os
 import random
 import re
-import time
 from collections import Counter, UserDict, defaultdict
 from copy import copy
 from dataclasses import dataclass, field, fields
@@ -13,6 +12,7 @@ from pathlib import Path
 from platform import python_version
 from pprint import pformat
 from textwrap import indent
+from time import perf_counter
 from typing import TYPE_CHECKING, Any, Literal
 
 import torch
@@ -20,7 +20,6 @@ import transformers
 from huggingface_hub import CardData, ModelCard
 from huggingface_hub import dataset_info as get_dataset_info
 from huggingface_hub import model_info as get_model_info
-from huggingface_hub.repocard_data import EvalResult, eval_results_to_model_index
 from huggingface_hub.utils import yaml_dump
 from torch import nn
 from tqdm.autonotebook import tqdm
@@ -112,6 +111,9 @@ class BaseModelCardCallback(TrainerCallback):
         **kwargs,
     ) -> None:
         model.model_card_data.add_tags("generated_from_trainer")
+        if os.getenv("HF_JOB_ID"):
+            model.model_card_data.add_tags("hf_jobs")
+            model.model_card_data.hf_job_flavor = os.getenv("HF_JOB_FLAVOR")
 
         # Try to set the code carbon callback if it exists
         callbacks = [
@@ -123,12 +125,20 @@ class BaseModelCardCallback(TrainerCallback):
         # Try to infer the dataset "name", "id" and "revision" from the dataset cache files
         if trainer.train_dataset:
             model.model_card_data.train_datasets = model.model_card_data.extract_dataset_metadata(
-                trainer.train_dataset, model.model_card_data.train_datasets, trainer.loss, "train"
+                dataset=trainer.train_dataset,
+                dataset_metadata=model.model_card_data.train_datasets,
+                loss=trainer.loss,
+                dataset_type="train",
+                router_mapping=args.router_mapping,
             )
 
         if trainer.eval_dataset:
             model.model_card_data.eval_datasets = model.model_card_data.extract_dataset_metadata(
-                trainer.eval_dataset, model.model_card_data.eval_datasets, trainer.loss, "eval"
+                dataset=trainer.eval_dataset,
+                dataset_metadata=model.model_card_data.eval_datasets,
+                loss=trainer.loss,
+                dataset_type="eval",
+                router_mapping=args.router_mapping,
             )
 
         losses = get_losses(trainer.loss)
@@ -181,7 +191,14 @@ class BaseModelCardCallback(TrainerCallback):
             for key, value in args_dict.items()
             if key not in ignore_keys and key in self.default_args_dict and value != self.default_args_dict[key]
         }
-        model.model_card_data._training_start_time = time.time()
+        model.model_card_data._training_start_time = perf_counter()
+        model.model_card_data._training_end_time = None
+        model.model_card_data.evaluation_duration = 0.0
+
+    def on_train_end(
+        self, args: BaseTrainingArguments, state: TrainerState, control: TrainerControl, model: BaseModel, **kwargs
+    ) -> None:
+        model.model_card_data._training_end_time = perf_counter()
 
     def on_evaluate(
         self,
@@ -192,6 +209,10 @@ class BaseModelCardCallback(TrainerCallback):
         metrics: dict[str, float],
         **kwargs,
     ) -> None:
+        card_data = model.model_card_data
+        if card_data._training_start_time is not None and card_data._training_end_time is None:
+            card_data.evaluation_duration += sum(value for key, value in metrics.items() if key.endswith("_runtime"))
+
         loss_dict = {
             " ".join(key.split("_")[1:]): metrics[key]
             for key in metrics
@@ -199,8 +220,6 @@ class BaseModelCardCallback(TrainerCallback):
         }
         if len(loss_dict) == 1 and "loss" in loss_dict:
             loss_dict = {"Validation Loss": loss_dict["loss"]}
-        if "eval_runtime" in metrics:
-            model.model_card_data.evaluation_duration += metrics["eval_runtime"]
 
         if (
             model.model_card_data.training_logs
@@ -247,10 +266,8 @@ YAML_FIELDS = [
     "library_name",
     "tags",
     "datasets",
-    "metrics",
     "pipeline_tag",
     "widget",
-    "model-index",
     "co2_eq_emissions",
     "base_model",
 ]
@@ -263,6 +280,7 @@ IGNORED_FIELDS = [
     "_asset_cache",
     "_cached_dict",
     "_training_start_time",
+    "_training_end_time",
     "evaluation_duration",
 ]
 
@@ -387,7 +405,9 @@ class BaseModelCardData(CardData):
     usage_examples_display: list | None = field(default=None, init=False, repr=False)
     label_example_list: list[dict[str, str]] = field(default_factory=list, init=False)
     code_carbon_callback: CodeCarbonCallback | None = field(default=None, init=False)
+    hf_job_flavor: str | None = field(default=None, init=False)
     _training_start_time: float | None = field(default=None, init=False)
+    _training_end_time: float | None = field(default=None, init=False)
     evaluation_duration: float = field(default=0.0, init=False)
     citations: dict[str, str] = field(default_factory=dict, init=False)
     best_model_step: int | None = field(default=None, init=False)
@@ -565,7 +585,12 @@ class BaseModelCardData(CardData):
 
             lengths = {}
             for idx, sample in enumerate(sampled_rows):
-                lengths[idx] = sum(len(value) for key, value in sample.items() if key != "dataset_name")
+                values = [value for key, value in sample.items() if key != "dataset_name"]
+                if any(value == "" or (isinstance(value, dict) and "" in value.values()) for value in values):
+                    continue
+                lengths[idx] = sum(len(value) for value in values)
+            if not lengths:
+                continue
 
             indices, _ = zip(*sorted(lengths.items(), key=lambda x: x[1]))
             target_indices, backup_indices = indices[:num_samples], list(indices[num_samples:][::-1])
@@ -997,7 +1022,7 @@ class BaseModelCardData(CardData):
 
         return [dataset_output]
 
-    def _compute_column_stats(self, dataset: Dataset, column: str) -> dict[str, Any]:
+    def _compute_column_stats(self, dataset: Dataset, column: str, task: str | None = None) -> dict[str, Any]:
         """Compute the stats entry for a single column using bounded-memory chunking.
 
         Iterates at most 100 rows in chunks of 8 so
@@ -1030,7 +1055,8 @@ class BaseModelCardData(CardData):
                 suffix = "characters"
                 # `*ForRetrieval` processors render text as queries regardless of task: request the
                 # query treatment directly instead of triggering the text-as-document warning.
-                task = "query" if getattr(self.model[0], "transformer_task", None) == "retrieval" else "document"
+                if task is None:
+                    task = "query" if getattr(self.model[0], "transformer_task", None) == "retrieval" else "document"
                 for chunk in chunks():
                     tokenized = self.model.preprocess(chunk, task=task)
                     if isinstance(tokenized, (dict, UserDict)) and "attention_mask" in tokenized:
@@ -1161,6 +1187,7 @@ class BaseModelCardData(CardData):
         dataset: Dataset | IterableDataset | None,
         dataset_info: dict[str, Any],
         loss: dict[str, nn.Module] | nn.Module | None,
+        router_mapping: dict[str, str] | None = None,
     ) -> dict[str, str]:
         """
         Given a dataset, compute the following:
@@ -1174,6 +1201,8 @@ class BaseModelCardData(CardData):
         * 3 Example samples
         * Loss function name
             - Loss function config
+
+        When provided, ``router_mapping`` supplies the per-column task used for token statistics.
         """
         if not dataset:
             return {}
@@ -1190,7 +1219,9 @@ class BaseModelCardData(CardData):
         dataset_info["stats"] = {}
         if isinstance(dataset, Dataset):
             for column in dataset_columns:
-                dataset_info["stats"][column] = self._compute_column_stats(dataset, column)
+                dataset_info["stats"][column] = self._compute_column_stats(
+                    dataset, column, task=(router_mapping or {}).get(column)
+                )
 
             def to_html_list(data: dict):
                 if not data:
@@ -1252,7 +1283,9 @@ class BaseModelCardData(CardData):
         dataset_metadata: list[dict[str, Any]],
         loss: nn.Module | dict[str, nn.Module],
         dataset_type: Literal["train", "eval"],
+        router_mapping: dict[str, str] | dict[str, dict[str, str]] | None = None,
     ) -> list[dict[str, Any]]:
+        router_mapping = router_mapping or {}
         if dataset:
             if dataset_metadata and (
                 (isinstance(dataset, DatasetDict) and len(dataset_metadata) != len(dataset))
@@ -1268,18 +1301,22 @@ class BaseModelCardData(CardData):
                 dataset_metadata = self.infer_datasets(dataset)
 
             if isinstance(dataset, DatasetDict):
+                per_dataset_mapping = isinstance(next(iter(router_mapping.values()), None), dict)
                 dataset_metadata = [
                     self.compute_dataset_metrics(
                         dataset_value,
                         dataset_info,
                         loss[dataset_name] if isinstance(loss, dict) else loss,
+                        router_mapping=router_mapping.get(dataset_name, {}) if per_dataset_mapping else router_mapping,
                     )
                     for dataset_name, dataset_value, dataset_info in zip(
                         dataset.keys(), dataset.values(), dataset_metadata
                     )
                 ]
             else:
-                dataset_metadata = [self.compute_dataset_metrics(dataset, dataset_metadata[0], loss)]
+                dataset_metadata = [
+                    self.compute_dataset_metrics(dataset, dataset_metadata[0], loss, router_mapping=router_mapping)
+                ]
 
         # Try to get the number of training samples
         if dataset_type == "train":
@@ -1319,10 +1356,10 @@ class BaseModelCardData(CardData):
         from sentence_transformers.base.evaluation import SequentialEvaluator
         from sentence_transformers.sentence_transformer.evaluation import (
             InformationRetrievalEvaluator,
-            NanoBEIREvaluator,
+            NanoRetrievalEvaluator,
         )
 
-        ir_classes = (InformationRetrievalEvaluator, NanoBEIREvaluator)
+        ir_classes = (InformationRetrievalEvaluator, NanoRetrievalEvaluator)
         for evaluator in self.eval_results_dict or {}:
             sub_evaluators = evaluator.evaluators if isinstance(evaluator, SequentialEvaluator) else [evaluator]
             if any(isinstance(sub_evaluator, ir_classes) for sub_evaluator in sub_evaluators):
@@ -1390,18 +1427,8 @@ class BaseModelCardData(CardData):
                     break
 
     def format_eval_metrics(self) -> dict[str, Any]:
-        """Format the evaluation metrics for the model card.
-
-        The following keys will be returned:
-        - eval_metrics: A list of dictionaries containing the class name, description, dataset name, and a markdown table
-          This is used to display the evaluation metrics in the model card.
-        - metrics: A list of all metric keys. This is used in the model card metadata.
-        - model-index: A list of dictionaries containing the task name, task type, dataset type, dataset name, metric name,
-          metric type, and metric value. This is used to display the evaluation metrics in the model card metadata.
-        """
+        """Format evaluator details and Markdown tables for the model card body under the ``eval_metrics`` key."""
         eval_metrics = []
-        all_metrics = {}
-        eval_results = []
         for evaluator, metrics in self.eval_results_dict.items():
             name = getattr(evaluator, "name", None)
             primary_metric = getattr(evaluator, "primary_metric", None)
@@ -1452,34 +1479,6 @@ class BaseModelCardData(CardData):
                 }
             )
 
-            def try_to_float(metric_value):
-                try:
-                    return float(metric_value)
-                except Exception:
-                    pass
-
-                if isinstance(metric_value, str) and " " in metric_value:
-                    return try_to_float(metric_value.split()[0])
-
-                return None
-
-            eval_results.extend(
-                [
-                    EvalResult(
-                        task_name=description,
-                        task_type=description.lower().replace(" ", "-"),
-                        dataset_type=dataset_name or "unknown",
-                        dataset_name=dataset_name.replace("_", " ").replace("-", " ") if dataset_name else "Unknown",
-                        metric_name=metric_key.replace("_", " ").title(),
-                        metric_type=metric_key,
-                        metric_value=metric_value_float,
-                    )
-                    for metric_key, metric_value in metrics.items()
-                    if (metric_value_float := try_to_float(metric_value)) is not None
-                ]
-            )
-            all_metrics.update(metrics)
-
         # Group eval_metrics together by class name and table_lines metrics
         grouped_eval_metrics = []
         for eval_metric in eval_metrics:
@@ -1512,11 +1511,7 @@ class BaseModelCardData(CardData):
                 "-:|", "--|"
             )
 
-        return {
-            "eval_metrics": grouped_eval_metrics,
-            "metrics": list(all_metrics.keys()),
-            "model-index": eval_results_to_model_index(self.model_name, eval_results),
-        }
+        return {"eval_metrics": grouped_eval_metrics}
 
     def format_training_logs(self):
         # Get the keys from all evaluation lines
@@ -1635,11 +1630,42 @@ class BaseModelCardData(CardData):
 
     def run_usage_snippet(self) -> None:
         if self.usage_examples is None:
-            self.usage_examples = [
-                "The weather is lovely today.",
-                "It's so sunny outside!",
-                "He drove to the stadium.",
-            ]
+            if self.ir_model:
+                self.usage_examples = [
+                    "Which planet is known as the Red Planet?",
+                    "Venus is often called Earth's twin because of its similar size and proximity.",
+                    "Mars, known for its reddish appearance, is often referred to as the Red Planet.",
+                    "Saturn, famous for its rings, is sometimes mistaken for the Red Planet.",
+                ]
+            else:
+                self.usage_examples = [
+                    "The weather is lovely today.",
+                    "It's so sunny outside!",
+                    "He drove to the stadium.",
+                ]
+
+        if not self.generate_widget_examples:
+            return
+
+        # Convert VideoDecoder objects to VideoDict so they can be processed
+        prepared_examples = [self._prepare_for_inference(item) for item in self.usage_examples]
+
+        if self.ir_model:
+            query_embeddings = self.model.encode_query(
+                prepared_examples[0], convert_to_tensor=True, show_progress_bar=False
+            )
+            document_embeddings = self.model.encode_document(
+                prepared_examples[1:], convert_to_tensor=True, show_progress_bar=False
+            )
+            similarity = self.model.similarity(query_embeddings, document_embeddings)
+        else:
+            self.usage_examples = self.usage_examples[:3]  # Limit to 3 examples for standard similarity
+            prepared_examples = prepared_examples[:3]
+            embeddings = self.model.encode(prepared_examples, convert_to_tensor=True, show_progress_bar=False)
+            similarity = self.model.similarity(embeddings, embeddings)
+
+        with torch._tensor_str.printoptions(precision=4, sci_mode=False):
+            self.similarities = "\n".join(f"# {line}" for line in str(similarity.cpu()).splitlines())
 
     def generate_usage_snippet(self) -> str:
         """Generate the Python usage code snippet for the model card.
@@ -1647,9 +1673,12 @@ class BaseModelCardData(CardData):
         Returns the code block (including \\`\\`\\` delimiters) showing how to use this model.
         Called after :meth:`run_usage_snippet` has set :attr:`usage_examples` and :attr:`similarities`.
 
-        Subclasses can override this to generate snippets for different model types (e.g. IR models,
+        Subclasses can override this to generate snippets for different model types (e.g.
         cross-encoders) or multimodal inputs.
         """
+        if self.ir_model:
+            return self._generate_ir_snippet()
+
         # Use display version (with file paths) if available, otherwise original usage_examples
         display = self.usage_examples_display or self.usage_examples
         if not display:
@@ -1663,6 +1692,60 @@ class BaseModelCardData(CardData):
             return self._generate_non_text_snippet(display)
 
         return self._generate_text_snippet(display)
+
+    def _generate_ir_snippet(self) -> str:
+        """Generate a usage snippet that encodes queries and documents separately, for IR models."""
+        display = self.usage_examples_display or self.usage_examples
+        examples = display or [
+            "Which planet is known as the Red Planet?",
+            "Venus is often called Earth's twin because of its similar size and proximity.",
+            "Mars, known for its reddish appearance, is often referred to as the Red Planet.",
+            "Saturn, famous for its rings, is sometimes mistaken for the Red Planet.",
+        ]
+
+        model_class = getattr(self, "_snippet_model_class", "SentenceTransformer")
+        default_model_id = getattr(self, "_snippet_default_model_id", "sentence_transformers_model_id")
+        model_id = self.model_id or default_model_id
+        output_dim = self._get_snippet_output_dimensionality()
+        num_docs = len(examples) - 1
+
+        lines = [
+            f"from sentence_transformers import {model_class}",
+            "",
+            "# Download from the 🤗 Hub",
+            f'model = {model_class}("{model_id}")',
+            "# Run inference",
+            "queries = [",
+            f"    {self._format_snippet_value(examples[0])},",
+            "]",
+            "documents = [",
+        ]
+        for item in examples[1:]:
+            lines.append(f"    {self._format_snippet_value(item)},")
+        lines.extend(
+            [
+                "]",
+                "query_embeddings = model.encode_query(queries)",
+                "document_embeddings = model.encode_document(documents)",
+                "print(query_embeddings.shape, document_embeddings.shape)",
+                f"# [1, {output_dim}] [{num_docs}, {output_dim}]",
+                "",
+                "# Get the similarity scores for the embeddings",
+                "similarities = model.similarity(query_embeddings, document_embeddings)",
+            ]
+        )
+        if self.similarities:
+            lines.append("print(similarities)")
+            lines.append(self.similarities)
+        else:
+            lines.extend(
+                [
+                    "print(similarities.shape)",
+                    f"# [1, {num_docs}]",
+                ]
+            )
+
+        return "```python\n" + "\n".join(lines) + "\n```"
 
     def _generate_text_snippet(self, display: list[str] | None) -> str:
         """Generate a text-only usage snippet."""
@@ -1893,7 +1976,8 @@ class BaseModelCardData(CardData):
     def get_training_duration_data(self) -> dict[str, str | None]:
         if self._training_start_time is None:
             return {"training_time": None, "evaluation_time": None, "total_time": None}
-        total_duration = time.time() - self._training_start_time
+        end_time = self._training_end_time if self._training_end_time is not None else perf_counter()
+        total_duration = end_time - self._training_start_time
         training_duration = total_duration - self.evaluation_duration
         return {
             "training_time": format_duration(training_duration),

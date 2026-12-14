@@ -9,6 +9,7 @@ import warnings
 from collections import UserDict
 from collections.abc import Callable
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 from unittest.mock import MagicMock, patch
 
@@ -17,11 +18,55 @@ import pytest
 import torch
 from huggingface_hub import CommitInfo, HfApi, RepoUrl
 from torch import Tensor, nn
+from transformers import AutoModel, BertConfig, BertModel, BertTokenizer, T5Config, T5EncoderModel
 
-from sentence_transformers import CrossEncoder, SentenceTransformer, SparseEncoder
+from sentence_transformers import CrossEncoder, MultiVectorEncoder, SentenceTransformer, SparseEncoder
 from sentence_transformers.base.evaluation import BaseEvaluator
+from sentence_transformers.base.model import BaseModel
 from sentence_transformers.base.model_card import BaseModelCardData
+from sentence_transformers.base.modules import Dense
 from sentence_transformers.base.modules.module import Module
+
+
+@pytest.mark.parametrize("model_class", [SentenceTransformer, MultiVectorEncoder])
+@pytest.mark.parametrize("modality", ["text", ("image", "text")])
+def test_encode_output_value_none_keeps_modality(model_class, modality) -> None:
+    model = model_class("sentence-transformers-testing/stsb-bert-tiny-safetensors")
+    with model.register_forward_hook(lambda module, args, output: output | {"modality": modality}):
+        outputs = model.encode(["Text one"] * 5, batch_size=5, output_value=None)
+
+    assert [output["modality"] for output in outputs] == [modality] * 5
+    assert all(output["input_ids"].ndim == 1 for output in outputs)
+    assert all(output["token_embeddings"].ndim == 2 for output in outputs)
+
+
+@pytest.mark.parametrize("model_class", [SentenceTransformer, MultiVectorEncoder])
+@pytest.mark.parametrize("truncate_dim", [0, -1])
+def test_invalid_truncate_dim(model_class, truncate_dim: int) -> None:
+    with pytest.raises(ValueError, match="truncate_dim"):
+        model_class(truncate_dim=truncate_dim)
+
+    model = model_class(modules=[Dense(16, 16)], truncate_dim=8, device="cpu")
+    with pytest.raises(ValueError, match="truncate_dim"):
+        model.truncate_dim = truncate_dim
+    assert model.get_embedding_dimension() == 8
+    with pytest.raises(ValueError, match="truncate_dim"):
+        model.encode([], truncate_dim=truncate_dim)
+
+
+@pytest.mark.parametrize("model_class", [SentenceTransformer, MultiVectorEncoder])
+@pytest.mark.parametrize(("truncate_dim", "error"), [(-1, ValueError), (8.5, TypeError)])
+def test_invalid_saved_truncate_dim(model_class, truncate_dim, error, tmp_path: Path) -> None:
+    model = model_class(modules=[Dense(16, 16)], device="cpu")
+    model.save_pretrained(tmp_path, create_model_card=False)
+    config_path = tmp_path / "config_sentence_transformers.json"
+    config = json.loads(config_path.read_text(encoding="utf-8"))
+    config["truncate_dim"] = truncate_dim
+    config_path.write_text(json.dumps(config), encoding="utf-8")
+
+    with pytest.raises(error):
+        model_class(tmp_path)
+    assert model_class(tmp_path, truncate_dim=8).get_embedding_dimension() == 8
 
 
 def test_set_base_model_uses_resolved_revision_without_hub_lookup(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -517,14 +562,17 @@ def test_save_with_safe_serialization_fallback(
     assert "fallback" in call_log
 
 
-def test_save_load_roundtrip(stsb_bert_tiny_model: SentenceTransformer, tmp_path: Path, caplog) -> None:
+@pytest.mark.parametrize("path_type", [str, Path])
+def test_save_load_roundtrip(
+    stsb_bert_tiny_model: SentenceTransformer, tmp_path: Path, caplog, path_type: type
+) -> None:
     """A model saved and re-loaded should produce the same embeddings."""
     sentences = ["Hello world", "Testing roundtrip"]
     original_embeddings = stsb_bert_tiny_model.encode(sentences)
 
     stsb_bert_tiny_model.save(str(tmp_path))
     with caplog.at_level(logging.INFO, logger="sentence_transformers.base.model"):
-        loaded_model = SentenceTransformer(str(tmp_path))
+        loaded_model = SentenceTransformer(path_type(tmp_path), local_files_only=True)
     loaded_embeddings = loaded_model.encode(sentences)
 
     np.testing.assert_allclose(original_embeddings, loaded_embeddings, atol=1e-5)
@@ -683,31 +731,66 @@ def test_load_module_class_from_ref_trust_remote_code_fallback(
     assert cls is nn.ReLU
 
 
-def test_load_module_class_from_ref_code_revision(
-    stsb_bert_tiny_model: SentenceTransformer, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """With trust_remote_code=True and code_revision in model_kwargs, it should pop code_revision."""
-    captured_kwargs = {}
-
-    def mock_get_class(class_ref, model_name_or_path, **kwargs):
-        captured_kwargs.update(kwargs)
-        raise ValueError("not found")
-
-    monkeypatch.setattr(
-        "transformers.dynamic_module_utils.get_class_from_dynamic_module",
-        mock_get_class,
-    )
-
+def test_load_module_class_from_ref_code_revision(stsb_bert_tiny_model: SentenceTransformer) -> None:
     model_kwargs = {"code_revision": "v1.0", "other": "value"}
-    stsb_bert_tiny_model._load_module_class_from_ref(
-        "torch.nn.ReLU",
-        model_name_or_path="nonexistent_path_12345",
-        trust_remote_code=True,
-        revision="main",
-        model_kwargs=model_kwargs,
+    with patch("transformers.dynamic_module_utils.get_class_from_dynamic_module", return_value=nn.ReLU) as load_class:
+        stsb_bert_tiny_model._load_module_class_from_ref(
+            "torch.nn.ReLU",
+            model_name_or_path="unused",
+            trust_remote_code=True,
+            revision="main",
+            model_kwargs=model_kwargs,
+        )
+    assert load_class.call_args.kwargs["code_revision"] == "v1.0"
+    assert model_kwargs == {"code_revision": "v1.0", "other": "value"}
+
+
+def test_code_revision_reaches_backbone(stsb_bert_tiny_model: SentenceTransformer, tmp_path: Path) -> None:
+    stsb_bert_tiny_model.save_pretrained(tmp_path, create_model_card=False)
+    with patch.object(AutoModel, "from_pretrained", wraps=AutoModel.from_pretrained) as load_backbone:
+        SentenceTransformer(
+            tmp_path,
+            revision="model-rev",
+            model_kwargs={"code_revision": "code-rev"},
+            trust_remote_code=True,
+            local_files_only=True,
+        )
+    assert load_backbone.call_args.kwargs["revision"] == "model-rev"
+    assert load_backbone.call_args.kwargs["code_revision"] == "code-rev"
+
+
+@pytest.mark.parametrize("backend", ["onnx", "openvino"])
+def test_backend_code_revision(stsb_bert_tiny_model: SentenceTransformer, tmp_path: Path, backend: str) -> None:
+    pytest.importorskip(
+        "optimum.onnxruntime.modeling" if backend == "onnx" else "optimum.intel.openvino", exc_type=ImportError
     )
-    assert "code_revision" not in model_kwargs
-    assert captured_kwargs.get("code_revision") == "v1.0"
+    stsb_bert_tiny_model.save_pretrained(tmp_path, create_model_card=False)
+    model_kwargs = {"provider": "CPUExecutionProvider"} if backend == "onnx" else {}
+    pinned = {**model_kwargs, "code_revision": "code-rev"}
+    with pytest.raises(ValueError, match="export does not support code_revision"):
+        SentenceTransformer(tmp_path, backend=backend, model_kwargs=pinned)
+
+    model = SentenceTransformer(tmp_path, backend=backend, device="cpu", model_kwargs=model_kwargs)
+    model.save_pretrained(tmp_path, create_model_card=False)
+    with pytest.raises(ValueError, match="export does not support code_revision"):
+        SentenceTransformer(tmp_path, backend=backend, model_kwargs={**pinned, "export": True})
+
+    reloaded = SentenceTransformer(tmp_path, backend=backend, device="cpu", model_kwargs=pinned)
+    np.testing.assert_allclose(reloaded.encode("hello"), model.encode("hello"))
+
+
+def test_t5_loads_with_code_revision(tmp_path: Path) -> None:
+    config = T5Config(vocab_size=5, d_model=8, d_ff=16, d_kv=4, num_heads=2, num_layers=1)
+    T5EncoderModel(config).save_pretrained(tmp_path)
+    BertTokenizer().save_pretrained(tmp_path)
+    model_kwargs = {"code_revision": "code-rev"}
+    model = SentenceTransformer(tmp_path, model_kwargs=model_kwargs, local_files_only=True)
+    saved_path = tmp_path / "saved"
+    model.save_pretrained(saved_path, create_model_card=False)
+
+    reloaded = SentenceTransformer(saved_path, model_kwargs=model_kwargs, local_files_only=True)
+    assert isinstance(reloaded.transformers_model, T5EncoderModel)
+    assert model_kwargs == {"code_revision": "code-rev"}
 
 
 @pytest.mark.parametrize("model_class", [SentenceTransformer, CrossEncoder, SparseEncoder])
@@ -730,6 +813,14 @@ def test_model_path_pointing_to_a_file_is_rejected(
 
     with pytest.raises(NotADirectoryError, match="is a file, not a directory"):
         model_class(str(collision))
+
+
+@pytest.mark.parametrize("model_class", [SentenceTransformer, CrossEncoder, SparseEncoder, MultiVectorEncoder])
+@pytest.mark.parametrize("path_type", [str, Path])
+def test_missing_model_path_raises_file_not_found(tmp_path: Path, model_class: type, path_type: type) -> None:
+    missing = tmp_path / "checkpoints" / "does-not-exist"
+    with pytest.raises(FileNotFoundError, match="not found"):
+        model_class(path_type(missing))
 
 
 def _setup_hub_mocks(monkeypatch: pytest.MonkeyPatch) -> dict[str, dict | list]:
@@ -909,9 +1000,50 @@ def test_tokenize_deprecation_warning(stsb_bert_tiny_model: SentenceTransformer,
     assert isinstance(result, (dict, UserDict))
 
 
-def test_gradient_checkpointing_enable(stsb_bert_tiny_model: SentenceTransformer) -> None:
-    """gradient_checkpointing_enable should propagate without error."""
-    stsb_bert_tiny_model.gradient_checkpointing_enable()
+@pytest.mark.parametrize("name", ["activation_checkpointing", "gradient_checkpointing"])
+@pytest.mark.parametrize(
+    "model_fixture",
+    ["stsb_bert_tiny_model", "reranker_bert_tiny_model", "splade_bert_tiny_model", "mve_bert_tiny_model"],
+)
+def test_checkpointing_enable(name: str, model_fixture: str, request: pytest.FixtureRequest) -> None:
+    model = request.getfixturevalue(model_fixture)
+    getattr(model, f"{name}_enable")(**{f"{name}_kwargs": {"use_reentrant": False}})
+    assert any(getattr(module, "gradient_checkpointing", False) for module in model.transformers_model.modules())
+
+
+@pytest.mark.parametrize("name", ["activation_checkpointing", "gradient_checkpointing"])
+@pytest.mark.parametrize("module_api", ["new", "old", "both"])
+@pytest.mark.parametrize("checkpointing_kwargs", [None, {"use_reentrant": False}])
+def test_checkpointing_enable_options(name: str, module_api: str, checkpointing_kwargs: dict | None) -> None:
+    module = nn.Module()
+    if module_api in ("new", "both"):
+        module.activation_checkpointing_enable = MagicMock()
+    if module_api in ("old", "both"):
+        module.gradient_checkpointing_enable = MagicMock()
+    model = SentenceTransformer(modules=[module], device="cpu")
+
+    getattr(model, f"{name}_enable")(**{f"{name}_kwargs": checkpointing_kwargs}, every_n_layers=2, offload=True)
+
+    method = module.gradient_checkpointing_enable if module_api == "old" else module.activation_checkpointing_enable
+    method.assert_called_once_with(checkpointing_kwargs, every_n_layers=2, offload=True)
+    if module_api == "both":
+        module.gradient_checkpointing_enable.assert_not_called()
+
+
+@pytest.mark.parametrize("name", ["activation_checkpointing", "gradient_checkpointing"])
+def test_checkpointing_enable_skips_unsupported_wrapper(name: str, caplog: pytest.LogCaptureFixture) -> None:
+    child = nn.Module()
+    child.activation_checkpointing_enable = MagicMock()
+    wrapper = nn.Sequential(child, nn.Identity())
+    wrapper.supports_gradient_checkpointing = False
+    setattr(wrapper, f"{name}_enable", MagicMock())
+    model = SentenceTransformer(modules=[wrapper], device="cpu")
+
+    model.activation_checkpointing_enable({"use_reentrant": False})
+
+    getattr(wrapper, f"{name}_enable").assert_not_called()
+    child.activation_checkpointing_enable.assert_called_once_with({"use_reentrant": False})
+    assert "does not support activation checkpointing" in caplog.text
 
 
 def test_device_property(stsb_bert_tiny_model: SentenceTransformer) -> None:
@@ -2029,3 +2161,203 @@ def test_private_load_with_module_classes_loads_without_trust_remote_code(tmp_pa
     assert reloaded[2].scale == 2.0
     assert reloaded.trust_remote_code is False
     reloaded.encode(["round trip"])
+
+
+def _save_cpu_dtype_checkpoint(path: Path, dtype: torch.dtype = torch.float16) -> str:
+    config = BertConfig(vocab_size=5, hidden_size=8, num_hidden_layers=1, num_attention_heads=2, intermediate_size=16)
+    BertModel(config).to(dtype).save_pretrained(path)
+    BertTokenizer(
+        vocab={token: i for i, token in enumerate(["[PAD]", "[UNK]", "[CLS]", "[SEP]", "[MASK]"])}
+    ).save_pretrained(path)
+    return str(path)
+
+
+@pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16, torch.float32])
+@pytest.mark.parametrize(
+    ("model_kwargs", "override_dtype"),
+    [
+        (None, None),
+        ({"dtype": "auto"}, None),
+        ({"torch_dtype": "auto"}, None),
+        ({"dtype": None}, None),
+        ({"device_map": {"": "cpu"}}, None),
+        ({"dtype": torch.float16}, torch.float16),
+        ({"dtype": "bfloat16"}, torch.bfloat16),
+        ({"torch_dtype": torch.float16}, torch.float16),
+        ({"torch_dtype": "bfloat16"}, torch.bfloat16),
+        ({"dtype": torch.float32}, torch.float32),
+        ({"dtype": None, "torch_dtype": torch.float16}, torch.float16),
+        ({"dtype": torch.float16, "torch_dtype": "auto"}, torch.float16),
+        ({"dtype": "auto", "torch_dtype": torch.float16}, None),
+    ],
+)
+def test_cpu_dtype_warning_from_checkpoint(dtype, model_kwargs, override_dtype, tmp_path: Path, caplog) -> None:
+    model_path = _save_cpu_dtype_checkpoint(tmp_path, dtype)
+
+    with caplog.at_level(logging.WARNING, logger="sentence_transformers.base.model"):
+        model = SentenceTransformer(model_path, device="cpu", model_kwargs=model_kwargs, local_files_only=True)
+
+    assert model.dtype == (override_dtype or dtype)
+    messages = [record.message for record in caplog.records if "This model was loaded in" in record.message]
+    if dtype == torch.float32 or override_dtype is not None:
+        assert not messages
+    else:
+        assert len(messages) == 1
+        assert f"{dtype} on CPU" in messages[0]
+        assert 'model_kwargs={"dtype": torch.float32}' in messages[0]
+
+
+@pytest.mark.parametrize("model_class", [SentenceTransformer, SparseEncoder, CrossEncoder, MultiVectorEncoder])
+@pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16])
+def test_cpu_dtype_warning_once(model_class, dtype, tmp_path: Path, caplog) -> None:
+    model_path = _save_cpu_dtype_checkpoint(tmp_path, dtype)
+    with caplog.at_level(logging.WARNING, logger="sentence_transformers.base.model"):
+        for _ in range(2):
+            model_class(model_path, device="cpu", local_files_only=True)
+    assert sum("This model was loaded in" in record.message for record in caplog.records) == 1
+
+
+@pytest.mark.parametrize("backend", ["onnx", "openvino"])
+def test_cpu_dtype_warning_skips_other_backends(backend, tmp_path: Path, caplog) -> None:
+    model_path = _save_cpu_dtype_checkpoint(tmp_path)
+    module = BertModel.from_pretrained(model_path, local_files_only=True)
+    with patch.object(SentenceTransformer, "_load_modules", return_value=([module], None)):
+        SentenceTransformer(model_path, device="cpu", backend=backend)
+    assert "This model was loaded in" not in caplog.text
+
+
+@pytest.mark.parametrize("execution_device", ["cuda:0", "mps"])
+def test_cpu_dtype_warning_uses_execution_device(execution_device, tmp_path: Path, caplog) -> None:
+    model_path = _save_cpu_dtype_checkpoint(tmp_path)
+    module = BertModel.from_pretrained(model_path, local_files_only=True)
+    module._hf_hook = SimpleNamespace(execution_device=execution_device)
+    with patch.object(SentenceTransformer, "_load_modules", return_value=([module], None)):
+        model = SentenceTransformer(model_path)
+    assert next(model.parameters()).device.type == "cpu"
+    assert model.device == torch.device(execution_device)
+    assert "This model was loaded in" not in caplog.text
+
+
+@pytest.mark.parametrize("dtype_key", ["dtype", "torch_dtype"])
+@pytest.mark.parametrize("model_kwargs", [None, {"dtype": "auto"}])
+def test_cpu_dtype_warning_respects_config_dtype(dtype_key, model_kwargs, tmp_path: Path, caplog) -> None:
+    model_path = _save_cpu_dtype_checkpoint(tmp_path)
+    model = SentenceTransformer(
+        model_path,
+        device="cpu",
+        model_kwargs=model_kwargs,
+        config_kwargs={dtype_key: torch.bfloat16},
+        local_files_only=True,
+    )
+    assert model.dtype == torch.bfloat16
+    assert "This model was loaded in" not in caplog.text
+
+
+def test_cpu_dtype_warning_skips_prebuilt_modules(tmp_path: Path, caplog) -> None:
+    model_path = _save_cpu_dtype_checkpoint(tmp_path)
+    module = BertModel.from_pretrained(model_path, dtype=torch.bfloat16, local_files_only=True)
+    model = SentenceTransformer(modules=[module], device="cpu")
+    assert model.dtype == torch.bfloat16
+    assert "This model was loaded in" not in caplog.text
+
+
+def test_cpu_dtype_warning_skips_static_checkpoint(tmp_path: Path, caplog, clear_warning_once_cache) -> None:
+    from tokenizers import Tokenizer
+    from tokenizers.models import WordLevel
+
+    from sentence_transformers.sentence_transformer.modules import StaticEmbedding
+
+    tokenizer = Tokenizer(WordLevel({"hello": 0, "[UNK]": 1}, unk_token="[UNK]"))
+    module = StaticEmbedding(tokenizer, embedding_weights=torch.ones(2, 8, dtype=torch.bfloat16))
+    SentenceTransformer(modules=[module], device="cpu").save_pretrained(str(tmp_path), create_model_card=False)
+    caplog.clear()
+    clear_warning_once_cache()
+
+    model = SentenceTransformer(str(tmp_path), device="cpu", local_files_only=True)
+    assert model.dtype == torch.bfloat16
+    assert "This model was loaded in" not in caplog.text
+
+
+def test_cpu_dtype_warning_skips_parameterless_model(caplog) -> None:
+    SentenceTransformer(modules=[nn.Identity()], device="cpu")
+    assert "This model was loaded in" not in caplog.text
+
+
+@pytest.mark.parametrize("absolute", [False, True])
+@pytest.mark.parametrize("trust_remote_code", [False, True])
+def test_model_rejects_external_dense_module(tmp_path: Path, absolute: bool, trust_remote_code: bool) -> None:
+    outside_model = tmp_path / "outside_model" / "2_Dense"
+    outside_model.mkdir(parents=True)
+    Dense(4, 2, bias=False, activation_function=nn.Identity()).save(str(outside_model))
+    model = tmp_path / "model"
+    model.mkdir()
+    path = str(outside_model) if absolute else "../outside_model/2_Dense"
+    modules = [{"idx": 0, "name": "0", "path": path, "type": "sentence_transformers.models.Dense"}]
+    (model / "modules.json").write_text(json.dumps(modules))
+
+    with pytest.raises(ValueError, match="Invalid model path"):
+        SentenceTransformer(str(model), trust_remote_code=trust_remote_code, local_files_only=True, device="cpu")
+
+
+@pytest.mark.parametrize("path", ["", ".", "0_Dense", "nested/0_Dense"])
+def test_model_loads_relative_dense_module(tmp_path: Path, path: str) -> None:
+    module_path = tmp_path / path
+    module_path.mkdir(parents=True, exist_ok=True)
+    dense = Dense(4, 2, bias=False, activation_function=nn.Identity())
+    dense.save(str(module_path))
+    modules = [{"idx": 0, "name": "0", "path": path, "type": "sentence_transformers.models.Dense"}]
+    (tmp_path / "modules.json").write_text(json.dumps(modules))
+
+    model = SentenceTransformer(str(tmp_path), local_files_only=True, device="cpu")
+    inputs = torch.randn(3, 4)
+    actual = model({"sentence_embedding": inputs})["sentence_embedding"]
+    torch.testing.assert_close(actual, inputs @ dense.linear.weight.T)
+
+
+def test_model_validates_all_paths_before_resolving_classes(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    modules = [
+        {"idx": 0, "name": "0", "path": "", "type": "sentence_transformers.models.Normalize"},
+        {"idx": 1, "name": "1", "path": "../outside_model", "type": "sentence_transformers.models.Normalize"},
+    ]
+    (tmp_path / "modules.json").write_text(json.dumps(modules))
+    resolve_class = MagicMock(side_effect=AssertionError("Module class resolution must not run"))
+    monkeypatch.setattr(BaseModel, "_load_module_class_from_ref", resolve_class)
+
+    with pytest.raises(ValueError, match="Invalid model path"):
+        SentenceTransformer(str(tmp_path), local_files_only=True, device="cpu")
+    resolve_class.assert_not_called()
+
+
+@pytest.mark.parametrize("external", [False, True])
+def test_legacy_model_module_paths(tmp_path: Path, external: bool) -> None:
+    loaded_paths = []
+
+    class LegacyDense(Dense):
+        @staticmethod
+        def load(input_path):
+            loaded_paths.append(Path(input_path))
+            return Dense.load(input_path, local_files_only=True)
+
+    model_path = tmp_path / "model"
+    model_path.mkdir()
+    module_path = tmp_path / "outside_model" if external else model_path / "nested" / "dense"
+    module_path.mkdir(parents=True)
+    Dense(4, 2).save(str(module_path))
+    path = "../outside_model" if external else "nested/dense"
+    module_classes = {"test.LegacyDense": LegacyDense}
+
+    modules = [{"idx": 0, "name": "0", "path": path, "type": "test.LegacyDense"}]
+    (model_path / "modules.json").write_text(json.dumps(modules))
+
+    def load():
+        return SentenceTransformer._load_with_module_classes(
+            str(model_path), module_classes=module_classes, local_files_only=True, device="cpu"
+        )
+
+    if external:
+        with pytest.raises(ValueError, match="Invalid model path"):
+            load()
+        assert loaded_paths == []
+    else:
+        load()
+        assert loaded_paths == [module_path]

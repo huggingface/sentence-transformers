@@ -1,3 +1,9 @@
+# /// script
+# requires-python = ">=3.10"
+# dependencies = [
+#     "sentence-transformers[train,image,kernels]>=6.3.0",
+# ]
+# ///
 """
 This example shows how to train a multi-vector (late-interaction) model for document screenshot retrieval
 without starting from an existing Col* checkpoint. It mirrors the single-vector recipe from the
@@ -74,7 +80,6 @@ loss = CachedMultiVectorMultipleNegativesRankingLoss(model, mini_batch_size=1)
 # 4. (Optional) Specify training arguments
 run_name = "ColQwen3-VL-Embedding-2B-vdr"
 args = MultiVectorEncoderTrainingArguments(
-    # Required parameter:
     output_dir=f"models/{run_name}",
     # Optional training parameters:
     num_train_epochs=1,
@@ -86,8 +91,7 @@ args = MultiVectorEncoderTrainingArguments(
     learning_rate_mapping={r"^(model\.)?1\.linear": 2e-4},
     max_grad_norm=30.0,
     warmup_steps=0.1,  # Warm up over the first 10% of training steps
-    fp16=False,  # Set to False if you get an error that your GPU can't run on FP16
-    bf16=True,  # Set to True if you have a GPU that supports BF16
+    bf16=True,
     # BatchSamplers.NO_DUPLICATES is not used here: its duplicate detection does not work on image columns
     # Optional tracking/debugging parameters:
     eval_strategy="steps",
@@ -141,7 +145,7 @@ final_output_dir = f"models/{run_name}/final"
 model.save_pretrained(final_output_dir)
 
 # 9. (Optional) Push it to the Hugging Face Hub!
-# It is recommended to run `hf auth login` to log into your Hugging Face account first
+# Uploading requires a token with write access, provided via `hf auth login` or `HF_TOKEN`.
 try:
     model.push_to_hub(run_name)
 except Exception:

@@ -1,3 +1,9 @@
+# /// script
+# requires-python = ">=3.10"
+# dependencies = [
+#     "sentence-transformers[train]>=6.3.0",
+# ]
+# ///
 """
 The system trains BERT (or any other transformer model like RoBERTa, DistilBERT etc.) on the SNLI + MultiNLI (AllNLI) dataset
 with AnglELoss. Entailments are positive pairs and the contradiction on AllNLI dataset is added as a hard negative.
@@ -73,15 +79,13 @@ dev_evaluator(model)
 
 # 5. Define the training arguments
 args = SentenceTransformerTrainingArguments(
-    # Required parameter:
     output_dir=output_dir,
     # Optional training parameters:
     num_train_epochs=1,
     per_device_train_batch_size=train_batch_size,
     per_device_eval_batch_size=train_batch_size,
     warmup_ratio=0.1,
-    fp16=True,  # Set to False if you get an error that your GPU can't run on FP16
-    bf16=False,  # Set to True if you have a GPU that supports BF16
+    bf16=True,  # Replace with fp16=True if your GPU lacks BF16 support
     batch_sampler=BatchSamplers.NO_DUPLICATES,
     # Optional tracking/debugging parameters:
     eval_strategy="steps",
@@ -120,7 +124,7 @@ final_output_dir = f"{output_dir}/final"
 model.save(final_output_dir)
 
 # 9. (Optional) save the model to the Hugging Face Hub!
-# It is recommended to run `hf auth login` to log into your Hugging Face account first
+# Uploading requires a token with write access, provided via `hf auth login` or `HF_TOKEN`.
 model_name = model_name if "/" not in model_name else model_name.split("/")[-1]
 try:
     model.push_to_hub(f"{model_name}-nli-angle")

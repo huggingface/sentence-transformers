@@ -15,7 +15,16 @@ import torch
 from packaging.version import Version
 from packaging.version import parse as parse_version
 from tokenizers.normalizers import NFC, Lowercase, Sequence
-from transformers import AutoConfig, AutoModel, AutoProcessor, MimiConfig, PretrainedConfig, Qwen3Config, Qwen3VLConfig
+from transformers import (
+    AutoConfig,
+    AutoModel,
+    AutoModelForMaskedLM,
+    AutoProcessor,
+    MimiConfig,
+    PretrainedConfig,
+    Qwen3Config,
+    Qwen3VLConfig,
+)
 from transformers import __version__ as transformers_version
 from transformers.utils import is_peft_available, is_torchvision_available, is_vision_available
 
@@ -217,20 +226,15 @@ class TestTransformerInit:
         else:
             assert str(norm_default) == str(norm_none)
 
-    def test_do_lower_case_tokenizer_persisted_after_save_load(self, tmp_path):
-        """The Lowercase normalizer added to the tokenizer should persist after save/load."""
-        transformer = Transformer(TINY_BERT, do_lower_case=True)
+    def test_do_lower_case_survives_save_load(self, tmp_path):
+        transformer = Transformer(TINY_BERT, do_lower_case=True, processor_kwargs={"do_lower_case": False})
         tokens_before = transformer.tokenizer.tokenize("Hello WORLD")
-        assert all(t == t.lower() for t in tokens_before)
+        assert tokens_before == ["hello", "world"]
 
-        save_dir = str(tmp_path / "model")
-        transformer.save(save_dir)
-        reloaded = Transformer.load(save_dir)
-
-        # The tokenizer normalizer is saved with the tokenizer, so lowercasing still works
-        tokens_after = reloaded.tokenizer.tokenize("Hello WORLD")
-        assert tokens_before == tokens_after
-        assert all(t == t.lower() for t in tokens_after)
+        transformer.save(str(tmp_path))
+        reloaded = Transformer.load(str(tmp_path))
+        assert reloaded.tokenizer.tokenize("Hello WORLD") == tokens_before
+        assert reloaded.do_lower_case is True
 
     def test_processing_kwargs_default_empty(self):
         """processing_kwargs should default to an empty dict when not provided."""
@@ -340,11 +344,13 @@ class TestUseCache:
 
     @pytest.mark.parametrize("use_cache", [False, True])
     def test_nested_audio_config(self, use_cache):
-        config = PretrainedConfig()
-        config.sub_configs = {"audio_config": PretrainedConfig}
-        config.audio_config = PretrainedConfig()
-        config.audio_config.sub_configs = {"codec_config": MimiConfig}
-        config.audio_config.codec_config = MimiConfig(use_cache=True)
+        class AudioConfig(PretrainedConfig):
+            sub_configs = {"codec_config": MimiConfig}
+
+        class CompositeConfig(PretrainedConfig):
+            sub_configs = {"audio_config": AudioConfig}
+
+        config = CompositeConfig(audio_config=AudioConfig(codec_config=MimiConfig(use_cache=True)))
         Transformer._configure_use_cache(config, {"use_cache": use_cache})
         assert config.audio_config.codec_config.use_cache is use_cache
         assert not hasattr(config, "use_cache")
@@ -403,7 +409,6 @@ class TestWarnOnUnsupportedAttentionConfig:
         self,
         caplog,
         monkeypatch,
-        bert_tiny_transformer,
         param,
         value,
         support_flag,
@@ -413,14 +418,17 @@ class TestWarnOnUnsupportedAttentionConfig:
         expect_warn,
     ):
         monkeypatch.setattr(transformer_module, support_flag, supports)
-        config = bert_tiny_transformer.config
+        config = PretrainedConfig()
         if set_on == "main":
             setattr(config, param, value)
         elif set_on == "sub":
-            sub = deepcopy(config)
+
+            class CompositeConfig(PretrainedConfig):
+                sub_configs = {"text_config": PretrainedConfig}
+
+            sub = PretrainedConfig()
             setattr(sub, param, value)
-            config.sub_configs = {"text_config": type(sub)}
-            config.text_config = sub
+            config = CompositeConfig(text_config=sub)
 
         with caplog.at_level(logging.WARNING):
             Transformer._warn_on_unsupported_attention_config(config)
@@ -539,6 +547,19 @@ class TestTransformerModalityConfigValidation:
 
 
 class TestPreprocess:
+    def test_processor_generated_labels_are_discarded(self, bert_tiny_transformer, monkeypatch):
+        original_call = bert_tiny_transformer._call_processor
+
+        def processor_with_labels(*args, **kwargs):
+            output = original_call(*args, **kwargs)
+            output["labels"] = output["input_ids"].clone()
+            return output
+
+        monkeypatch.setattr(bert_tiny_transformer, "_call_processor", processor_with_labels)
+        features = bert_tiny_transformer.preprocess(["hello world"])
+        assert "labels" not in features
+        assert "input_ids" in features
+
     def test_unsupported_modality_error(self, bert_tiny_transformer, monkeypatch):
         """Passing an unsupported modality should raise ValueError."""
         model = bert_tiny_transformer
@@ -747,6 +768,26 @@ class TestPreprocess:
         message = str(exc_info.value)
         assert "ends in a padding token" in message
         assert 'processor.tokenizer.padding_side = "left"' in message
+
+    @pytest.mark.skipif(
+        Version(transformers_version) < Version("5.0.0"), reason="any-to-any requires transformers v5+"
+    )
+    @pytest.mark.skipif(
+        not (is_vision_available() and is_torchvision_available()),
+        reason="Loading the Llava processor requires Pillow and torchvision",
+    )
+    @pytest.mark.parametrize("training", [True, False])
+    def test_num_images_per_sample_without_image_grid(self, training):
+        """Custom training loops need image counts without constructing a Trainer."""
+        from PIL import Image
+
+        transformer = Transformer(TINY_LLAVA, transformer_task="any-to-any")
+        transformer.train(training)
+        image = Image.new("RGB", (32, 32), "red")
+        features = transformer.preprocess(
+            [{"text": "a", "image": image}, {"text": "text only"}, {"text": "b", "image": [image, image]}]
+        )
+        assert features["num_images_per_sample"].tolist() == [1, 0, 2]
 
 
 class TestForward:
@@ -1078,6 +1119,35 @@ class TestForward:
 
 
 class TestGetEmbeddingDimension:
+    @pytest.mark.parametrize("word_embed_proj_dim", [None, 8])
+    def test_opt_output_dimension(self, word_embed_proj_dim):
+        config = AutoConfig.for_model(
+            "opt",
+            vocab_size=32,
+            hidden_size=16,
+            num_hidden_layers=1,
+            num_attention_heads=2,
+            ffn_dim=32,
+            word_embed_proj_dim=word_embed_proj_dim,
+        )
+        model = AutoModel.from_config(config).eval()
+        module = SimpleNamespace(
+            model=model, transformer_task="feature-extraction", module_output_name="token_embeddings"
+        )
+        with torch.no_grad():
+            output = model(input_ids=torch.tensor([[2, 3, 4]]))
+        assert Transformer.get_embedding_dimension(module) == output.last_hidden_state.shape[-1]
+
+    def test_fill_mask_output_dimension(self):
+        config = AutoConfig.for_model(
+            "bert", vocab_size=99, hidden_size=16, num_hidden_layers=1, num_attention_heads=2, intermediate_size=32
+        )
+        model = AutoModelForMaskedLM.from_config(config).eval()
+        module = SimpleNamespace(model=model, transformer_task="fill-mask", module_output_name="token_embeddings")
+        with torch.no_grad():
+            output = model(input_ids=torch.tensor([[2, 3, 4]]))
+        assert Transformer.get_embedding_dimension(module) == output.logits.shape[-1] == 99
+
     def test_standard_hidden_size(self, bert_tiny_transformer):
         dim = bert_tiny_transformer.get_embedding_dimension()
         assert dim == bert_tiny_transformer.config.hidden_size
@@ -1907,6 +1977,7 @@ class TestSerialization:
         config = bert_tiny_transformer.get_config_dict()
         assert "modality_config" in config
         assert isinstance(config["modality_config"], dict)
+        assert "do_lower_case" not in config
 
     def test_get_config_dict_tuple_keys_serialized(self, bert_tiny_transformer):
         """Tuple modality keys should be serialized to plus-separated strings."""
@@ -2169,14 +2240,15 @@ class TestCanFlattenInputs:
         assert transformer._can_flatten_inputs() is False
         assert transformer.can_flatten_inputs is False
 
-    def test_false_for_non_torch_backend(self):
+    @pytest.mark.parametrize("backend", ["onnx", "openvino"])
+    def test_false_for_non_torch_backend(self, backend):
         """Flattening requires the torch backend."""
-        try:
-            transformer = Transformer(TINY_BERT, backend="onnx")
-        except (ImportError, Exception):
-            pytest.skip("ONNX backend not available")
-        assert transformer._can_flatten_inputs() is False
-        assert transformer.can_flatten_inputs is False
+        transformer = SimpleNamespace(
+            transformer_task="feature-extraction",
+            modality_config={"text": {"method": "forward"}},
+            backend=backend,
+        )
+        assert Transformer._can_flatten_inputs(transformer) is False
 
     def test_false_when_no_flash_attention(self):
         """Without flash attention, flattening should be disabled."""
@@ -2194,10 +2266,7 @@ class TestCanFlattenInputs:
     @pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA not available")
     def test_true_with_flash_attention(self):
         """With flash attention and a compatible model, flattening should be enabled."""
-        try:
-            import kernels  # noqa: F401
-        except ImportError:
-            pytest.skip("kernels library not available")
+        pytest.importorskip("kernels", reason="kernels library not available", exc_type=ImportError)
 
         try:
             transformer = Transformer(
@@ -2253,9 +2322,9 @@ class TestConditionalFlattening:
     """Test that preprocess only flattens text-only inputs, even when can_flatten_inputs is True."""
 
     @pytest.fixture()
-    def flatten_ready_transformer(self):
+    def flatten_ready_transformer(self, bert_tiny_transformer):
         """A BERT transformer with can_flatten_inputs=True and a mock data_collator."""
-        transformer = Transformer(TINY_BERT)
+        transformer = bert_tiny_transformer
         transformer.can_flatten_inputs = True
         transformer._flatten_position_offset = transformer._infer_flatten_position_offset()
         transformer.data_collator = MagicMock(
@@ -2268,9 +2337,9 @@ class TestConditionalFlattening:
         flatten_ready_transformer.preprocess(["hello world", "another sentence"])
         flatten_ready_transformer.data_collator.assert_called_once()
 
-    def test_text_inputs_not_flattened_when_disabled(self):
+    def test_text_inputs_not_flattened_when_disabled(self, bert_tiny_transformer):
         """Text inputs should NOT be flattened when can_flatten_inputs is False."""
-        transformer = Transformer(TINY_BERT)
+        transformer = bert_tiny_transformer
         assert transformer.can_flatten_inputs is False
         transformer.data_collator = MagicMock()
         transformer.preprocess(["hello world"])

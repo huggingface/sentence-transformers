@@ -11,9 +11,9 @@ from sentence_transformers.sparse_encoder.evaluation import SparseBinaryClassifi
 
 @pytest.mark.parametrize("similarity_fn_names", [None, ["dot"], ["cosine", "dot"]])
 def test_binary_classification_evaluator_csv_columns_are_aligned(
-    splade_bert_tiny_model: SparseEncoder, tmp_path: Path, similarity_fn_names: list[str] | None
+    sparse_static_embedding_model: SparseEncoder, tmp_path: Path, similarity_fn_names: list[str] | None
 ) -> None:
-    model = splade_bert_tiny_model
+    model = sparse_static_embedding_model
     evaluator = SparseBinaryClassificationEvaluator(
         sentences1=["A man is eating food.", "A cat sits outside.", "The girl plays guitar."],
         sentences2=["A man eats something.", "The sky is blue.", "A woman plays a guitar."],

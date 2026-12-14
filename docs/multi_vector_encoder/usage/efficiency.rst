@@ -33,7 +33,7 @@ Sentence Transformers supports 3 backends for computing multi-vector embeddings 
 PyTorch
 -------
 
-The PyTorch backend is the default backend for Multi-Vector Encoders. If you don't specify a device, it will use the strongest available option across "cuda", "mps", and "cpu". Its default usage looks like this:
+The PyTorch backend is the default backend for Multi-Vector Encoders. If you don't specify a device, it will use the first available option among "cuda", "mps", "npu", "xpu", "hpu", "neuron", and "cpu". Its default usage looks like this:
 
 .. code-block:: python
 
@@ -168,18 +168,51 @@ If you're using a GPU, then you can use the following options to speed up your i
    models, as documents are only truncated (not padded) to a shared length. Compilation is lazy, so warm the model up
    on representative inputs before benchmarking or serving.
 
+AWS Trainium
+~~~~~~~~~~~~
+
+`AWS Trainium <https://aws.amazon.com/ai/machine-learning/trainium/>`_ is a family of machine learning accelerators designed by AWS, available on Amazon EC2 Trn instances. Sentence Transformers runs on Trainium through TorchNeuron, the native PyTorch backend for Neuron devices. In PyTorch, Trainium devices use the device name ``"neuron"``.
+
+To get started, install TorchNeuron by following the `AWS Neuron setup guide <https://awsdocs-neuron.readthedocs-hosted.com/en/latest/setup/pytorch/index.html>`_. Once installed, the ``"neuron"`` device is registered automatically when PyTorch is imported:
+
+.. code-block:: python
+
+   from sentence_transformers import MultiVectorEncoder
+
+   model = MultiVectorEncoder("answerdotai/answerai-colbert-small-v1", device="neuron")
+   query_embeddings = model.encode_query(["Which planet is known as the Red Planet?"])
+   document_embeddings = model.encode_document(
+       ["Mars is known as the Red Planet.", "Venus is often called Earth's twin."]
+   )
+   scores = model.similarity(query_embeddings, document_embeddings)
+
+You can also move a loaded model with ``model.to("neuron")`` or pass ``device="neuron"`` to ``encode_query`` or ``encode_document``.
+Without an explicit device, Sentence Transformers selects Neuron when it is available and no higher-priority
+accelerator is available. The first call for a new input shape can take longer while Neuron compiles operations.
+Be sure to warm up representative batches before measuring throughput.
+
+For multi-device inference, run the following example in a fresh Python process. Load the model on CPU so that
+the worker processes can acquire the Neuron cores, and pass the visible logical device indices to ``encode_document``:
+
+.. code-block:: python
+
+   from sentence_transformers import MultiVectorEncoder
+
+   if __name__ == "__main__":
+       model = MultiVectorEncoder("answerdotai/answerai-colbert-small-v1", device="cpu")
+       documents = ["Mars is known as the Red Planet.", "Venus is often called Earth's twin."]
+       document_embeddings = model.encode_document(documents, device=["neuron:0", "neuron:1"])
+
+``start_multi_process_pool()`` also detects Neuron devices automatically, using one worker per logical device
+(respecting ``NEURON_RT_VISIBLE_CORES`` if set). Multi-device inference uses independent model replicas. Since
+Neuron cores are reserved per process, start the pool before the parent process uses Neuron.
+
 ONNX
 ----
 
-ONNX can be used to speed up inference by converting the model to ONNX format and using ONNX Runtime to run the model. To use the ONNX backend, you must install Sentence Transformers with the ``onnx`` or ``onnx-gpu`` extra for CPU or GPU acceleration, respectively:
+.. warning::
 
-.. code-block:: bash
-
-   pip install sentence-transformers[onnx-gpu]
-   # or
-   pip install sentence-transformers[onnx]
-
-To convert a model to ONNX format, you can use the following code:
+   ``MultiVectorEncoder`` requires Sentence Transformers v6, which is currently incompatible with the :doc:`ONNX extras </docs/installation>`. Use `PyTorch`_ for the model below, or `OpenVINO`_ for supported architectures.
 
 .. code-block:: python
 
@@ -311,6 +344,11 @@ ONNX models can be quantized to int8 precision using `Optimum <https://huggingfa
 - ``push_to_hub``: (Optional) a boolean to push the quantized model to the Hugging Face Hub.
 - ``create_pr``: (Optional) a boolean to create a pull request when pushing to the Hugging Face Hub. Useful when you don't have write access to the repository.
 - ``file_suffix``: (Optional) a string to append to the model name when saving it. If not specified, ``"qint8_quantized"`` will be used.
+
+.. warning::
+
+   On x86 CPUs without VNNI, use ``quantization_config="avx2"`` or load ``onnx/model_quint8_avx2.onnx`` if available.
+   Signed int8 presets such as ``"avx512"`` can `lose accuracy through saturation <https://onnxruntime.ai/docs/performance/model-optimizations/quantization.html#when-and-why-do-i-need-to-try-u8u8>`_ on these CPUs.
 
 See this example for quantizing a model to ``int8`` with :doc:`avx512_vnni <optimum-onnx:onnxruntime/usage_guides/quantization>`:
 

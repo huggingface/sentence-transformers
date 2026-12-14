@@ -347,6 +347,11 @@ _FEATURE_EXTRACTION_EDGE_CASES: dict[str, tuple[ModalityConfig, str, bool]] = {
         "token_embeddings",
         False,
     ),
+    "mm-grounding-dino": (
+        {("image", "text"): {"method": "forward", "method_output_name": "last_hidden_state"}},
+        "token_embeddings",
+        False,
+    ),
     "paligemma": (
         {("image", "text"): {"method": "forward", "method_output_name": "last_hidden_state"}},
         "token_embeddings",
@@ -366,8 +371,24 @@ _FEATURE_EXTRACTION_EDGE_CASES: dict[str, tuple[ModalityConfig, str, bool]] = {
         "token_embeddings",
         False,
     ),
+    "got_ocr2": (
+        {
+            "image": {"method": "forward", "method_output_name": "last_hidden_state"},
+        },
+        "token_embeddings",
+        False,
+    ),
     # All modalities via forward
     "idefics": (
+        {
+            "text": {"method": "forward", "method_output_name": "last_hidden_state"},
+            "image": {"method": "forward", "method_output_name": "last_hidden_state"},
+            ("image", "text"): {"method": "forward", "method_output_name": "last_hidden_state"},
+        },
+        "token_embeddings",
+        False,
+    ),
+    "florence2": (
         {
             "text": {"method": "forward", "method_output_name": "last_hidden_state"},
             "image": {"method": "forward", "method_output_name": "last_hidden_state"},
@@ -403,6 +424,13 @@ _FILL_MASK_EDGE_CASES: dict[str, tuple[ModalityConfig, str, bool]] = {
 }
 
 _TEXT_GENERATION_EDGE_CASES = {
+    "got_ocr2": (
+        {
+            "image": {"method": "forward", "method_output_name": "logits"},
+        },
+        "causal_logits",
+        False,
+    ),
     # Models supporting text+image without message format, but no image-only
     "git": (
         {
@@ -423,6 +451,22 @@ _TEXT_GENERATION_EDGE_CASES = {
 }
 
 _ANY_TO_ANY_EDGE_CASES = {
+    "got_ocr2": (
+        {
+            "image": {"method": "forward", "method_output_name": "logits"},
+        },
+        "causal_logits",
+        False,
+    ),
+    "florence2": (
+        {
+            "text": {"method": "forward", "method_output_name": "logits"},
+            "image": {"method": "forward", "method_output_name": "logits"},
+            ("image", "text"): {"method": "forward", "method_output_name": "logits"},
+        },
+        "causal_logits",
+        False,
+    ),
     # Models supporting text+image without message format, but no image-only
     "git": (
         {
@@ -599,8 +643,7 @@ def _count_media_per_sample(messages: list[list[dict[str, Any]]]) -> tuple[list[
 
     Some VLM processors flatten per-sample visual tokens into single tensors (e.g.
     ``pixel_values`` shape ``(total_visual_tokens, hidden_dim)``), losing the per-sample
-    association. By counting before the processor call, we get reliable per-sample counts
-    that downstream minibatching can use directly.
+    association. Counting the original messages preserves this association for minibatching.
     """
     num_images: list[int] = []
     num_videos: list[int] = []
@@ -761,14 +804,14 @@ class Transformer(InputModule):
         "query_length",
         "document_length",
         "query_expansion",
+        "do_lower_case",
     ]
-    # Config keys held at their default for dense / sparse / cross-encoder use are omitted from the
-    # saved ``sentence_bert_config.json`` (see :meth:`get_config_dict`). The multi-vector machinery is
-    # paid-for only when a model actually opts into it.
+    # Omit these keys from sentence_bert_config.json when they match their defaults.
     _DEFAULT_CONFIG_VALUES: dict[str, Any] = {
         "query_length": None,
         "document_length": None,
         "query_expansion": None,
+        "do_lower_case": False,
     }
     save_in_root: bool = True
     _VALID_PROCESSING_KWARGS_KEYS: set[str] = {"common", "text", "audio", "image", "video", "chat_template"}
@@ -828,7 +871,6 @@ class Transformer(InputModule):
             )
         self.backend = backend
         self.do_lower_case = do_lower_case
-        self.track_media_counts = False
         self._prompt_length_mapping = {}
         self._method_signature_cache: dict[str, set[str]] = {}
         self._chat_template_suffix_cache: dict[Any, list[int]] = {}
@@ -1265,7 +1307,7 @@ class Transformer(InputModule):
             "image": {},
             "video": {},
         }
-        if self.config.model_type == "whisper":
+        if self.config.model_type in {"whisper", "audioflamingo3"}:
             # Whisper requires inputs to be exactly 30 seconds long. WhisperFeatureExtractor pads
             # to that length by default, but ST's general "audio" modality kwargs above set
             # padding=True ("longest") which would override that default. Restore "max_length".
@@ -1396,15 +1438,6 @@ class Transformer(InputModule):
             processor_inputs["text"] = self.input_formatter.prepend_prompt_to_texts(processor_inputs["text"], prompt)
             prompt_length = self._get_prompt_length(prompt, **kwargs)
 
-        # Track per-sample image/video counts before the processor flattens them into single tensors.
-        # Losses that minibatch VLM inputs (e.g. CachedMNRL) use these counts to slice visual tensors.
-        # Only used if the Trainer updated track_media_counts to True. Not gated on self.training:
-        # trainer.evaluate() computes the eval loss under model.eval() and needs the counts too.
-        num_images_per_sample = None
-        num_videos_per_sample = None
-        if self.track_media_counts and modality == "message":
-            num_images_per_sample, num_videos_per_sample = _count_media_per_sample(processor_inputs["message"])
-
         with suggest_extra_on_exception():
             processor_output = self._call_processor(
                 modality,
@@ -1413,11 +1446,14 @@ class Transformer(InputModule):
                 common_kwargs,
                 chat_template_kwargs=chat_template_kwargs,
             )
+        processor_output.pop("labels", None)  # ST uses its own losses without these labels
 
-        if num_images_per_sample is not None and "image_grid_thw" in processor_output:
-            processor_output["num_images_per_sample"] = torch.tensor(num_images_per_sample, dtype=torch.long)
-        if num_videos_per_sample is not None and "video_grid_thw" in processor_output:
-            processor_output["num_videos_per_sample"] = torch.tensor(num_videos_per_sample, dtype=torch.long)
+        if modality == "message" and ("pixel_values" in processor_output or "video_grid_thw" in processor_output):
+            num_images, num_videos = _count_media_per_sample(processor_inputs["message"])
+            if "pixel_values" in processor_output:
+                processor_output["num_images_per_sample"] = torch.tensor(num_images, dtype=torch.long)
+            if "video_grid_thw" in processor_output:
+                processor_output["num_videos_per_sample"] = torch.tensor(num_videos, dtype=torch.long)
 
         if should_flatten:
             # DataCollatorWithFlattening expects list[dict], but the processor returns dict[str, list].
@@ -1692,7 +1728,7 @@ class Transformer(InputModule):
         """Get the output embedding dimension from the transformer model.
 
         Returns:
-            int: The hidden dimension size of the model's embeddings.
+            int: Output embedding dimension. For ``"fill-mask"``, this is the vocabulary size.
 
         Raises:
             ValueError: If the embedding dimension cannot be determined from the model config.
@@ -1705,13 +1741,18 @@ class Transformer(InputModule):
         if self.transformer_task == "retrieval" and getattr(self.model.config, "embedding_dim", None) is not None:
             return self.model.config.embedding_dim
 
+        # Masked language modeling heads output one logit per vocabulary token, e.g. the input of SpladePooling.
+        if self.transformer_task == "fill-mask" and getattr(self.model.config, "vocab_size", None) is not None:
+            return self.model.config.vocab_size
+
         def get_hidden_size_from_config(config):
             # If we're directly outputting sentence embeddings from the transformer (e.g., using the pooler output),
             # then we should check for projection_dim first, as that's likely the dimension of the sentence embeddings
             # after a projection layer
             if hasattr(config, "projection_dim") and self.module_output_name == "sentence_embedding":
                 return config.projection_dim
-
+            if (dim := getattr(config, "word_embed_proj_dim", None)) is not None:
+                return dim
             if hasattr(config, "hidden_size"):
                 return config.hidden_size
             for attr_name in ("neck_hidden_sizes", "hidden_sizes", "embed_dims"):
@@ -2347,6 +2388,8 @@ class Transformer(InputModule):
             if transformer_task == "retrieval":
                 # No AutoModelForRetrieval exists: resolve the concrete `*ForRetrieval` class per checkpoint.
                 model_cls = _resolve_retrieval_model_class(config)
+                if issubclass(model_cls, PreTrainedModel):
+                    model_kwargs.pop("code_revision", None)
             else:
                 model_cls = TRANSFORMER_TASK_TO_AUTO_MODEL[transformer_task]
             return model_cls.from_pretrained(model_name_or_path, config=config, **model_kwargs)
@@ -2382,6 +2425,7 @@ class Transformer(InputModule):
         """
 
         def _load_encoder(model_cls, load_config=None, **extra_class_attrs):
+            model_kwargs.pop("code_revision", None)
             with set_temporary_class_attrs(
                 model_cls, _keys_to_ignore_on_load_unexpected=["decoder.*"], **extra_class_attrs
             ):
@@ -2824,8 +2868,6 @@ class Transformer(InputModule):
             config_dict.pop("processing_kwargs", None)
         if self.unpad_inputs is None:
             config_dict.pop("unpad_inputs", None)
-        # Drop multi-vector knobs held at their dense/sparse/cross-encoder defaults so
-        # ``sentence_bert_config.json`` for non-multi-vector models stays uncluttered.
         for key, default in self._DEFAULT_CONFIG_VALUES.items():
             if config_dict.get(key) == default:
                 config_dict.pop(key, None)

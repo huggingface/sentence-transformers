@@ -1,3 +1,10 @@
+# /// script
+# requires-python = ">=3.10"
+# dependencies = [
+#     "sentence-transformers[train,image]>=6.3.0",
+#     "mlflow",
+# ]
+# ///
 import logging
 from datetime import datetime
 
@@ -69,7 +76,6 @@ evaluator(model)  # Evaluate the untrained model
 # If 'mlflow' is installed, it will be automatically used to log training parameters & evaluation.
 # We can make that explicit by setting report_to=["mlflow"]
 args = SentenceTransformerTrainingArguments(
-    # Required parameter:
     output_dir=output_dir,
     # Optional training parameters:
     num_train_epochs=num_epochs,
@@ -77,8 +83,7 @@ args = SentenceTransformerTrainingArguments(
     per_device_train_batch_size=train_batch_size,
     per_device_eval_batch_size=train_batch_size,
     warmup_ratio=0.1,
-    fp16=True,
-    bf16=False,
+    bf16=True,  # Replace with fp16=True if your GPU lacks BF16 support
     # Optional tracking/debugging parameters:
     eval_strategy="steps",
     eval_steps=0.1,
@@ -109,3 +114,9 @@ evaluator(model)
 # 9. Save the trained & evaluated model locally
 final_output_dir = f"{output_dir}/final"
 model.save_pretrained(final_output_dir)
+
+# Uploading requires a token with write access, provided via `hf auth login` or `HF_TOKEN`.
+try:
+    model.push_to_hub(train_model_name)
+except Exception:
+    logging.exception("Could not upload the model. It is saved locally in %s.", final_output_dir)

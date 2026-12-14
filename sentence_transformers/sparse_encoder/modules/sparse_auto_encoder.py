@@ -79,12 +79,17 @@ class SparseAutoEncoder(Module):
         self.stats_last_nonzero: torch.Tensor
         self.register_buffer("stats_last_nonzero", torch.zeros(hidden_dim, dtype=torch.long))
 
-        def auxk_mask_fn(x):
-            dead_mask = self.stats_last_nonzero > dead_threshold
-            x.data *= dead_mask  # inplace to save memory
-            return x
+    def auxk_mask_fn(self, x: torch.Tensor) -> torch.Tensor:
+        """
+        Args:
+            x: autoencoder latents before activation (shape: [batch, hidden_dim])
 
-        self.auxk_mask_fn = auxk_mask_fn
+        Returns:
+            the latents with all but the dead ones (``stats_last_nonzero > dead_threshold``) set to zero
+            (shape: [batch, hidden_dim])
+        """
+        dead_mask = self.stats_last_nonzero > self.dead_threshold
+        return x * dead_mask
 
     def encode_pre_act(self, x: torch.Tensor) -> torch.Tensor:
         """
@@ -182,16 +187,21 @@ class SparseAutoEncoder(Module):
             features["sentence_embedding"] = latents_k
             return features
 
-        x, info = self.prepare(x)
-        latents_pre_act = self.encode_pre_act(x)
+        x_prepared, info = self.prepare(x)
+        latents_pre_act = self.encode_pre_act(x_prepared)
 
         latents_k, latents_auxk = self.top_k(latents_pre_act, k)
-        latents_4k, _ = self.top_k(latents_pre_act, 4 * k)
+        latents_4k, _ = self.top_k(latents_pre_act, 4 * k, compute_aux=False)
 
         recons_k = self.decode(latents_k, info)
         recons_4k = self.decode(latents_4k, info)
 
-        recons_aux = self.decode(latents_auxk, info) if latents_auxk is not None else None
+        recons_aux = self.decoder(latents_auxk) + self.pre_bias if latents_auxk is not None else None
+        decoder_bias = self.pre_bias
+        if self.normalize:
+            decoder_bias = decoder_bias * info["std"]
+            if recons_aux is not None:
+                recons_aux = recons_aux * info["std"]
 
         # Update the features dictionary
         features.update(
@@ -203,7 +213,7 @@ class SparseAutoEncoder(Module):
                 "decoded_embedding_k": recons_k,
                 "decoded_embedding_4k": recons_4k,
                 "decoded_embedding_aux": recons_aux,
-                "decoded_embedding_k_pre_bias": recons_k - self.pre_bias,
+                "decoded_embedding_k_pre_bias": recons_k - decoder_bias,
             }
         )
         features["sentence_embedding"] = latents_k

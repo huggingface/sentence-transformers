@@ -1,3 +1,9 @@
+# /// script
+# requires-python = ">=3.10"
+# dependencies = [
+#     "sentence-transformers[train,image,kernels]>=6.3.0",
+# ]
+# ///
 """
 This example trains a multimodal CrossEncoder reranker on the doodles-captions-manual dataset
 using a causal LM with LogitScore. LogitScore works by generating a single token
@@ -203,7 +209,6 @@ args = CrossEncoderTrainingArguments(
     seed=seed,
     warmup_ratio=0.1,
     learning_rate=5e-6,
-    fp16=False,
     bf16=True,
     eval_strategy="steps",
     eval_steps=0.25,
@@ -235,6 +240,7 @@ final_output_dir = f"models/{run_name}/final"
 model.save_pretrained(final_output_dir)
 
 # 10. (Optional) Push to Hub
+# Uploading requires a token with write access, provided via `hf auth login` or `HF_TOKEN`.
 try:
     model.push_to_hub(run_name)
 except Exception:

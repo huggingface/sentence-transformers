@@ -147,13 +147,7 @@ ONNX
 
 .. include:: backend_export_sidebar.rst
 
-ONNX can be used to speed up inference by converting the model to ONNX format and using ONNX Runtime to run the model. To use the ONNX backend, you must install Sentence Transformers with the ``onnx`` or ``onnx-gpu`` extra for CPU or GPU acceleration, respectively:
-
-.. code-block:: bash
-
-   pip install sentence-transformers[onnx-gpu]
-   # or
-   pip install sentence-transformers[onnx]
+ONNX Runtime can speed up inference on CPUs and GPUs. See the ONNX tab in the :doc:`installation guide </docs/installation>` for setup.
 
 To convert a model to ONNX format, you can use the following code:
 
@@ -283,6 +277,11 @@ ONNX models can be quantized to int8 precision using `Optimum <https://huggingfa
 - ``file_suffix``: (Optional) a string to append to the model name when saving it. If not specified, ``"qint8_quantized"`` will be used.
 
 On my CPU, each of the default quantization configurations (``"arm64"``, ``"avx2"``, ``"avx512"``, ``"avx512_vnni"``) resulted in roughly equivalent speedups.
+
+.. warning::
+
+   On x86 CPUs without VNNI, use ``quantization_config="avx2"`` or load ``onnx/model_quint8_avx2.onnx`` if available.
+   Signed int8 presets such as ``"avx512"`` can `lose accuracy through saturation <https://onnxruntime.ai/docs/performance/model-optimizations/quantization.html#when-and-why-do-i-need-to-try-u8u8>`_ on these CPUs.
 
 See this example for quantizing a model to ``int8`` with :doc:`avx512_vnni <optimum-onnx:onnxruntime/usage_guides/quantization>`:
 

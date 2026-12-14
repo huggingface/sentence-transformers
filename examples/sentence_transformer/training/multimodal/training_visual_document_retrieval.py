@@ -1,3 +1,9 @@
+# /// script
+# requires-python = ">=3.10"
+# dependencies = [
+#     "sentence-transformers[train,image,kernels]>=6.3.0",
+# ]
+# ///
 """
 This example shows how to finetune a multimodal Sentence Transformer model for document screenshot embedding
 using MatryoshkaLoss and CachedMultipleNegativesRankingLoss.
@@ -51,7 +57,6 @@ loss = MatryoshkaLoss(model, loss, matryoshka_dims=[2048, 1536, 1024, 512, 256, 
 # 4. (Optional) Specify training arguments
 run_name = "Qwen3-VL-Embedding-2B-vdr"
 args = SentenceTransformerTrainingArguments(
-    # Required parameter:
     output_dir=f"models/{run_name}",
     # Optional training parameters:
     num_train_epochs=1,
@@ -59,8 +64,7 @@ args = SentenceTransformerTrainingArguments(
     per_device_eval_batch_size=64,
     learning_rate=2e-5,
     warmup_ratio=0.1,
-    fp16=False,  # Set to False if you get an error that your GPU can't run on FP16
-    bf16=True,  # Set to True if you have a GPU that supports BF16
+    bf16=True,
     batch_sampler=BatchSamplers.NO_DUPLICATES,  # MultipleNegativesRankingLoss benefits from no duplicate samples in a batch
     # Optional tracking/debugging parameters:
     eval_strategy="steps",
@@ -122,7 +126,7 @@ final_output_dir = f"models/{run_name}/final"
 model.save_pretrained(final_output_dir)
 
 # 9. (Optional) Push it to the Hugging Face Hub!
-# It is recommended to run `hf auth login` to log into your Hugging Face account first
+# Uploading requires a token with write access, provided via `hf auth login` or `HF_TOKEN`.
 try:
     model.push_to_hub(run_name)
 except Exception:

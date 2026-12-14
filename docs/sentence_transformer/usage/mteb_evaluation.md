@@ -89,7 +89,8 @@ Additionally, your SentenceTransformer model may have been configured to use `pr
 MTEB caches all results to disk, so you can rerun `mteb.evaluate` without needing to redownload datasets or recomputing scores. By default these are stored in `~/.cache/mteb`, which is configurable using the environmental variable `MTEB_CACHE`. However you can also manage the cache using the `ResultCache` object:
 
 ```python
-import mteb.cache import ResultCache
+import mteb
+from mteb.cache import ResultCache
 from sentence_transformers import SentenceTransformer
 
 cache = ResultCache("my_mteb_results_folder")
@@ -113,15 +114,16 @@ for task_results in results:
 You can even avoid rerunning already existing result by running downloading existing result from the [results repository](https://github.com/embeddings-benchmark/results):
 
 ```py
-import mteb.cache import ResultCache
+import mteb
+from mteb.cache import ResultCache
 
 cache = ResultCache("my_mteb_results_folder")
 cache.download_from_remote() # will take a while the first time
 
 # will only rerun missing results
 results = mteb.evaluate(
-    tasks, 
-    model, 
+    model,
+    tasks,
     cache=cache,
     overwrite_strategy="only-missing" # default
 )

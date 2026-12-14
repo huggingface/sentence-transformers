@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import copy
 import inspect
 import logging
 import math
@@ -81,7 +82,8 @@ class StaticEmbedding(InputModule):
         super().__init__()
 
         if isinstance(tokenizer, PreTrainedTokenizerFast):
-            tokenizer = tokenizer._tokenizer
+            # Copy the backend tokenizer, as calling the transformers tokenizer sets its padding and truncation
+            tokenizer = copy.deepcopy(tokenizer._tokenizer)
         elif not isinstance(tokenizer, Tokenizer):
             raise ValueError(
                 "The tokenizer must be fast (i.e. Rust-backed) to use this class. "
@@ -177,6 +179,8 @@ class StaticEmbedding(InputModule):
         ``embedding[token_id] == embeddings[token_mapping[token_id]] * token_weights[token_id]``, which is
         what model2vec averages over."""
         embeddings = torch.as_tensor(embeddings)
+        if not embeddings.is_floating_point():
+            embeddings = embeddings.float()  # Some model2vec models store int8 embeddings.
         if token_mapping is not None:
             embeddings = embeddings[torch.as_tensor(token_mapping, dtype=torch.long)]
         if token_weights is not None:

@@ -1,3 +1,10 @@
+# /// script
+# requires-python = ">=3.10"
+# dependencies = [
+#     "sentence-transformers[train]>=6.3.0",
+#     "pandas",
+# ]
+# ///
 """
 Distill a slow but high-quality teacher SentenceTransformer into a faster student
 by surgically dropping layers from the teacher and fine-tuning the remaining stack
@@ -187,15 +194,13 @@ dev_evaluator(student_model)
 
 # Define the training arguments
 args = SentenceTransformerTrainingArguments(
-    # Required parameter:
     output_dir=output_dir,
     # Optional training parameters:
     num_train_epochs=1,
     per_device_train_batch_size=train_batch_size,
     per_device_eval_batch_size=train_batch_size,
     warmup_steps=0.1,
-    fp16=True,  # Set to False if you get an error that your GPU can't run on FP16
-    bf16=False,  # Set to True if you have a GPU that supports BF16
+    bf16=True,  # Replace with fp16=True if your GPU lacks BF16 support
     metric_for_best_model="eval_sts-dev_spearman_cosine",
     load_best_model_at_end=True,
     learning_rate=1e-4,
@@ -235,7 +240,7 @@ final_output_dir = f"{output_dir}/final"
 student_model.save(final_output_dir)
 
 # (Optional) save the model to the Hugging Face Hub!
-# It is recommended to run `hf auth login` to log into your Hugging Face account first
+# Uploading requires a token with write access, provided via `hf auth login` or `HF_TOKEN`.
 model_name = teacher_model_name if "/" not in teacher_model_name else teacher_model_name.split("/")[-1]
 try:
     student_model.push_to_hub(f"{model_name}-{len(layers_to_keep)}-layers")

@@ -70,9 +70,34 @@ def test_semantic_search_input_formats(query_format: str, corpus_format: str) ->
         assert [hit["score"] for hit in hits] == pytest.approx([hit["score"] for hit in expected_hits])
 
 
-@pytest.mark.parametrize("corpus", [torch.empty(0), np.array([])])
+@pytest.mark.parametrize("corpus", [torch.empty(0), np.array([]), []])
 def test_semantic_search_empty_corpus(corpus) -> None:
     assert semantic_search(torch.ones(2, 16), corpus) == [[], []]
+
+
+@pytest.mark.parametrize("queries", [torch.empty((0, 16)), np.empty((0, 16)), []])
+def test_semantic_search_empty_queries(queries) -> None:
+    assert semantic_search(queries, torch.ones(2, 16)) == []
+
+
+@pytest.mark.parametrize("corpus_chunk_size", [1, 7, 1000])
+@pytest.mark.parametrize("query_chunk_size", [1, 4, 100])
+@pytest.mark.parametrize("dtype", [torch.float32, torch.float16])
+def test_semantic_search_cos_sim_matches_generic_score_function(
+    corpus_chunk_size: int, query_chunk_size: int, dtype: torch.dtype
+) -> None:
+    # cos_sim takes a faster path that normalizes each chunk once, it must return exactly what calling cos_sim does
+    generator = torch.Generator().manual_seed(0)
+    query_embeddings = torch.randn(10, 16, generator=generator).to(dtype)
+    # Coarse values and repeated rows give many tied scores, so the order of ties is checked as well
+    corpus_embeddings = torch.randint(-2, 3, (25, 16), generator=generator).to(dtype).repeat(2, 1)
+
+    kwargs = {"query_chunk_size": query_chunk_size, "corpus_chunk_size": corpus_chunk_size, "top_k": 12}
+    results = semantic_search(query_embeddings, corpus_embeddings, score_function=cos_sim, **kwargs)
+    expected = semantic_search(
+        query_embeddings, corpus_embeddings, score_function=lambda a, b: cos_sim(a, b), **kwargs
+    )
+    assert results == expected
 
 
 @pytest.mark.slow
@@ -179,6 +204,42 @@ def test_paraphrase_mining_embeddings_top_k_is_per_sentence(
     assert [score for score, _, _ in pairs] == pytest.approx([score for score, _, _ in expected])
 
 
+@pytest.mark.parametrize("corpus_chunk_size", [1, 2, 3])
+@pytest.mark.parametrize("query_chunk_size", [1, 2, 3])
+@pytest.mark.parametrize(
+    ("top_k", "expected"),
+    [
+        (0, []),
+        (1, [[6, 1, 2], [3, 0, 2]]),
+        (2, [[6, 1, 2], [3, 0, 2], [2, 0, 1]]),
+        (5, [[6, 1, 2], [3, 0, 2], [2, 0, 1]]),
+    ],
+)
+def test_paraphrase_mining_embeddings_dot_product_excludes_self(
+    query_chunk_size: int, corpus_chunk_size: int, top_k: int, expected: list[list[float | int]]
+) -> None:
+    pairs = paraphrase_mining_embeddings(
+        torch.tensor([[1.0], [2.0], [3.0]]),
+        query_chunk_size=query_chunk_size,
+        corpus_chunk_size=corpus_chunk_size,
+        top_k=top_k,
+        score_function=dot_score,
+    )
+
+    assert pairs == expected
+
+
+def test_paraphrase_mining_embeddings_preserves_score_buffer() -> None:
+    embeddings = torch.tensor([[1.0], [2.0], [3.0]])
+    scores = dot_score(embeddings, embeddings)
+    original_scores = scores.clone()
+
+    pairs = paraphrase_mining_embeddings(embeddings, top_k=1, score_function=lambda a, b: scores)
+
+    assert pairs == [[6, 1, 2], [3, 0, 2]]
+    torch.testing.assert_close(scores, original_scores)
+
+
 def test_community_detection_two_clear_communities():
     """Test case with two clear communities."""
     embeddings = torch.tensor(
@@ -197,6 +258,12 @@ def test_community_detection_two_clear_communities():
     ]
     result = community_detection(embeddings, threshold=0.8, min_community_size=2)
     assert sorted([sorted(community) for community in result]) == sorted([sorted(community) for community in expected])
+
+
+def test_community_detection_excludes_zero_float16_embedding():
+    embeddings = torch.tensor([[1.0, 0.0], [1.0, 0.0], [0.0, 0.0]], dtype=torch.float16)
+
+    assert community_detection(embeddings, threshold=0.9, min_community_size=2) == [[0, 1]]
 
 
 def test_community_detection_no_communities_high_threshold():
@@ -284,6 +351,66 @@ def test_community_detection_overlapping_communities():
     assert sorted([sorted(community) for community in result]) == sorted([sorted(community) for community in expected])
 
 
+@pytest.mark.parametrize(
+    "device",
+    [
+        "cpu",
+        pytest.param("cuda", marks=pytest.mark.skipif(not torch.cuda.is_available(), reason="GPU not available")),
+        pytest.param(
+            "mps", marks=pytest.mark.skipif(not torch.backends.mps.is_available(), reason="MPS not available")
+        ),
+    ],
+)
+@pytest.mark.parametrize("batch_size", [4, 1024])
+@pytest.mark.parametrize(
+    ("angles", "dtype", "expected"),
+    [
+        pytest.param(
+            [(0, 0), (20, 0), (-20, 0), (0, -20), (0, 22), (0, 30), (0, 36), (0, 40), (0, 44)],
+            torch.float32,
+            [[4, 0, 5, 6, 7, 8]],
+            id="claimed_center",
+        ),
+        pytest.param(
+            [(0, 25.5), (0, 50), (0, 33), (0, 40), (0, -20), (-20, -1), (0, 0), (0, -1), (20, -1), (0, 45)],
+            torch.float16,
+            [[0, 1, 2, 3, 6, 9], [7, 4, 5, 8]],
+            id="tied_center",
+        ),
+    ],
+)
+def test_community_detection_preserves_centers(angles, dtype, expected, batch_size, device):
+    y, z = torch.deg2rad(torch.tensor(angles, dtype=torch.float32)).unbind(dim=1)
+    embeddings = torch.stack((y.cos() * z.cos(), y.sin() * z.cos(), z.sin()), dim=1).to(device=device, dtype=dtype)
+    result = community_detection(embeddings, threshold=0.9, min_community_size=3, batch_size=batch_size)
+
+    assert [sorted(c) for c in result] == [sorted(c) for c in expected]
+    assert [c[0] for c in result] == [c[0] for c in expected]
+    normalized = torch.nn.functional.normalize(embeddings, dim=1)
+    scores = normalized @ normalized.T
+    for community in result:
+        assert (scores[community[0], community] >= 0.9).all()
+
+
+@pytest.mark.parametrize("as_numpy", [False, True])
+@pytest.mark.parametrize(("min_community_size", "expected"), [(1, [[0]]), (2, [])])
+def test_community_detection_accepts_1d_embedding(as_numpy, min_community_size, expected):
+    embedding = torch.tensor([1.0, 0.0, 0.0])
+    if as_numpy:
+        embedding = embedding.numpy()
+
+    assert community_detection(embedding, min_community_size=min_community_size) == expected
+
+
+@pytest.mark.parametrize("as_numpy", [False, True])
+def test_community_detection_empty_input(as_numpy):
+    embeddings = torch.tensor([])
+    if as_numpy:
+        embeddings = embeddings.numpy()
+
+    assert community_detection(embeddings, threshold=0, min_community_size=1) == []
+
+
 def test_community_detection_numpy_input():
     """Test case where input is a numpy array instead of a torch tensor."""
     embeddings = np.array(
@@ -310,8 +437,18 @@ def test_community_detection_large_batch_size():
     assert all(len(community) >= 10 for community in result)
 
 
+@pytest.mark.parametrize(
+    "device",
+    [
+        "cpu",
+        pytest.param("cuda", marks=pytest.mark.skipif(not torch.cuda.is_available(), reason="GPU not available")),
+        pytest.param(
+            "mps", marks=pytest.mark.skipif(not torch.backends.mps.is_available(), reason="MPS not available")
+        ),
+    ],
+)
 @pytest.mark.parametrize("min_community_size", [5, 10, 30])
-def test_community_detection_similarities_equal_to_threshold(min_community_size: int):
+def test_community_detection_similarities_equal_to_threshold(min_community_size: int, device: str):
     """Members whose similarity equals the threshold exactly must not be truncated.
 
     The candidate window grew only while the smallest candidate was strictly greater than
@@ -321,7 +458,7 @@ def test_community_detection_similarities_equal_to_threshold(min_community_size:
     """
     num_embeddings = 200
     # Identical rows give a cosine similarity of exactly 1.0.
-    embeddings = torch.ones(num_embeddings, 16)
+    embeddings = torch.ones(num_embeddings, 16, device=device)
 
     result = community_detection(embeddings, threshold=1.0, min_community_size=min_community_size)
 
@@ -344,3 +481,23 @@ def test_community_detection_gpu_support():
     ]
     result = community_detection(embeddings, threshold=0.8, min_community_size=2)
     assert sorted([sorted(community) for community in result]) == sorted([sorted(community) for community in expected])
+
+
+@pytest.mark.parametrize(
+    "device",
+    [
+        "cpu",
+        pytest.param("cuda", marks=pytest.mark.skipif(not torch.cuda.is_available(), reason="GPU not available")),
+        pytest.param(
+            "mps", marks=pytest.mark.skipif(not torch.backends.mps.is_available(), reason="MPS not available")
+        ),
+    ],
+)
+@pytest.mark.parametrize("batch_size", [7, 64, 1024])
+def test_community_detection_mixed_community_sizes(device: str, batch_size: int):
+    embeddings = torch.eye(3).repeat_interleave(torch.tensor([5, 51, 123]), dim=0).to(device)
+
+    communities = community_detection(embeddings, threshold=1.0, min_community_size=10, batch_size=batch_size)
+
+    assert [community[0] for community in communities] == [56, 5]
+    assert [sorted(community) for community in communities] == [list(range(56, 179)), list(range(5, 56))]

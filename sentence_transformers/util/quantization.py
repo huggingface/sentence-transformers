@@ -40,6 +40,9 @@ def semantic_search_faiss(
     Only if these conditions are true, will we search for `top_k * rescore_multiplier` samples and then rescore to only
     keep `top_k`.
 
+    Scalar-quantized candidates are dequantized before rescoring. Use the same `ranges` or
+    `calibration_embeddings` that were used to quantize the corpus.
+
     Args:
         query_embeddings: Embeddings of the query sentences. Ideally not
             quantized to allow for rescoring.
@@ -136,6 +139,8 @@ def semantic_search_faiss(
                     'and pass `corpus_precision="..."` to `semantic_search_faiss`.'
                 )
 
+        if rescore_embeddings is not None and corpus_precision == "uint8" and ranges is None:
+            ranges = _get_quantization_ranges(query_embeddings, corpus_precision, calibration_embeddings)
         query_embeddings = quantize_embeddings(
             query_embeddings,
             precision=corpus_precision,
@@ -159,23 +164,12 @@ def semantic_search_faiss(
             zero_embedding = np.zeros(corpus_index.d // 8, dtype=np.uint8)
         else:
             zero_embedding = np.zeros(corpus_index.d, dtype=np.float32)
-        top_k_embeddings = np.array(
-            [
+        rescored_scores = np.empty(indices.shape, dtype=np.float64)
+        for i, query_indices in enumerate(indices):
+            candidates = np.array(
                 [corpus_index.reconstruct(idx.item()) if idx != -1 else zero_embedding for idx in query_indices]
-                for query_indices in indices
-            ]
-        )
-        # `np.packbits` padded the embedding dimension up to a whole byte, so trim those bits back off
-        if corpus_precision == "ubinary":
-            top_k_embeddings = np.unpackbits(top_k_embeddings, axis=-1)[..., : rescore_embeddings.shape[-1]]
-        top_k_embeddings = top_k_embeddings.astype(int)
-
-        # rescore_embeddings: [num_queries, embedding_dim]
-        # top_k_embeddings: [num_queries, top_k, embedding_dim]
-        # updated_scores: [num_queries, top_k]
-        # We use einsum to calculate the dot product between the query and the top_k embeddings, equivalent to looping
-        # over the queries and calculating 'rescore_embeddings[i] @ top_k_embeddings[i].T'
-        rescored_scores = np.einsum("ij,ikj->ik", rescore_embeddings, top_k_embeddings).astype(np.float64, copy=False)
+            )
+            rescored_scores[i] = _rescore_candidates(rescore_embeddings[i], candidates, corpus_precision, ranges)
         # Disqualify the padding slots so their placeholder scores cannot outrank real candidates
         rescored_scores[indices == -1] = -np.inf
         rescored_indices = np.argsort(-rescored_scores)[:, :top_k]
@@ -224,6 +218,9 @@ def semantic_search_usearch(
     Only if these conditions are true, will we search for `top_k * rescore_multiplier` samples and then rescore to only
     keep `top_k`.
 
+    Scalar-quantized candidates are dequantized before rescoring. Use the same `ranges` or
+    `calibration_embeddings` that were used to quantize the corpus.
+
     Args:
         query_embeddings: Embeddings of the query sentences. Ideally not
             quantized to allow for rescoring.
@@ -236,7 +233,8 @@ def semantic_search_usearch(
             both.
         corpus_precision: Precision of the corpus embeddings. The
             options are "float32", "int8", "ubinary", or "binary".
-            Default is "float32".
+            Default is "float32". Use "float32" for floating-point embeddings,
+            even if a supplied index stores them as float16 or bfloat16.
         top_k: Number of top results to retrieve. Default is 10.
         ranges: Ranges for quantization of embeddings. This is only used
             for int8 quantization, where the ranges refer to the
@@ -278,7 +276,6 @@ def semantic_search_usearch(
     Each query yields at most `top_k` results, and fewer when the index holds fewer matches.
     The time taken for the search is a float value.
     """
-    from usearch.compiled import ScalarKind
     from usearch.index import Index
 
     if corpus_embeddings is not None and corpus_index is not None:
@@ -320,7 +317,7 @@ def semantic_search_usearch(
     k = top_k
     if query_embeddings.dtype not in (np.uint8, np.int8):
         if rescore:
-            if corpus_index.dtype != ScalarKind.F32:
+            if corpus_precision != "float32":
                 rescore_embeddings = query_embeddings
                 k *= rescore_multiplier
             else:
@@ -330,6 +327,8 @@ def semantic_search_usearch(
                     'and pass `corpus_precision="..."` to `semantic_search_usearch`.'
                 )
 
+        if rescore_embeddings is not None and corpus_precision == "int8" and ranges is None:
+            ranges = _get_quantization_ranges(query_embeddings, corpus_precision, calibration_embeddings)
         query_embeddings = quantize_embeddings(
             query_embeddings,
             precision=corpus_precision,
@@ -364,20 +363,10 @@ def semantic_search_usearch(
         # get() has no key for the padding slots, so look up any real key there as a placeholder and
         # disqualify its score below
         safe_indices = np.where(valid, indices, indices[valid][0])
-        top_k_embeddings = np.array([corpus_index.get(query_indices) for query_indices in safe_indices])
-        if corpus_precision in ("ubinary", "binary"):
-            # `np.packbits` padded the embedding dimension up to a whole byte, so trim those bits back off
-            top_k_embeddings = np.unpackbits(top_k_embeddings.astype(np.uint8), axis=-1)[
-                ..., : rescore_embeddings.shape[-1]
-            ]
-        top_k_embeddings = top_k_embeddings.astype(int)
-
-        # rescore_embeddings: [num_queries, embedding_dim]
-        # top_k_embeddings: [num_queries, top_k, embedding_dim]
-        # updated_scores: [num_queries, top_k]
-        # We use einsum to calculate the dot product between the query and the top_k embeddings, equivalent to looping
-        # over the queries and calculating 'rescore_embeddings[i] @ top_k_embeddings[i].T'
-        rescored_scores = np.einsum("ij,ikj->ik", rescore_embeddings, top_k_embeddings).astype(np.float64, copy=False)
+        rescored_scores = np.empty(indices.shape, dtype=np.float64)
+        for i, query_indices in enumerate(safe_indices):
+            candidates = np.asarray(corpus_index.get(query_indices))
+            rescored_scores[i] = _rescore_candidates(rescore_embeddings[i], candidates, corpus_precision, ranges)
         # Disqualify the padding slots so their placeholder scores cannot outrank real candidates
         rescored_scores[~valid] = -np.inf
         query_ids = np.arange(len(query_embeddings))[:, None]
@@ -404,6 +393,57 @@ def semantic_search_usearch(
     if output_index:
         outputs = (*outputs, corpus_index)
     return outputs
+
+
+def _rescore_candidates(
+    query: np.ndarray, candidates: np.ndarray, precision: str, ranges: np.ndarray | None
+) -> np.ndarray:
+    """Expand one query's candidate vectors and return their dot products."""
+    if precision in ("binary", "ubinary"):
+        # A packed vector can have padding bits in its last byte.
+        candidates = np.unpackbits(candidates.astype(np.uint8, copy=False), axis=-1)[..., : query.shape[-1]]
+    candidates = candidates.astype(int)
+    if precision in ("int8", "uint8"):
+        candidates = _dequantize_embeddings(candidates, precision, ranges)
+    return np.einsum("j,kj->k", query, candidates)
+
+
+def _get_quantization_ranges(
+    embeddings: np.ndarray,
+    precision: Literal["int8", "uint8"],
+    calibration_embeddings: np.ndarray | None,
+) -> np.ndarray:
+    if calibration_embeddings is None:
+        if embeddings.ndim == 1 or embeddings.shape[0] == 1:
+            raise ValueError(
+                f"Cannot compute {precision} quantization ranges from a single embedding. "
+                "Call `quantize_embeddings` with `ranges` or `calibration_embeddings` "
+                "from a representative set of embeddings instead."
+            )
+        if embeddings.shape[0] < 100:
+            logger.warning(
+                f"Computing {precision} quantization buckets based on {len(embeddings)} embeddings."
+                f" {precision} quantization is more stable with `ranges` calculated from more embeddings "
+                "or a `calibration_embeddings` that can be used to calculate the buckets."
+            )
+        calibration_embeddings = embeddings
+    return np.vstack((np.min(calibration_embeddings, axis=0), np.max(calibration_embeddings, axis=0)))
+
+
+def _dequantize_embeddings(
+    embeddings: np.ndarray,
+    precision: Literal["int8", "uint8"],
+    ranges: np.ndarray,
+) -> np.ndarray:
+    """Restore scalar-quantized candidates to the coordinate system of the float query."""
+    ranges = ranges.astype(np.float32, copy=False)
+    steps = (ranges[1] - ranges[0]) / 255
+    steps = np.where(steps == 0, 1, steps)
+    # Convert before undoing the signed offset to avoid overflowing int8.
+    embeddings = embeddings.astype(np.float64)
+    if precision == "int8":
+        embeddings += 128
+    return embeddings * steps + ranges[0]
 
 
 def quantize_embeddings(
@@ -438,6 +478,10 @@ def quantize_embeddings(
     Returns:
         Quantized embeddings with the specified precision. For a list of multi-vector matrices (variable-length
         ``(num_tokens, dim)`` arrays), returns a list of quantized matrices with shared per-dimension buckets.
+
+    Raises:
+        ValueError: If int8 or uint8 ranges would have to be inferred from a single embedding without
+            explicit `ranges` or `calibration_embeddings`.
     """
     if isinstance(embeddings, Tensor):
         embeddings = _tensor_to_numpy(embeddings)
@@ -449,12 +493,11 @@ def quantize_embeddings(
         if isinstance(embeddings[0], np.ndarray) and embeddings[0].ndim == 2:
             # Calibrate once so all documents use the same ranges.
             if precision.endswith("int8") and ranges is None:
-                if calibration_embeddings is None:
-                    calibration_embeddings = np.concatenate(embeddings, axis=0)
-                if len(calibration_embeddings):
-                    ranges = np.vstack(
-                        (np.min(calibration_embeddings, axis=0), np.max(calibration_embeddings, axis=0))
-                    )
+                calibration_data = (
+                    np.concatenate(embeddings, axis=0) if calibration_embeddings is None else calibration_embeddings
+                )
+                if len(calibration_data):
+                    ranges = _get_quantization_ranges(calibration_data, precision, calibration_embeddings)
             return [
                 quantize_embeddings(
                     matrix, precision=precision, ranges=ranges, calibration_embeddings=calibration_embeddings
@@ -477,29 +520,22 @@ def quantize_embeddings(
     if precision == "float32":
         return embeddings.astype(np.float32)
 
-    if precision.endswith("int8"):
+    if precision in ("int8", "uint8"):
         # Either use the 1. provided ranges, 2. the calibration dataset or 3. the provided embeddings
         if ranges is None:
-            if calibration_embeddings is not None:
-                ranges = np.vstack((np.min(calibration_embeddings, axis=0), np.max(calibration_embeddings, axis=0)))
-            else:
-                if embeddings.shape[0] < 100:
-                    logger.warning(
-                        f"Computing {precision} quantization buckets based on {len(embeddings)} embedding{'s' if len(embeddings) != 1 else ''}."
-                        f" {precision} quantization is more stable with `ranges` calculated from more embeddings "
-                        "or a `calibration_embeddings` that can be used to calculate the buckets."
-                    )
-                ranges = np.vstack((np.min(embeddings, axis=0), np.max(embeddings, axis=0)))
+            ranges = _get_quantization_ranges(embeddings, precision, calibration_embeddings)
         ranges = ranges.astype(np.float32, copy=False)
         starts = ranges[0, :]
         steps = (ranges[1, :] - starts) / 255
         steps = np.where(steps == 0, 1, steps)
 
-        q_vals = np.clip(np.floor((embeddings - starts) / steps), 0, 255)
-        if precision == "uint8":
-            return q_vals.astype(np.uint8)
-        elif precision == "int8":
-            return (q_vals - 128).astype(np.int8)
+        q_vals = embeddings - starts
+        q_vals /= steps
+        np.floor(q_vals, out=q_vals)
+        np.clip(q_vals, 0, 255, out=q_vals)
+        if precision == "int8":
+            q_vals -= 128
+        return q_vals.astype(precision)
 
     if precision == "binary":
         return (np.packbits(embeddings > 0, axis=-1) - 128).astype(np.int8)

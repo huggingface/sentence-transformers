@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import operator
 from typing import Any, overload
 
 import numpy as np
@@ -38,7 +39,7 @@ def _convert_to_tensor(a: list | np.ndarray | Tensor) -> Tensor:
     """
     if isinstance(a, list):
         # Check if list contains sparse tensors
-        if all(isinstance(x, Tensor) and x.is_sparse for x in a):
+        if a and all(isinstance(x, Tensor) and x.is_sparse for x in a):
             # Stack sparse tensors while preserving sparsity
             return torch.stack([x.coalesce().to(dtype=torch.float32) for x in a])
         elif a and all(isinstance(x, Tensor) for x in a):
@@ -122,28 +123,43 @@ def normalize_embeddings(embeddings: Tensor) -> Tensor:
     Normalizes the embeddings matrix, so that each sentence embedding has unit length.
 
     Args:
-        embeddings (Tensor): A dense embedding vector or a dense or sparse embeddings matrix.
+        embeddings (Tensor): A dense or sparse embedding vector or embeddings matrix.
 
     Returns:
         Tensor: The normalized embeddings, with the same shape as the input.
     """
     if not embeddings.is_sparse:
-        return torch.nn.functional.normalize(embeddings, p=2, dim=-1)
+        # Use 2**-24 for fp16 as the default 1e-12 eps rounds to 0 in that dtype.
+        eps = 2**-24 if embeddings.dtype == torch.float16 else 1e-12
+        return torch.nn.functional.normalize(embeddings, p=2, dim=-1, eps=eps)
 
     embeddings = embeddings.coalesce()
     indices, values = embeddings.indices(), embeddings.values()
 
-    # Compute row norms efficiently
-    row_norms = torch.zeros(embeddings.size(0), device=embeddings.device)
-    row_norms.index_add_(0, indices[0], values**2)
-    row_norms = torch.sqrt(row_norms).index_select(0, indices[0])
+    if embeddings.dim() == 1:
+        normalized_values = torch.nn.functional.normalize(values, p=2, dim=0)
+        return torch.sparse_coo_tensor(indices, normalized_values, embeddings.size())
 
-    # Normalize values where norm > 0
-    mask = row_norms > 0
-    normalized_values = values.clone()
-    normalized_values[mask] /= row_norms[mask]
+    if values.dtype in (torch.float16, torch.bfloat16):
+        values = values.float()
 
-    return torch.sparse_coo_tensor(indices, normalized_values, embeddings.size())
+    rows = indices[0]
+    row_norms_sq = values.new_zeros(embeddings.size(0))
+    row_norms_sq.index_add_(0, rows, values.square())
+    # Use 1 for all-zero rows to avoid the infinite gradient of sqrt at zero.
+    row_norms = torch.where(row_norms_sq > 0, row_norms_sq, 1.0).sqrt()
+    normalized_values = values / row_norms.index_select(0, rows)
+
+    return torch.sparse_coo_tensor(indices, normalized_values.to(embeddings.dtype), embeddings.size())
+
+
+def _validate_truncate_dim(truncate_dim: int | None) -> int | None:
+    if truncate_dim is None:
+        return None
+    truncate_dim = operator.index(truncate_dim)
+    if truncate_dim <= 0:
+        raise ValueError(f"truncate_dim must be a positive integer or None, got {truncate_dim}.")
+    return truncate_dim
 
 
 @overload
@@ -160,7 +176,8 @@ def truncate_embeddings(embeddings: np.ndarray | torch.Tensor, truncate_dim: int
 
     Args:
         embeddings (Union[np.ndarray, torch.Tensor]): Embeddings to truncate.
-        truncate_dim (Optional[int]): The dimension to truncate sentence embeddings to. `None` does no truncation.
+        truncate_dim (Optional[int]): Maximum number of embedding dimensions to keep. Must be positive.
+            `None` keeps all dimensions.
 
     Example:
         >>> from sentence_transformers import SentenceTransformer
@@ -183,6 +200,7 @@ def truncate_embeddings(embeddings: np.ndarray | torch.Tensor, truncate_dim: int
     Returns:
         Union[np.ndarray, torch.Tensor]: Truncated embeddings.
     """
+    truncate_dim = _validate_truncate_dim(truncate_dim)
     return embeddings[..., :truncate_dim]
 
 

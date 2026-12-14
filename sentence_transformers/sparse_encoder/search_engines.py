@@ -3,6 +3,7 @@ from __future__ import annotations
 import logging
 import time
 from typing import TYPE_CHECKING, Any
+from uuid import uuid4
 
 import numpy as np
 import torch
@@ -37,6 +38,8 @@ def semantic_search_qdrant(
     corpus_index: tuple[QdrantClient, str] | None = None,
     top_k: int = 10,
     output_index: bool = False,
+    *,
+    query_batch_size: int = 32,
     **kwargs: Any,
 ) -> (
     tuple[list[list[dict[str, int | float]]], float]
@@ -53,6 +56,8 @@ def semantic_search_qdrant(
             If provided, uses this existing index for search
         top_k: Number of top results to retrieve
         output_index: Whether to return the Qdrant client and collection name
+        query_batch_size: Maximum number of queries per Qdrant request. Defaults to 32.
+        **kwargs: Additional keyword arguments passed to ``QdrantClient`` when creating a new client.
 
     Returns:
         A tuple containing:
@@ -65,6 +70,9 @@ def semantic_search_qdrant(
         from qdrant_client.http import models
     except ImportError:
         raise ImportError("Please install the Qdrant client with `pip install qdrant-client` to use this function.")
+
+    if query_batch_size < 1:
+        raise ValueError("query_batch_size must be positive")
 
     # Validate input sparse tensors
     if not query_embeddings.is_sparse or query_embeddings.layout != torch.sparse_coo:
@@ -83,8 +91,10 @@ def semantic_search_qdrant(
             raise ValueError("Corpus embeddings must be a sparse COO tensor")
 
         # Create new Qdrant client and collection
-        client = QdrantClient(url="http://localhost:6333", **kwargs)
-        collection_name = f"sparse_collection_{int(time.time())}"
+        if {"url", "host", "location", "path"}.isdisjoint(kwargs):
+            kwargs["url"] = "http://localhost:6333"
+        client = QdrantClient(**kwargs)
+        collection_name = f"sparse_collection_{uuid4().hex}"
 
         client.create_collection(
             collection_name=f"{collection_name}",
@@ -120,6 +130,7 @@ def semantic_search_qdrant(
                     collection_name=collection_name,
                     vectors=vectors_batch,
                     ids=range(insert_idx, insert_idx + len(vectors_batch)),
+                    wait=True,
                 )
                 insert_idx += len(vectors_batch)
                 vectors_batch = []
@@ -133,27 +144,21 @@ def semantic_search_qdrant(
     all_results = []
     search_start_time = time.time()
 
-    # Process each query
     query_embeddings = query_embeddings.coalesce()
     query_indices = query_embeddings.indices().cpu().numpy()
     query_values = _tensor_to_numpy(query_embeddings.values())
-    for q_idx in range(query_embeddings.size(0)):
-        # Extract query vector
-        mask = query_indices[0] == q_idx
-        q_indices = query_indices[1][mask].tolist()
-        q_values = query_values[mask].tolist()
-
-        # Perform search
-        search_results = client.query_points(
-            collection_name=collection_name,
-            query=models.SparseVector(indices=q_indices, values=q_values),
-            limit=top_k,
-            using="text",
-        ).points
-
-        # Format results
-        formatted_results = [{"corpus_id": hit.id, "score": hit.score} for hit in search_results]
-        all_results.append(formatted_results)
+    num_queries = query_embeddings.size(0)
+    offsets = np.searchsorted(query_indices[0], np.arange(num_queries + 1))
+    for start in range(0, num_queries, query_batch_size):
+        requests = []
+        for row in range(start, min(start + query_batch_size, num_queries)):
+            lo, hi = offsets[row : row + 2]
+            vector = models.SparseVector(indices=query_indices[1, lo:hi].tolist(), values=query_values[lo:hi].tolist())
+            requests.append(models.QueryRequest(query=models.NearestQuery(nearest=vector), using="text", limit=top_k))
+        responses = client.query_batch_points(collection_name=collection_name, requests=requests)
+        all_results.extend(
+            [{"corpus_id": hit.id, "score": hit.score} for hit in response.points] for response in responses
+        )
 
     search_time = time.time() - search_start_time
 
@@ -192,6 +197,7 @@ def semantic_search_elasticsearch(
             If provided, uses this existing index for search
         top_k: Number of top results to retrieve
         output_index: Whether to return the Elasticsearch client and collection name
+        **kwargs: Additional keyword arguments passed to ``Elasticsearch`` when creating a new client.
 
     Returns:
         A tuple containing:
@@ -223,11 +229,10 @@ def semantic_search_elasticsearch(
         ):
             raise ValueError("Corpus embeddings must be a list of lists in the format [[('token', value), ...], ...]")
 
-        es = Elasticsearch("http://localhost:9200", **kwargs)
-        index_name = f"sparse_index_{int(time.time())}"
-
-        if es.indices.exists(index=index_name):
-            es.indices.delete(index=index_name)
+        if kwargs.get("cloud_id") is None:
+            kwargs.setdefault("hosts", "http://localhost:9200")
+        es = Elasticsearch(**kwargs)
+        index_name = f"sparse_index_{uuid4().hex}"
 
         es.indices.create(
             index=index_name,
@@ -459,7 +464,7 @@ def semantic_search_opensearch(
             If provided, uses this existing index for search
         top_k: Number of top results to retrieve
         output_index: Whether to return the OpenSearch client and collection name
-        vocab: The dict to transform tokens into token ids
+        **kwargs: Additional keyword arguments passed to ``OpenSearch`` when creating a new client.
 
     Returns:
         A tuple containing:
@@ -491,11 +496,9 @@ def semantic_search_opensearch(
         ):
             raise ValueError("Corpus embeddings must be a list of lists in the format [[('token', value), ...], ...]")
 
-        os_client = OpenSearch("http://localhost:9200", **kwargs)
-        index_name = f"sparse_index_{int(time.time())}"
-
-        if os_client.indices.exists(index=index_name):
-            os_client.indices.delete(index=index_name)
+        kwargs.setdefault("hosts", "http://localhost:9200")
+        os_client = OpenSearch(**kwargs)
+        index_name = f"sparse_index_{uuid4().hex}"
 
         os_client.indices.create(
             index=index_name,
