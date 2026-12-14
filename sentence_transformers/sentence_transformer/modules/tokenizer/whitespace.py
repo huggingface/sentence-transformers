@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import collections
 import json
 import os
 import string
@@ -27,7 +26,7 @@ class WhitespaceTokenizer(WordTokenizer):
 
     def set_vocab(self, vocab: Iterable[str]):
         self.vocab = list(vocab)
-        self.word2idx = collections.OrderedDict([(word, idx) for idx, word in enumerate(self.vocab)])
+        self.word2idx = {word: idx for idx, word in enumerate(self.vocab)}
 
     def tokenize(self, text: str, **kwargs) -> list[int]:
         if self.do_lower_case:
@@ -63,7 +62,6 @@ class WhitespaceTokenizer(WordTokenizer):
         with open(os.path.join(output_path, "whitespacetokenizer_config.json"), "w") as fOut:
             json.dump(
                 {
-                    # Keep duplicate entries so IDs still index the same embedding rows after loading.
                     "vocab": self.vocab,
                     "stop_words": list(self.stop_words),
                     "do_lower_case": self.do_lower_case,
