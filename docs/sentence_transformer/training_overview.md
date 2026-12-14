@@ -184,7 +184,7 @@ But if instead you want to train from another checkpoint, or from scratch, then 
 
         from sentence_transformers import SentenceTransformer
 
-        model = SentenceTransformer("Qwen/Qwen3-VL-2B")
+        model = SentenceTransformer("Qwen/Qwen3-VL-2B-Instruct")
 
     In both cases, the :class:`~sentence_transformers.base.modules.Transformer` module inspects the processor to determine which modalities are available, and :class:`~sentence_transformers.sentence_transformer.modules.Pooling` is added automatically if needed. You can verify the supported modalities::
 

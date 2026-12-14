@@ -1641,13 +1641,12 @@ This pull request has been automatically generated to add {self.__class__.__name
         if module_class := self._module_classes.get(class_ref):
             return module_class
 
-        code_revision = model_kwargs.pop("code_revision", None) if model_kwargs else None
         return import_module_class(
             class_ref,
             model_name_or_path=model_name_or_path,
             trust_remote_code=trust_remote_code,
             revision=revision,
-            code_revision=code_revision,
+            code_revision=(model_kwargs or {}).get("code_revision"),
             token=token,
             cache_folder=cache_folder,
             local_files_only=local_files_only,
