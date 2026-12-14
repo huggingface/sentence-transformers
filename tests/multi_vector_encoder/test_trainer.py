@@ -105,6 +105,7 @@ def test_train_with_image_pairs() -> None:
         _train(model, dataset, MultiVectorMultipleNegativesRankingLoss(model, gather_across_devices=True))
     _, mask = gather.call_args.args
     assert mask.is_contiguous()
+    assert mask.all()
 
 
 def test_train_with_cached_mnr(mve_bert_tiny_model: MultiVectorEncoder, triplet_dataset: Dataset) -> None:

@@ -230,10 +230,10 @@ def embed_columns_padded(
         columns = len(features_list)
         return (
             list(embeddings.reshape(columns, -1, *embeddings.shape[1:]).unbind(0)),
-            list(mask.bool().reshape(columns, -1, mask.shape[-1]).unbind(0)),
+            list(mask.reshape(columns, -1, mask.shape[-1]).unbind(0)),
         )
     outputs = [
         chunked_padded_forward(model, features, features.get("task", task_default), mini_batch_size)
         for features in features_list
     ]
-    return [embeddings for embeddings, _ in outputs], [mask.bool() for _, mask in outputs]
+    return [embeddings for embeddings, _ in outputs], [mask for _, mask in outputs]
