@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
 import pytest
@@ -251,6 +252,32 @@ def test_metrics(test_data, mock_model, tmp_path: Path):
 
     for key, expected_value in expected_results.items():
         assert results[key] == pytest.approx(expected_value, abs=1e-9)
+
+
+@pytest.mark.parametrize("corpus_chunk_size", [1, 2, 3, 4, 6])
+def test_ranking_follows_score_then_corpus_id(mock_model, tmp_path: Path, corpus_chunk_size: int):
+    corpus = {"d5": "car vehicle", "d3": "car", "d1": "car", "d0": "pokemon", "d4": "fruit vegetable", "d2": "fruit"}
+    queries = {"q0": "car", "q1": "pokemon", "q2": "fruit", "q3": "car vehicle"}
+    ir_evaluator = InformationRetrievalEvaluator(
+        queries=queries,
+        corpus=corpus,
+        relevant_docs={"q0": {"d1"}, "q1": {"d0"}, "q2": {"d2"}, "q3": {"d5"}},
+        corpus_chunk_size=corpus_chunk_size,
+        accuracy_at_k=[2],
+        precision_recall_at_k=[2],
+        mrr_at_k=[2],
+        ndcg_at_k=[2],
+        map_at_k=[2],
+        write_csv=False,
+        write_predictions=True,
+    )
+    ir_evaluator(mock_model, output_path=str(tmp_path))
+
+    with (tmp_path / "Information-Retrieval_evaluation_predictions_cosine.jsonl").open() as predictions:
+        rankings = {
+            row["query_id"]: [hit["corpus_id"] for hit in row["results"]] for row in map(json.loads, predictions)
+        }
+    assert rankings == {"q0": ["d1", "d3"], "q1": ["d0", "d1"], "q2": ["d2", "d4"], "q3": ["d5", "d1"]}
 
 
 @pytest.mark.parametrize(
