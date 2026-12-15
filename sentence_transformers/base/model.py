@@ -66,9 +66,8 @@ if TYPE_CHECKING:
 
 logger = transformers_logging.get_logger(__name__)
 
-_ACTIVE_POOL_INPUTS: set[Queue] = set()
-_INTERRUPTED_POOL_INPUTS: WeakSet[Queue] = WeakSet()
-_ACTIVE_POOL_INPUTS_LOCK = Lock()
+_BUSY_POOL_INPUTS: WeakSet[Queue] = WeakSet()
+_POOL_INPUTS_LOCK = Lock()
 
 
 class BaseModel(nn.Sequential, PeftAdapterMixin, ABC):
@@ -2039,29 +2038,21 @@ This pull request has been automatically generated to add {self.__class__.__name
             pool = self.start_multi_process_pool(device)
             created_pool = True
 
-        input_queue: Queue = pool["input"]
-        # Chunk IDs are local to each call, so sharing the result queue would mix callers' outputs.
-        results_pending = False
-        with _ACTIVE_POOL_INPUTS_LOCK:
-            if input_queue in _INTERRUPTED_POOL_INPUTS:
-                raise RuntimeError(
-                    "A previous inference call was interrupted and may have left pending results. "
-                    "Stop the pool and start a new one before retrying."
-                )
-            if input_queue in _ACTIVE_POOL_INPUTS:
-                raise RuntimeError(
-                    "The multi-process pool is already in use by another inference call. "
-                    "Wait for it to finish or use a separate pool."
-                )
-            _ACTIVE_POOL_INPUTS.add(input_queue)
-
         try:
             if chunk_size is None:
                 chunk_size = max(1, min(math.ceil(len(inputs) / len(pool["processes"]) / 10), 5000))
-
             chunk_starts = range(0, len(inputs), chunk_size)
             num_chunks = len(chunk_starts)
-            results_pending = True
+
+            input_queue: Queue = pool["input"]
+            with _POOL_INPUTS_LOCK:
+                if input_queue in _BUSY_POOL_INPUTS:
+                    raise RuntimeError(
+                        "The multi-process pool is already in use. Wait for the current call to finish. "
+                        "If it was interrupted, stop the pool and start a new one."
+                    )
+                _BUSY_POOL_INPUTS.add(input_queue)
+
             for chunk_id, start in enumerate(chunk_starts):
                 input_queue.put([chunk_id, inputs[start : start + chunk_size], kwargs])
 
@@ -2069,7 +2060,10 @@ This pull request has been automatically generated to add {self.__class__.__name
             for _ in trange(num_chunks, desc="Chunks", disable=not show_progress_bar):
                 chunk_id, output = self._get_worker_result(pool)
                 outputs[chunk_id] = output
-            results_pending = False
+
+            # Chunk IDs restart at zero, so only release the pool once all results have been collected.
+            with _POOL_INPUTS_LOCK:
+                _BUSY_POOL_INPUTS.remove(input_queue)
 
             for output in outputs:
                 if isinstance(output, Exception):
@@ -2079,10 +2073,6 @@ This pull request has been automatically generated to add {self.__class__.__name
                 return torch.cat(outputs)
             return [item for chunk in outputs for item in chunk]
         finally:
-            with _ACTIVE_POOL_INPUTS_LOCK:
-                if results_pending and not created_pool:
-                    _INTERRUPTED_POOL_INPUTS.add(input_queue)
-                _ACTIVE_POOL_INPUTS.remove(input_queue)
             if created_pool:
                 self.stop_multi_process_pool(pool)
 

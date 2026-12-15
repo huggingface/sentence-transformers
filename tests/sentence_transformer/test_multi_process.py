@@ -47,7 +47,7 @@ def test_encode_rejects_concurrent_calls_to_the_same_pool() -> None:
 
 
 @pytest.mark.parametrize("interrupt_during", ["submission", "collection"])
-def test_encode_rejects_reuse_after_interrupted_inference(monkeypatch, interrupt_during):
+def test_encode_rejects_reuse_after_interrupted_inference(monkeypatch, interrupt_during: str) -> None:
     model = SentenceTransformer(modules=[torch.nn.Identity()], device="cpu")
     pool = {"input": queue.Queue(), "output": queue.Queue(), "processes": [None]}
 
@@ -59,10 +59,9 @@ def test_encode_rejects_reuse_after_interrupted_inference(monkeypatch, interrupt
         with pytest.raises(KeyboardInterrupt):
             model.encode(["first", "second"], pool=pool, chunk_size=1)
 
-    # A late result for chunk 0 would be accepted as the next call's only embedding.
     pool["output"].put([0, torch.tensor([[1.0]])])
     submitted = pool["input"].qsize()
-    with pytest.raises(RuntimeError, match="Stop the pool and start a new one"):
+    with pytest.raises(RuntimeError, match="stop the pool and start a new one"):
         model.encode(["third"], pool=pool.copy(), chunk_size=1)
     assert pool["input"].qsize() == submitted
 
