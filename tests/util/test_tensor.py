@@ -6,17 +6,40 @@ import warnings
 import numpy as np
 import pytest
 import torch
+from transformers.feature_extraction_utils import BatchFeature
 
 from sentence_transformers.util.similarity import cos_sim, dot_score, euclidean_sim, manhattan_sim, maxsim
 from sentence_transformers.util.tensor import (
     _convert_to_tensor,
     _move_tensors_to_cpu,
     _move_tensors_to_device,
+    batch_to_device,
     normalize_embeddings,
     select_max_active_dims,
     to_scipy_coo,
     truncate_embeddings,
 )
+
+
+def test_batch_to_device_moves_nested_inputs_in_place():
+    images = [torch.randn(3, 32, 48), torch.randn(3, 48, 32)]
+    batch = BatchFeature(
+        {
+            "pixel_values": images,
+            "input_ids": torch.tensor([[1, 2]]),
+            "metadata": {"size": (torch.tensor([32, 48]), None)},
+            "modality": "image",
+        }
+    )
+
+    assert batch_to_device(batch, "meta") is batch
+    assert isinstance(batch["pixel_values"], list)
+    assert [image.shape for image in batch["pixel_values"]] == [image.shape for image in images]
+    assert all(image.is_meta for image in batch["pixel_values"])
+    assert batch["input_ids"].is_meta and batch["input_ids"].dtype == torch.long
+    assert batch["metadata"]["size"][0].is_meta
+    assert batch["metadata"]["size"][1] is None
+    assert batch["modality"] == "image"
 
 
 @pytest.mark.parametrize("target_device", ["cpu", torch.device("meta")])
