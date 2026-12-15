@@ -75,26 +75,21 @@ def test_batch_all_does_not_save_a_cube_for_paired_labels():
     assert embeddings.grad.abs().sum() > 0
 
 
-def test_batch_all_retains_gradient_at_zero_hinge():
-    embeddings = torch.tensor([[0.0], [1.0], [2.0], [4.0]], requires_grad=True)
+@pytest.mark.parametrize("dtype", [torch.float16, torch.float32])
+@pytest.mark.parametrize(
+    ("positions", "expected_loss", "expected_grad"),
+    [
+        pytest.param([0, 1, 2, 4], 4 / 3, [0, 5 / 3, -7 / 3, 2 / 3], id="positive_loss"),
+        pytest.param([0, 1, 3, 4], 0.0, [-1, 3, -3, 1], id="zero_loss"),
+    ],
+)
+def test_batch_all_retains_gradient_at_zero_hinge(dtype, positions, expected_loss, expected_grad):
+    embeddings = torch.tensor(positions, dtype=dtype).unsqueeze(1).requires_grad_()
     labels = torch.tensor([0, 0, 1, 1])
     loss_fn = BatchAllTripletLoss(nn.Identity(), margin=1.0)
 
     loss = loss_fn.compute_loss_from_embeddings([embeddings], labels)
     loss.backward()
 
-    torch.testing.assert_close(loss, torch.tensor(4 / 3))
-    torch.testing.assert_close(embeddings.grad, torch.tensor([[0.0], [5 / 3], [-7 / 3], [2 / 3]]))
-
-
-@pytest.mark.parametrize("dtype", [torch.float16, torch.float32])
-def test_batch_all_zero_loss_does_not_amplify_hinge_gradient(dtype):
-    # Only (anchor=1, positive=0, negative=2) is at the margin (2 - 7 + 5 = 0). All other triplets are easy.
-    embeddings = torch.tensor([[0.0], [2.0], [9.0], [10.0]], dtype=dtype, requires_grad=True)
-    labels = torch.tensor([0, 0, 1, 1])
-
-    loss = BatchAllTripletLoss(nn.Identity()).compute_loss_from_embeddings([embeddings], labels)
-    loss.backward()
-
-    assert loss.item() == 0.0
-    torch.testing.assert_close(embeddings.grad, torch.tensor([[-1.0], [2.0], [-1.0], [0.0]], dtype=dtype))
+    assert loss.item() == pytest.approx(expected_loss)
+    torch.testing.assert_close(embeddings.grad.flatten(), torch.tensor(expected_grad, dtype=dtype))
