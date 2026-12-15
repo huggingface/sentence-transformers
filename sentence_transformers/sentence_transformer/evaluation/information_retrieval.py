@@ -274,6 +274,28 @@ class InformationRetrievalEvaluator(BaseEvaluator):
             self._corpus_id_ranks[torch.tensor(order, dtype=torch.long)] = torch.arange(len(self.corpus_ids))
         return self._corpus_id_ranks
 
+    def _select_top_k(self, scores: Tensor, k: int, corpus_start_idx: int) -> tuple[Tensor, Tensor]:
+        """Select up to k hits per query, breaking ties at the cutoff by ascending corpus ID."""
+        # The extra candidate reveals whether torch.topk split a tie at the cutoff.
+        values, indices = scores.topk(min(k + 1, scores.size(1)), dim=1)
+        if values.size(1) <= k:
+            return values, indices
+
+        tied_rows = (values[:, k - 1] == values[:, k]).nonzero(as_tuple=True)[0]
+        values, indices = values[:, :k], indices[:, :k]
+        if len(tied_rows):
+            tied_scores = scores if len(tied_rows) == len(scores) else scores[tied_rows]
+            thresholds = values[tied_rows, -1:]
+            ranks = self.get_corpus_id_ranks()[corpus_start_idx : corpus_start_idx + scores.size(1)].to(scores.device)
+
+            # Keep all hits above the cutoff, then fill the remaining slots by corpus ID.
+            keys = torch.where(tied_scores <= thresholds, ranks, -1)
+            keys.masked_fill_(tied_scores < thresholds, len(self.corpus_ids))
+            selected = keys.topk(k, dim=1, largest=False, sorted=False).indices
+            indices[tied_rows] = selected
+            values[tied_rows] = tied_scores.gather(1, selected)
+        return values, indices
+
     def compute_all_metrics(
         self,
         model: SentenceTransformer,
@@ -326,50 +348,14 @@ class InformationRetrievalEvaluator(BaseEvaluator):
             else:
                 sub_corpus_embeddings = corpus_embeddings[corpus_start_idx:corpus_end_idx]
 
-            # Compute cosine similarities
             for name, score_function in self.score_functions.items():
                 pair_scores = score_function(query_embeddings, sub_corpus_embeddings)
+                values, indices = self._select_top_k(pair_scores, max_k, corpus_start_idx)
+                del pair_scores
 
-                # Get top-k values, plus one extra candidate to detect ties at the cutoff
-                top_k = min(max_k, len(pair_scores[0]))
-                num_candidates = min(top_k + 1, len(pair_scores[0]))
-                candidate_values, candidate_idx = torch.topk(
-                    pair_scores, num_candidates, dim=1, largest=True, sorted=True
-                )
-                pair_scores_top_k_values = candidate_values[:, :top_k]
-                pair_scores_top_k_idx = candidate_idx[:, :top_k]
-                # torch.topk breaks score ties arbitrarily. Rows with ties at the top_k-th score are
-                # reselected under the (-score, corpus_id) total order used for the final ranking, so
-                # the reported metrics do not depend on corpus_chunk_size. A row has such a tie exactly
-                # when the extra candidate scores the same as the top_k-th one.
-                if num_candidates > top_k:
-                    tied_rows = (candidate_values[:, top_k] == candidate_values[:, top_k - 1]).nonzero().squeeze(1)
-                    if len(tied_rows) > 0:
-                        # Order the candidates by (-score, corpus_id) with an integer key, so that only
-                        # top_k of them per query reach Python even when the whole chunk is tied: every
-                        # score above the cutoff sorts first, then the ties with the lowest corpus_ids.
-                        # The key is built in place, so it needs a single integer matrix for the tied rows.
-                        n_corpus = len(self.corpus_ids)
-                        chunk_ranks = self.get_corpus_id_ranks()[corpus_start_idx:corpus_end_idx].to(
-                            pair_scores.device
-                        )
-                        tied_scores = pair_scores[tied_rows]
-                        thresholds = pair_scores_top_k_values[tied_rows, -1:]
-                        tie_keys = (tied_scores <= thresholds).long()
-                        tie_keys.masked_fill_(tied_scores < thresholds, 2)
-                        tie_keys *= n_corpus
-                        tie_keys += chunk_ranks
-                        tie_idx = tie_keys.topk(top_k, dim=1, largest=False).indices
-                        pair_scores_top_k_idx[tied_rows] = tie_idx
-                        pair_scores_top_k_values[tied_rows] = tied_scores.gather(1, tie_idx)
-                pair_scores_top_k_values = pair_scores_top_k_values.cpu().tolist()
-                pair_scores_top_k_idx = pair_scores_top_k_idx.cpu().tolist()
-
-                for query_itr in range(len(query_embeddings)):
-                    sub_corpus_ids = pair_scores_top_k_idx[query_itr]
-                    scores = pair_scores_top_k_values[query_itr]
-
-                    query_hits = queries_result_list[name][query_itr]
+                for query_hits, scores, sub_corpus_ids in zip(
+                    queries_result_list[name], values.tolist(), indices.tolist(), strict=True
+                ):
                     for sub_corpus_id, score in zip(sub_corpus_ids, scores):
                         corpus_id = self.corpus_ids[corpus_start_idx + sub_corpus_id]
                         # NOTE: TREC/BEIR/MTEB skips cases where the corpus_id is the same as the query_id, e.g.:
