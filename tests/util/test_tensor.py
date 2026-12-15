@@ -143,16 +143,13 @@ def test_normalize_embeddings_single_sparse_vector(values: list[float]) -> None:
     torch.testing.assert_close(normalized.to_dense(), normalize_embeddings(embedding))
 
 
-def test_normalize_embeddings_single_sparse_float16_zero() -> None:
-    zero = torch.sparse_coo_tensor([[0]], [0.0], (2,), dtype=torch.float16)
-    zero_norm = normalize_embeddings(zero)
-    assert zero_norm.is_sparse
-    torch.testing.assert_close(zero_norm.to_dense(), torch.tensor([0.0, 0.0], dtype=torch.float16))
+@pytest.mark.parametrize(("value", "expected"), [(0.0, 0.0), (2**-24, 1.0)])
+def test_normalize_embeddings_single_sparse_float16(value: float, expected: float) -> None:
+    embedding = torch.sparse_coo_tensor(torch.tensor([[0]]), torch.tensor([value], dtype=torch.float16), (2,))
+    normalized = normalize_embeddings(embedding)
 
-    tiny = torch.sparse_coo_tensor([[0, 1]], [2**-24, 0.0], (2,), dtype=torch.float16)
-    tiny_norm = normalize_embeddings(tiny)
-    assert tiny_norm.is_sparse
-    torch.testing.assert_close(tiny_norm.to_dense(), torch.tensor([1.0, 0.0], dtype=torch.float16))
+    assert normalized.is_sparse
+    torch.testing.assert_close(normalized.to_dense(), torch.tensor([expected, 0.0], dtype=torch.float16))
 
 
 @pytest.mark.parametrize(("array_fn", "dtype"), [(torch.tensor, torch.float32), (np.array, torch.float64)])

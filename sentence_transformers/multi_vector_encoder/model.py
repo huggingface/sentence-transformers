@@ -34,14 +34,8 @@ from sentence_transformers.util import batch_to_device, load_file_path
 from sentence_transformers.util.kernels import _split_kernel_config
 from sentence_transformers.util.misc import _to_list, import_from_string
 from sentence_transformers.util.similarity import SimilarityFunction
-from sentence_transformers.util.tensor import (
-    _tensor_to_numpy,
-    _unpad_token_embeddings,
-    _validate_truncate_dim,
-)
-from sentence_transformers.util.tensor import (
-    normalize_embeddings as _normalize_embeddings,
-)
+from sentence_transformers.util.tensor import _tensor_to_numpy, _unpad_token_embeddings, _validate_truncate_dim
+from sentence_transformers.util.tensor import normalize_embeddings as _normalize_embeddings
 
 if TYPE_CHECKING:
     from transformers import KernelConfig
