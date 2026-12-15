@@ -34,12 +34,8 @@ class RankNetLoss(LambdaLoss):
             reduction_log (str): Type of logarithm to use, either "natural" (log) or "binary" (log2).
             activation_fn (:class:`~torch.nn.Module`): Activation function applied to the logits before computing the
                 loss. Defaults to :class:`~torch.nn.Identity`.
-            mini_batch_size (int, optional): Number of samples to process in each forward pass. This has a significant
-                impact on the memory consumption and speed of the training process. Three cases are possible:
-                - If ``mini_batch_size`` is None, the ``mini_batch_size`` is set to the batch size.
-                - If ``mini_batch_size`` is greater than 0, the batch is split into mini-batches of size ``mini_batch_size``.
-                - If ``mini_batch_size`` is <= 0, the entire batch is processed at once.
-                Defaults to None.
+            mini_batch_size (int, optional): Number of query-document pairs per forward pass. Pairs are grouped
+                by length to reduce padding. Defaults to the batch size. Set a negative value to score all pairs at once.
 
         References:
             - Learning to Rank using Gradient Descent: https://icml.cc/Conferences/2015/wp-content/uploads/2015/06/icml_ranking.pdf

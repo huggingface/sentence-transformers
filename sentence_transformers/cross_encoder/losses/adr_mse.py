@@ -4,7 +4,8 @@ import torch
 from torch import Tensor, nn
 
 from sentence_transformers.cross_encoder import CrossEncoder
-from sentence_transformers.util import batch_to_device, fullname
+from sentence_transformers.cross_encoder.losses.pair_scoring import score_pairs
+from sentence_transformers.util import fullname
 
 
 class ADRMSELoss(nn.Module):
@@ -43,14 +44,8 @@ class ADRMSELoss(nn.Module):
                 well-separated pairs. Defaults to 1.0, matching the Rank-DistiLLM paper.
             activation_fn (:class:`~torch.nn.Module`): Activation function applied to the logits before computing the
                 loss. Defaults to :class:`~torch.nn.Identity`.
-            mini_batch_size (int, optional): Number of samples to process in each forward pass. This has a significant
-                impact on the memory consumption and speed of the training process. Three cases are possible:
-
-                - If ``mini_batch_size`` is None, the ``mini_batch_size`` is set to the batch size.
-                - If ``mini_batch_size`` is greater than 0, the batch is split into mini-batches of size ``mini_batch_size``.
-                - If ``mini_batch_size`` is <= 0, the entire batch is processed at once.
-
-                Defaults to None.
+            mini_batch_size (int, optional): Number of query-document pairs per forward pass. Pairs are grouped
+                by length to reduce padding. Defaults to the batch size. Set a negative value to score all pairs at once.
 
         References:
             - Rank-DistiLLM: Closing the Effectiveness Gap Between Cross-Encoders and LLMs for Passage Re-Ranking: https://huggingface.co/papers/2405.07920
@@ -166,22 +161,8 @@ class ADRMSELoss(nn.Module):
         # Create input pairs for the model
         pairs = [(query, document) for query, docs in zip(queries, docs_list) for document in docs]
 
-        mini_batch_size = self.mini_batch_size or batch_size
-        if mini_batch_size <= 0:
-            mini_batch_size = len(pairs)
-
-        logits_list = []
-        for i in range(0, len(pairs), mini_batch_size):
-            mini_batch_pairs = pairs[i : i + mini_batch_size]
-
-            tokens = self.model.preprocess(mini_batch_pairs, prompt=prompt, task=task)
-            tokens = batch_to_device(tokens, self.model.device)
-
-            logits = self.model(tokens)["scores"].view(-1)
-            logits_list.append(logits)
-
-        logits = torch.cat(logits_list, dim=0).float()
-        logits = self.activation_fn(logits)
+        logits = score_pairs(self.model, pairs, self.mini_batch_size or batch_size, prompt, task)
+        logits = self.activation_fn(logits.float())
 
         # Place logits into a padded matrix
         logits_matrix = torch.full((batch_size, max_docs), -1e16, device=self.model.device)

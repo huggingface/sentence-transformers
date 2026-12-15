@@ -3,8 +3,9 @@ from __future__ import annotations
 import torch
 from torch import Tensor, nn
 
+from sentence_transformers.cross_encoder.losses.pair_scoring import score_pairs
 from sentence_transformers.cross_encoder.model import CrossEncoder
-from sentence_transformers.util import batch_to_device, fullname
+from sentence_transformers.util import fullname
 
 
 class MarginMSELoss(nn.Module):
@@ -25,7 +26,8 @@ class MarginMSELoss(nn.Module):
 
         Args:
             model (:class:`~sentence_transformers.cross_encoder.model.CrossEncoder`): A CrossEncoder model to be trained.
-            activation_fn (:class:`~torch.nn.Module`): Activation function applied to the logits before computing the loss.
+            activation_fn (:class:`~torch.nn.Module`): Activation function applied once to the flat logits for all
+                pairs before computing the margins.
             **kwargs: Additional keyword arguments passed to the underlying :class:`torch.nn.MSELoss`.
 
         References:
@@ -109,7 +111,6 @@ class MarginMSELoss(nn.Module):
         task: str | None = None,
     ) -> Tensor:
         anchors = inputs[0]
-        positives = inputs[1]
         negatives = inputs[2:]
         batch_size = len(anchors)
 
@@ -135,19 +136,19 @@ class MarginMSELoss(nn.Module):
                 "(length `num_negatives + 1`)."
             )
 
-        positive_pairs = list(zip(anchors, positives))
-        positive_logits = self.logits_from_pairs(positive_pairs, prompt=prompt, task=task)
-        negative_logits_list = []
-        for negative in negatives:
-            negative_pairs = list(zip(anchors, negative))
-            negative_logits_list.append(self.logits_from_pairs(negative_pairs, prompt=prompt, task=task))
-
-        margin_logits = positive_logits.unsqueeze(1) - torch.stack(negative_logits_list, dim=1)
+        pairs = [pair for column in inputs[1:] for pair in zip(anchors, column)]
+        logits = self.logits_from_pairs(pairs, prompt=prompt, task=task, mini_batch_size=batch_size)
+        scores = logits.reshape(-1, batch_size).T
+        margin_logits = scores[:, :1] - scores[:, 1:]
         loss = self.loss_fct(margin_logits, labels.detach().float())
         return loss
 
     def logits_from_pairs(
-        self, pairs: list[tuple[str, str]], prompt: str | None = None, task: str | None = None
+        self,
+        pairs: list[tuple[str, str]],
+        prompt: str | None = None,
+        task: str | None = None,
+        mini_batch_size: int | None = None,
     ) -> Tensor:
         """
         Computes the logits for a list of pairs using the model.
@@ -156,13 +157,12 @@ class MarginMSELoss(nn.Module):
             pairs (list[tuple[str, str]]): A list of pairs of strings (query, document).
             prompt (str | None): Optional prompt to pass to the model's preprocess method.
             task (str | None): Optional task to pass to the model's preprocess method.
+            mini_batch_size (int | None): Number of pairs per forward pass. Defaults to all pairs.
 
         Returns:
             Tensor: The logits for the pairs.
         """
-        inputs = self.model.preprocess(pairs, prompt=prompt, task=task)
-        inputs = batch_to_device(inputs, self.model.device)
-        logits = self.model(inputs)["scores"].view(-1)
+        logits = score_pairs(self.model, pairs, mini_batch_size or len(pairs), prompt, task)
         return self.activation_fn(logits)
 
     def get_config_dict(self):

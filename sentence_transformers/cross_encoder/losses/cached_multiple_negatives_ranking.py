@@ -11,6 +11,7 @@ from torch import Tensor, nn
 
 from sentence_transformers.base.losses.gradcache import RandContext, _backward_hook
 from sentence_transformers.cross_encoder.losses.multiple_negatives_ranking import MultipleNegativesRankingLoss
+from sentence_transformers.cross_encoder.losses.pair_scoring import concatenate_logits, sort_pairs
 from sentence_transformers.cross_encoder.model import CrossEncoder
 from sentence_transformers.util import batch_to_device
 
@@ -62,7 +63,8 @@ class CachedMultipleNegativesRankingLoss(MultipleNegativesRankingLoss):
             num_negatives (int, optional): Number of in-batch negatives to sample for each anchor. Defaults to 4.
             scale (int, optional): Output of similarity function is multiplied by scale value. Defaults to 10.0.
             activation_fn (:class:`~torch.nn.Module`): Activation function applied to the logits before computing the loss. Defaults to :class:`~torch.nn.Sigmoid`.
-            mini_batch_size (int, optional): Mini-batch size for the forward pass. This informs the memory usage. Defaults to 32.
+            mini_batch_size (int, optional): Mini-batch size for the forward pass. Pairs are grouped by length
+                to reduce padding across mini-batches unless the inputs are flattened. Defaults to 32.
             show_progress_bar (bool, optional): Whether to show a progress bar during the forward pass. Defaults to False.
 
         .. note::
@@ -219,9 +221,11 @@ class CachedMultipleNegativesRankingLoss(MultipleNegativesRankingLoss):
             task=sentence_feature["task"],
         )
 
-    def calculate_loss_and_cache_gradients(self, logits: list[Tensor], batch_size: int) -> tuple[Tensor, list[Tensor]]:
+    def calculate_loss_and_cache_gradients(
+        self, logits: list[Tensor], batch_size: int, order: Tensor | None = None
+    ) -> tuple[Tensor, list[Tensor]]:
         """Calculate the cross-entropy loss and return it alongside the gradients wrt. the logits."""
-        loss = self.calculate_loss(logits, batch_size)
+        loss = self.calculate_loss(concatenate_logits(logits, order), batch_size)
         loss.backward()
         loss = loss.detach().requires_grad_()
         cache = [logit.grad for logit in logits]
@@ -231,24 +235,12 @@ class CachedMultipleNegativesRankingLoss(MultipleNegativesRankingLoss):
         self, inputs: list[list[str]], labels: Tensor | None = None, prompt: str | None = None, task: str | None = None
     ) -> Tensor:
         # Step (1): A quick prediction step without gradients/computation graphs to get all the logits
-        anchors = inputs[0][::]
-        candidates = inputs[1][::]
-        batch_size = len(anchors)
-
-        # In-batch negatives:
-        for negatives in self.get_in_batch_negatives(inputs[0], inputs[1:]):
-            anchors.extend(inputs[0])
-            candidates.extend(negatives)
-
-        # Hard negatives:
-        for negatives in inputs[2:]:
-            anchors.extend(inputs[0])
-            candidates.extend(negatives)
-
-        pairs = list(zip(anchors, candidates))
+        batch_size = len(inputs[0])
+        pairs = self._get_pairs(inputs)
+        pairs, order = sort_pairs(self.model, pairs, self.mini_batch_size)
         grad_enabled = torch.is_grad_enabled()
 
-        logits = []
+        chunks = []
         random_states = []
         for minibatch_logits, random_state in self.predict_minibatch_iter(
             pairs=pairs,
@@ -258,15 +250,14 @@ class CachedMultipleNegativesRankingLoss(MultipleNegativesRankingLoss):
             prompt=prompt,
             task=task,
         ):
-            logits.append(minibatch_logits.detach().requires_grad_())
+            chunks.append(minibatch_logits.detach().requires_grad_(grad_enabled))
             random_states.append(random_state)
 
         if not grad_enabled:
-            # If grad is not enabled (e.g. in evaluation), then we don't have to worry about the gradients or backward hook
-            return self.calculate_loss(logits, batch_size)
+            return self.calculate_loss(concatenate_logits(chunks, order), batch_size)
 
         # Step (2): Calculate the loss, backward up to the logits and cache the gradients wrt. to the logits
-        loss, cache = self.calculate_loss_and_cache_gradients(logits, batch_size)
+        loss, cache = self.calculate_loss_and_cache_gradients(chunks, batch_size, order)
 
         # Step (3): a 2nd prediction step with gradients, connecting the cached gradients into
         # the backward chain. The hook gets this pass's cache, so another forward cannot clobber it.

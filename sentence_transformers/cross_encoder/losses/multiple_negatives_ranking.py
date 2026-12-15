@@ -5,8 +5,9 @@ from collections.abc import Generator
 import torch
 from torch import Tensor, nn
 
+from sentence_transformers.cross_encoder.losses.pair_scoring import score_pairs
 from sentence_transformers.cross_encoder.model import CrossEncoder
-from sentence_transformers.util import batch_to_device, fullname
+from sentence_transformers.util import fullname
 
 
 class MultipleNegativesRankingLoss(nn.Module):
@@ -26,9 +27,6 @@ class MultipleNegativesRankingLoss(nn.Module):
         If you provide the optional negatives, they will all be used as extra options from which the model must pick the
         correct positive. Within reason, the harder this "picking" is, the stronger the model will become. Because of
         this, a higher batch size results in more in-batch negatives, which then increases performance (to a point).
-
-        This loss function works great to train embeddings for retrieval setups where you have positive pairs
-        (e.g. (query, answer)) as it will sample in each batch ``n-1`` negative docs randomly.
 
         This loss is also known as InfoNCE loss, SimCSE loss, Cross-Entropy Loss with in-batch negatives, or simply
         in-batch negatives loss.
@@ -119,12 +117,13 @@ class MultipleNegativesRankingLoss(nn.Module):
         return self.call_model_with_pairs(pairs, prompt=prompt, task=task)
 
     def call_model_with_pairs(
-        self, pairs: list[list[str]], prompt: str | None = None, task: str | None = None
+        self,
+        pairs: list[tuple[str, str]],
+        prompt: str | None = None,
+        task: str | None = None,
+        mini_batch_size: int | None = None,
     ) -> Tensor:
-        inputs = self.model.preprocess(pairs, prompt=prompt, task=task)
-        inputs = batch_to_device(inputs, self.model.device)
-        logits = self.model(inputs)["scores"]
-        return logits.squeeze(1)
+        return score_pairs(self.model, pairs, mini_batch_size or len(pairs), prompt, task)
 
     def get_in_batch_negatives(
         self, anchors: list[str], candidates: list[list[str]]
@@ -155,9 +154,18 @@ class MultipleNegativesRankingLoss(nn.Module):
         for negative_indices_row in negative_indices.T:
             yield [candidates_flattened[negative_idx] for negative_idx in negative_indices_row]
 
-    def calculate_loss(self, logits: Tensor, batch_size: int) -> Tensor:
+    def _get_pairs(self, inputs: list[list[str]]) -> list[tuple[str, str]]:
+        """Build pairs in column-major order: positives, in-batch negatives, then hard negatives."""
+        anchors = inputs[0]
+        columns = [inputs[1], *self.get_in_batch_negatives(anchors, inputs[1:]), *inputs[2:]]
+        return [pair for column in columns for pair in zip(anchors, column)]
+
+    def calculate_loss(self, logits: Tensor | list[Tensor], batch_size: int) -> Tensor:
+        if not isinstance(logits, Tensor):
+            logits = torch.cat(logits)
+
         # (bsz, 1 + num_rand_negatives + num_hard_negatives)
-        logits = torch.cat(logits, dim=0).reshape(-1, batch_size).T
+        logits = logits.reshape(-1, batch_size).T
 
         # Apply the post-processing on the logits
         if self.activation_fn:
@@ -174,21 +182,10 @@ class MultipleNegativesRankingLoss(nn.Module):
     def forward(
         self, inputs: list[list[str]], labels: Tensor, prompt: str | None = None, task: str | None = None
     ) -> Tensor:
-        anchors = inputs[0]
-        positives = inputs[1]
-        batch_size = len(anchors)
-
-        scores = [self.call_model_with_columns(anchors, positives, prompt=prompt, task=task)]
-
-        # In-batch negatives:
-        for negatives in self.get_in_batch_negatives(anchors, inputs[1:]):
-            scores.append(self.call_model_with_columns(anchors, negatives, prompt=prompt, task=task))
-
-        # Hard negatives:
-        for negatives in inputs[2:]:
-            scores.append(self.call_model_with_columns(anchors, negatives, prompt=prompt, task=task))
-
-        return self.calculate_loss(scores, batch_size)
+        batch_size = len(inputs[0])
+        pairs = self._get_pairs(inputs)
+        logits = self.call_model_with_pairs(pairs, prompt=prompt, task=task, mini_batch_size=batch_size)
+        return self.calculate_loss(logits, batch_size)
 
     def get_config_dict(self) -> dict[str, float]:
         return {
