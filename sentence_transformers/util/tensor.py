@@ -6,7 +6,7 @@ from typing import Any, overload
 import numpy as np
 import torch
 from scipy.sparse import coo_matrix
-from torch import Tensor, device
+from torch import Tensor
 
 
 def _wrap_numpy(a: np.ndarray) -> Tensor:
@@ -337,28 +337,26 @@ def cat_padded_token_embeddings(embeddings: list[Tensor], masks: list[Tensor]) -
     return torch.cat(embeddings, dim=0), torch.cat(masks, dim=0)
 
 
-def batch_to_device(batch: dict[str, Any], target_device: device) -> dict[str, Any]:
+def batch_to_device(batch: dict[str, Any], target_device: str | torch.device) -> dict[str, Any]:
     """
-    Send a PyTorch batch (i.e., a dictionary of string keys to Tensors) to a device (e.g. "cpu", "cuda", "mps").
+    Move the tensors in a batch to a device, including tensors nested in lists, tuples, and dictionaries.
 
     Args:
-        batch (Dict[str, Tensor]): The batch to send to the device.
-        target_device (torch.device): The target device (e.g. "cpu", "cuda", "mps").
+        batch: The batch to update in place.
+        target_device: The target device (e.g. "cpu", "cuda", "mps").
 
     Returns:
-        Dict[str, Tensor]: The batch with tensors sent to the target device.
+        The same batch with its tensors on the target device.
     """
-    for key in batch:
-        if isinstance(batch[key], Tensor):
-            batch[key] = batch[key].to(target_device)
+    for key, value in batch.items():
+        batch[key] = _move_tensors_to_device(value, target_device)
     return batch
 
 
-def _move_tensors_to_device(value: Any, target_device: str | device) -> Any:
+def _move_tensors_to_device(value: Any, target_device: str | torch.device) -> Any:
     """Move nested tensors to a device, preserving lists, tuples, dictionaries, and non-tensor values."""
-    target_device = device(target_device)
     if isinstance(value, Tensor):
-        if target_device.type == "cpu":
+        if torch.device(target_device).type == "cpu":
             return value.cpu() if value.device.type != "cpu" else value
         return value.to(target_device)
     if isinstance(value, dict):
