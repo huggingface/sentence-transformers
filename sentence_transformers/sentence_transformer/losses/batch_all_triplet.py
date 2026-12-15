@@ -135,18 +135,11 @@ class BatchAllTripletLoss(nn.Module):
         # A negative must have a different label from the anchor (and therefore the positive).
         mask = labels[anchor_indices].unsqueeze(1) != labels.unsqueeze(0)
         triplet_loss = mask.float() * triplet_loss
-
-        # Remove negative losses (i.e. the easy triplets)
         triplet_loss[triplet_loss < 0] = 0
 
-        # Count number of positive triplets (where triplet_loss > 0)
-        valid_triplets = triplet_loss[triplet_loss > 1e-16]
-        num_positive_triplets = valid_triplets.size(0)
-
-        # Get final mean triplet loss over the positive valid triplets
-        triplet_loss = triplet_loss.sum() / (num_positive_triplets + 1e-16)
-
-        return triplet_loss
+        num_positive_triplets = (triplet_loss > 1e-16).sum()
+        # Clamp to 1 to avoid division by zero.
+        return triplet_loss.sum() / num_positive_triplets.clamp_min(1)
 
     def get_config_dict(self) -> dict[str, Any]:
         return {
