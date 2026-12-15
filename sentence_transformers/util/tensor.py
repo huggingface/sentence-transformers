@@ -128,16 +128,16 @@ def normalize_embeddings(embeddings: Tensor) -> Tensor:
     Returns:
         Tensor: The normalized embeddings, with the same shape as the input.
     """
+    # The default eps of 1e-12 rounds to zero in float16.
+    eps = 2**-24 if embeddings.dtype == torch.float16 else 1e-12
     if not embeddings.is_sparse:
-        # Use 2**-24 for fp16 as the default 1e-12 eps rounds to 0 in that dtype.
-        eps = 2**-24 if embeddings.dtype == torch.float16 else 1e-12
         return torch.nn.functional.normalize(embeddings, p=2, dim=-1, eps=eps)
 
     embeddings = embeddings.coalesce()
     indices, values = embeddings.indices(), embeddings.values()
 
     if embeddings.dim() == 1:
-        normalized_values = torch.nn.functional.normalize(values, p=2, dim=0)
+        normalized_values = torch.nn.functional.normalize(values, p=2, dim=0, eps=eps)
         return torch.sparse_coo_tensor(indices, normalized_values, embeddings.size())
 
     if values.dtype in (torch.float16, torch.bfloat16):

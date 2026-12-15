@@ -143,6 +143,15 @@ def test_normalize_embeddings_single_sparse_vector(values: list[float]) -> None:
     torch.testing.assert_close(normalized.to_dense(), normalize_embeddings(embedding))
 
 
+@pytest.mark.parametrize(("value", "expected"), [(0.0, 0.0), (2**-24, 1.0)])
+def test_normalize_embeddings_single_sparse_float16(value: float, expected: float) -> None:
+    embedding = torch.sparse_coo_tensor(torch.tensor([[0]]), torch.tensor([value], dtype=torch.float16), (2,))
+    normalized = normalize_embeddings(embedding)
+
+    assert normalized.is_sparse
+    torch.testing.assert_close(normalized.to_dense(), torch.tensor([expected, 0.0], dtype=torch.float16))
+
+
 @pytest.mark.parametrize(("array_fn", "dtype"), [(torch.tensor, torch.float32), (np.array, torch.float64)])
 def test_select_max_active_dims_keeps_top_k_without_mutating_input(array_fn, dtype: torch.dtype) -> None:
     """The top-k values by absolute value are kept with their signs, in a new tensor, leaving the input untouched."""
