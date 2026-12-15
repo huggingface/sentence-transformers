@@ -15,7 +15,9 @@ from sentence_transformers.cross_encoder.losses import (
     LambdaLoss,
     ListMLELoss,
     ListNetLoss,
+    MarginMSELoss,
     MSELoss,
+    MultipleNegativesRankingLoss,
     PListMLELambdaWeight,
     PListMLELoss,
     RankNetLoss,
@@ -109,12 +111,63 @@ class _ScoreModel(CrossEncoder):
     def device(self):
         return self.scores.device
 
+    def _can_flatten_inputs(self):
+        return False
+
     def preprocess(self, pairs, **kwargs):
         return {"indices": torch.tensor([int(document) for _, document in pairs])}
 
     def forward(self, inputs):
         scores = self.scores[inputs["indices"]]
         return {"scores": scores.unsqueeze(-1) if scores.ndim == 1 else scores}
+
+
+@pytest.mark.parametrize("loss_cls", LISTWISE_LOSSES)
+def test_listwise_loss_preserves_document_order(loss_cls):
+    model = _ScoreModel(torch.tensor([0.2, 0.7, -0.5, 0.4, 0.1]))
+    inputs = (["a", "b"], [["0", "00001"], ["002", "3", "004"]])
+    labels = [torch.tensor([1.0, 0.0]), torch.tensor([2.0, 0.0, 1.0])]
+    expected = loss_cls(model, mini_batch_size=-1)(inputs, labels)
+    batches = []
+    with model.register_forward_pre_hook(lambda _, args: batches.append(args[0]["indices"].tolist())):
+        actual = loss_cls(model, mini_batch_size=2)(inputs, labels)
+
+    assert batches == [[0, 3], [2, 4], [1]]
+    torch.testing.assert_close(actual, expected)
+    torch.testing.assert_close(torch.autograd.grad(actual, model.scores), torch.autograd.grad(expected, model.scores))
+
+
+@pytest.mark.parametrize("activation", [torch.nn.Softmax(dim=0), torch.nn.ReLU(inplace=True)])
+def test_margin_mse_activates_all_pairs_together(activation):
+    model = _ScoreModel(torch.tensor([0.2, 0.7, -0.5, 0.4, 0.1, -0.8]))
+    loss = MarginMSELoss(model, activation_fn=activation)
+    queries = ["short", "a longer query"]
+    columns = [["0", "1"], ["2", "3"], ["4", "5"]]
+    labels = torch.tensor([[0.5, -0.5], [0.2, 0.4]])
+    scores = activation(model.scores.clone())
+    margins = torch.stack([scores[:2] - scores[2:4], scores[:2] - scores[4:]], dim=1)
+    expected = torch.nn.functional.mse_loss(margins, labels)
+    batch_sizes = []
+    with model.register_forward_pre_hook(lambda _, args: batch_sizes.append(len(args[0]["indices"]))):
+        actual = loss([queries, *columns], labels)
+
+    assert batch_sizes == [2, 2, 2]
+    torch.testing.assert_close(actual, expected)
+    torch.testing.assert_close(torch.autograd.grad(actual, model.scores), torch.autograd.grad(expected, model.scores))
+
+
+def test_mnrl_matches_scoring_each_column_separately():
+    model = _ScoreModel(torch.tensor([0.2, 0.7, -0.5, 0.4]))
+    loss = MultipleNegativesRankingLoss(model, num_negatives=None)
+    queries = ["short", "a longer query"]
+    positives, negatives = ["0", "1"], ["2", "3"]
+    columns = [positives, positives[::-1], negatives[::-1], negatives]
+    scores = [loss.call_model_with_columns(queries, column) for column in columns]
+    expected = loss.calculate_loss(scores, len(queries))
+    actual = loss([queries, positives, negatives], None)
+
+    torch.testing.assert_close(actual, expected)
+    torch.testing.assert_close(torch.autograd.grad(actual, model.scores), torch.autograd.grad(expected, model.scores))
 
 
 @pytest.mark.parametrize("loss_cls", [LambdaLoss, RankNetLoss])
