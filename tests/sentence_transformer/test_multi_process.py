@@ -46,6 +46,27 @@ def test_encode_rejects_concurrent_calls_to_the_same_pool() -> None:
     np.testing.assert_array_equal(result, [[2.0]])
 
 
+@pytest.mark.parametrize("interrupt_during", ["submission", "collection"])
+def test_encode_rejects_reuse_after_interrupted_inference(monkeypatch, interrupt_during):
+    model = SentenceTransformer(modules=[torch.nn.Identity()], device="cpu")
+    pool = {"input": queue.Queue(), "output": queue.Queue(), "processes": [None]}
+
+    with monkeypatch.context() as patch:
+        if interrupt_during == "submission":
+            patch.setattr(pool["input"], "put", Mock(side_effect=[None, KeyboardInterrupt]))
+        else:
+            patch.setattr(pool["output"], "get", Mock(side_effect=KeyboardInterrupt))
+        with pytest.raises(KeyboardInterrupt):
+            model.encode(["first", "second"], pool=pool, chunk_size=1)
+
+    # A late result for chunk 0 would be accepted as the next call's only embedding.
+    pool["output"].put([0, torch.tensor([[1.0]])])
+    submitted = pool["input"].qsize()
+    with pytest.raises(RuntimeError, match="Stop the pool and start a new one"):
+        model.encode(["third"], pool=pool.copy(), chunk_size=1)
+    assert pool["input"].qsize() == submitted
+
+
 @pytest.mark.parametrize("failed_worker", [0, 1])
 @pytest.mark.parametrize("failure_stage", ["create", "start"])
 @pytest.mark.parametrize("error_type", [RuntimeError, KeyboardInterrupt])

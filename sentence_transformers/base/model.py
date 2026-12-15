@@ -21,6 +21,7 @@ from multiprocessing import Queue
 from pathlib import Path
 from threading import Lock
 from typing import TYPE_CHECKING, Any, Literal
+from weakref import WeakSet
 
 try:
     from typing import Self
@@ -66,6 +67,7 @@ if TYPE_CHECKING:
 logger = transformers_logging.get_logger(__name__)
 
 _ACTIVE_POOL_INPUTS: set[Queue] = set()
+_INTERRUPTED_POOL_INPUTS: WeakSet[Queue] = WeakSet()
 _ACTIVE_POOL_INPUTS_LOCK = Lock()
 
 
@@ -1896,7 +1898,8 @@ This pull request has been automatically generated to add {self.__class__.__name
         Note:
             Share a pool by batching inputs together or running inference calls sequentially.
             Submitting work to a pool already in use by another thread in the same process raises
-            ``RuntimeError``.
+            ``RuntimeError``. If inference is interrupted before all results are collected, stop the
+            pool and start a new one before retrying.
         """
         if self._accelerate_placement_hook is not None:
             raise ValueError(
@@ -2038,7 +2041,13 @@ This pull request has been automatically generated to add {self.__class__.__name
 
         input_queue: Queue = pool["input"]
         # Chunk IDs are local to each call, so sharing the result queue would mix callers' outputs.
+        results_pending = False
         with _ACTIVE_POOL_INPUTS_LOCK:
+            if input_queue in _INTERRUPTED_POOL_INPUTS:
+                raise RuntimeError(
+                    "A previous inference call was interrupted and may have left pending results. "
+                    "Stop the pool and start a new one before retrying."
+                )
             if input_queue in _ACTIVE_POOL_INPUTS:
                 raise RuntimeError(
                     "The multi-process pool is already in use by another inference call. "
@@ -2052,6 +2061,7 @@ This pull request has been automatically generated to add {self.__class__.__name
 
             chunk_starts = range(0, len(inputs), chunk_size)
             num_chunks = len(chunk_starts)
+            results_pending = True
             for chunk_id, start in enumerate(chunk_starts):
                 input_queue.put([chunk_id, inputs[start : start + chunk_size], kwargs])
 
@@ -2059,6 +2069,7 @@ This pull request has been automatically generated to add {self.__class__.__name
             for _ in trange(num_chunks, desc="Chunks", disable=not show_progress_bar):
                 chunk_id, output = self._get_worker_result(pool)
                 outputs[chunk_id] = output
+            results_pending = False
 
             for output in outputs:
                 if isinstance(output, Exception):
@@ -2069,6 +2080,8 @@ This pull request has been automatically generated to add {self.__class__.__name
             return [item for chunk in outputs for item in chunk]
         finally:
             with _ACTIVE_POOL_INPUTS_LOCK:
+                if results_pending and not created_pool:
+                    _INTERRUPTED_POOL_INPUTS.add(input_queue)
                 _ACTIVE_POOL_INPUTS.remove(input_queue)
             if created_pool:
                 self.stop_multi_process_pool(pool)
