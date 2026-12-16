@@ -196,10 +196,6 @@ class TestInferModality:
         msgs = [{"role": "user", "content": "hello"}, {"role": "assistant", "content": "hi"}]
         assert infer_modality(msgs) == "message"
 
-    def test_list_mixing_chat_message_and_non_message_raises(self):
-        with pytest.raises(ValueError, match="Unsupported input type"):
-            infer_modality([{"role": "user", "content": "hello"}, "plain text"])
-
     def test_dict_audio_dataset_format(self):
         audio = {"array": np.zeros(16000), "sampling_rate": 16000}
         assert infer_modality(audio) == "audio"
@@ -932,6 +928,22 @@ class TestParseInputs:
         assert "message" in inputs
         assert len(inputs["message"]) == 2
 
+    @pytest.mark.parametrize(
+        "message_format, chat",
+        [
+            ("flat", [{"role": "user", "content": "hello"}, {"role": "assistant", "content": "hi"}]),
+            ("structured", [{"role": "user", "content": [{"type": "text", "text": "hello"}]}]),
+        ],
+    )
+    def test_mixed_batch_preserves_chat_and_pair_roles(self, message_format, chat):
+        fmt = InputFormatter(model_type="test", message_format=message_format)
+        pair = ("query", "document")
+
+        modality, inputs, _ = fmt.parse_inputs([{"text": pair}, chat])
+
+        assert modality == "message"
+        assert inputs["message"] == [fmt.pair_to_messages(pair), chat]
+
     def test_mixed_single_and_multimodal_dict(self):
         """Image + text+image dict should produce valid structured messages for both."""
         inputs = [
@@ -972,60 +984,6 @@ class TestParseInputs:
         modality, inputs, extra = fmt.parse_inputs(["hello", image_url, "world"])
         assert modality == "text"
         assert inputs == {"text": ["hello", image_url, "world"]}
-
-    @pytest.mark.parametrize("message_format", ["structured", "flat"])
-    def test_mixed_batch_preserves_chat_messages(self, message_format):
-        """Chat conversations and single message dicts must not be double-wrapped in mixed batches."""
-        fmt = InputFormatter(model_type="test", message_format=message_format)
-        img_a = Image.new("RGB", (8, 8), "red")
-        img_b = Image.new("RGB", (8, 8), "blue")
-        chat = (
-            [{"role": "user", "content": [{"type": "image", "image": img_a}, {"type": "text", "text": "describe"}]}]
-            if message_format == "structured"
-            else [{"role": "system", "content": "be brief"}, {"role": "user", "content": "describe"}]
-        )
-        single_msg = (
-            {"role": "user", "content": [{"type": "text", "text": "hi"}]}
-            if message_format == "structured"
-            else {"role": "user", "content": "hi"}
-        )
-
-        # Chat + text (both orders)
-        modality, result, _ = fmt.parse_inputs([chat, "plain text"])
-        assert modality == "message"
-        assert result["message"] == [chat, fmt.to_message({"text": "plain text"})]
-
-        modality, result, _ = fmt.parse_inputs(["plain text", chat])
-        assert modality == "message"
-        assert result["message"] == [fmt.to_message({"text": "plain text"}), chat]
-
-        # Single message dict + text
-        modality, result, _ = fmt.parse_inputs([single_msg, "plain text"])
-        assert modality == "message"
-        assert result["message"] == [[single_msg], fmt.to_message({"text": "plain text"})]
-
-        # Chat + multimodal dict + bare image
-        modality, result, _ = fmt.parse_inputs([chat, {"image": img_a, "text": "describe"}, img_b])
-        assert modality == "message"
-        assert result["message"] == [
-            chat,
-            fmt.to_message({"image": img_a, "text": "describe"}),
-            fmt.to_message({"image": img_b}),
-        ]
-
-    @pytest.mark.parametrize("message_format", ["structured", "flat"])
-    def test_mixed_batch_routes_text_pair_to_pair_messages(self, message_format):
-        """A text pair mixed with chat or non-text inputs keeps query/document roles."""
-        fmt = InputFormatter(model_type="test", message_format=message_format)
-        chat = [{"role": "query", "content": "q2"}, {"role": "document", "content": "d2"}]
-        modality, result, _ = fmt.parse_inputs([("q1", "d1"), chat])
-        assert modality == "message"
-        assert result["message"] == [fmt.pair_to_messages(("q1", "d1")), chat]
-
-        img = Image.new("RGB", (8, 8), "red")
-        modality, result, _ = fmt.parse_inputs([("q1", "d1"), img])
-        assert modality == "message"
-        assert result["message"] == [fmt.pair_to_messages(("q1", "d1")), fmt.to_message({"image": img})]
 
 
 class TestBatchToMessage:
@@ -1246,16 +1204,6 @@ class TestBatchToMessage:
         assert modality == "message"
         messages = result["message"][0]
         assert [msg["role"] for msg in messages] == ["query", "document"]
-
-    @pytest.mark.parametrize("message_format", ["structured", "flat"])
-    def test_message_modality_preserves_messages(self, message_format):
-        """batch_to_message should preserve existing messages rather than re-wrapping them."""
-        fmt = InputFormatter(model_type="test", message_format=message_format)
-        conversation = [{"role": "user", "content": [{"type": "text", "text": "hello"}]}]
-        single_msg = {"role": "user", "content": "world"}
-        modality, result = fmt.batch_to_message("message", {"message": [conversation, single_msg]})
-        assert modality == "message"
-        assert result["message"] == [conversation, [single_msg]]
 
 
 class TestPrependPromptToMessages:

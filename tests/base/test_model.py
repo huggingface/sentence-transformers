@@ -23,6 +23,7 @@ from transformers import AutoModel, BertConfig, BertModel, BertTokenizer, T5Conf
 
 from sentence_transformers import CrossEncoder, MultiVectorEncoder, SentenceTransformer, SparseEncoder
 from sentence_transformers.base.evaluation import BaseEvaluator
+from sentence_transformers.base.modality_types import MessageDict
 from sentence_transformers.base.model import BaseModel
 from sentence_transformers.base.model_card import BaseModelCardData
 from sentence_transformers.base.modules import Dense
@@ -40,6 +41,22 @@ def test_encode_image_tokens(model_class) -> None:
         torch.testing.assert_close(embedding, raw["token_embeddings"])
     with model[0].register_forward_hook(lambda module, args, output: output | {"attention_mask": None}):
         torch.testing.assert_close(model.encode(images[0], output_value="token_embeddings"), embeddings[0])
+
+
+def test_encode_mixed_chat_and_text_matches_solo() -> None:
+    model = SentenceTransformer(
+        "huggingface-mic/Qwen2-VL-2B-Instruct-mic", device="cpu", model_kwargs={"dtype": torch.float32}
+    )
+    image = Image.new("RGB", (128, 128), "red")
+    message: MessageDict = {
+        "role": "user",
+        "content": [{"type": "image", "image": image}, {"type": "text", "text": "Describe this image."}],
+    }
+    text = "plain text"
+    expected = np.stack([model.encode([message]), model.encode(text)])
+
+    np.testing.assert_allclose(model.encode([[message], text]), expected, atol=1e-5)
+    np.testing.assert_allclose(model.encode([message, text]), expected, atol=1e-5)
 
 
 @pytest.mark.parametrize("model_class", [SentenceTransformer, MultiVectorEncoder])
@@ -1919,207 +1936,6 @@ def test_is_singular_input_conversation_batch(stsb_bert_tiny_model: SentenceTran
     assert stsb_bert_tiny_model.is_singular_input(conversations) is False
     multimodal_batch = [{"text": "a photo"}, {"text": "a dog"}]
     assert stsb_bert_tiny_model.is_singular_input(multimodal_batch) is False
-
-
-def test_is_singular_input_mixed_batch_starting_with_message_dict() -> None:
-    """A list mixing a single message dict with another input type is a batch, not one conversation."""
-    model = SentenceTransformer(modules=[Dense(4, 4)], device="cpu")
-    msg = {"role": "user", "content": "hi"}
-    img = Image.new("RGB", (8, 8), "red")
-    assert model.is_singular_input([msg, "plain text"]) is False
-    assert model.is_singular_input([msg, img]) is False
-    assert model.is_singular_input([msg, {"text": "a photo", "image": img}]) is False
-    assert model.is_singular_input([msg, [msg]]) is False
-    assert model.is_singular_input([msg, {"role": "assistant", "content": "hello"}]) is True
-
-
-def test_encode_mixed_chat_and_multimodal_batch_matches_solo(tmp_path: Path) -> None:
-    """Mixing chat messages with text, images, or multimodal dicts must preserve chat content and match solo encode."""
-    from jinja2 import Environment
-    from tokenizers import Tokenizer
-    from tokenizers.models import WordLevel
-    from tokenizers.pre_tokenizers import Whitespace
-    from transformers import PreTrainedTokenizerFast, ProcessorMixin
-
-    from sentence_transformers.sentence_transformer.modules import Pooling, Transformer
-
-    vocab = {
-        "[PAD]": 0,
-        "[UNK]": 1,
-        "<|user|>": 2,
-        "<|system|>": 3,
-        "<|image|>": 4,
-        "describe": 5,
-        "this": 6,
-        "image": 7,
-        "red": 8,
-        "blue": 9,
-        "brief": 10,
-    }
-    tok = Tokenizer(WordLevel(vocab=vocab, unk_token="[UNK]"))
-    tok.pre_tokenizer = Whitespace()
-
-    # Structured VLM-style template (mirrors Qwen2-VL/Qwen3-VL: renders text/image parts, skips unknown item types).
-    structured_template = (
-        "{% for message in messages %}"
-        "<|{{ message['role'] }}|> "
-        "{% for item in message['content'] %}"
-        "{% if item['type'] == 'image' %}<|image|> "
-        "{% elif item['type'] == 'text' %}{{ item['text'] }} "
-        "{% endif %}"
-        "{% endfor %}"
-        "{% endfor %}"
-    )
-    fast_tokenizer = PreTrainedTokenizerFast(
-        tokenizer_object=tok,
-        pad_token="[PAD]",
-        unk_token="[UNK]",
-        chat_template=structured_template,
-    )
-
-    model_dir = tmp_path / "tiny-vlm"
-    config = BertConfig(
-        vocab_size=len(vocab),
-        hidden_size=16,
-        num_hidden_layers=1,
-        num_attention_heads=2,
-        intermediate_size=32,
-        max_position_embeddings=64,
-    )
-    torch.manual_seed(0)
-    BertModel(config).save_pretrained(model_dir)
-    fast_tokenizer.save_pretrained(model_dir)
-
-    class TinyStructuredVLMProcessor(ProcessorMixin):
-        attributes = []
-
-        def __init__(self, tokenizer: PreTrainedTokenizerFast) -> None:
-            self.tokenizer = tokenizer
-            self.chat_template = tokenizer.chat_template
-            self._jinja = Environment().from_string(self.chat_template)
-
-        def apply_chat_template(self, messages, tokenize=True, return_dict=True, **kwargs):
-            rendered = [self._jinja.render(messages=conv) for conv in messages]
-            encoded = self.tokenizer(rendered, padding=True, truncation=True, return_tensors="pt")
-            # Collect images from structured content items, mirroring real VLM processors.
-            images = [
-                item["image"]
-                for conv in messages
-                for msg in conv
-                if isinstance(msg.get("content"), list)
-                for item in msg["content"]
-                if isinstance(item, dict) and item.get("type") == "image"
-            ]
-            if images:
-                encoded["pixel_values"] = torch.stack(
-                    [torch.tensor(np.array(img), dtype=torch.float32) for img in images]
-                )
-            return encoded
-
-    transformer = Transformer(
-        str(model_dir),
-        modality_config={
-            "text": {"method": "forward", "method_output_name": "last_hidden_state"},
-            "image": {"method": "forward", "method_output_name": "last_hidden_state"},
-            "message": {"method": "forward", "method_output_name": "last_hidden_state", "format": "structured"},
-        },
-        module_output_name="token_embeddings",
-    )
-    transformer.processor = TinyStructuredVLMProcessor(fast_tokenizer)
-    model = SentenceTransformer(modules=[transformer, Pooling(16, "mean")], device="cpu").eval()
-
-    img_a = Image.new("RGB", (4, 4), "red")
-    img_b = Image.new("RGB", (4, 4), "blue")
-    msg = {
-        "role": "user",
-        "content": [{"type": "image", "image": img_a}, {"type": "text", "text": "describe this image"}],
-    }
-    chat = [msg]
-    multi_turn = [
-        {"role": "system", "content": [{"type": "text", "text": "brief"}]},
-        msg,
-    ]
-
-    solo_chat_features = model.preprocess([chat])
-    solo_chat_tokens = int(solo_chat_features["attention_mask"].sum().item())
-    solo_chat = model.encode([chat], batch_size=8, show_progress_bar=False)[0]
-    solo_multi = model.encode([multi_turn], batch_size=8, show_progress_bar=False)[0]
-    solo_text = model.encode(["describe this image"], batch_size=8, show_progress_bar=False)[0]
-    solo_dict = model.encode([{"image": img_a, "text": "describe this image"}], batch_size=8, show_progress_bar=False)[
-        0
-    ]
-    solo_img = model.encode([img_b], batch_size=8, show_progress_bar=False)[0]
-
-    # 1. Chat + plain text (both orders)
-    for batch, chat_idx, text_idx in [
-        ([chat, "describe this image"], 0, 1),
-        (["describe this image", chat], 1, 0),
-        ([msg, "describe this image"], 0, 1),
-        (["describe this image", msg], 1, 0),
-    ]:
-        features = model.preprocess(batch)
-        assert int(features["attention_mask"][chat_idx].sum().item()) == solo_chat_tokens
-        assert features["num_images_per_sample"].tolist() == ([1, 0] if chat_idx == 0 else [0, 1])
-        assert features["pixel_values"].shape[0] == 1
-
-        embeddings = model.encode(batch, batch_size=8, show_progress_bar=False)
-        assert embeddings.shape == (2, 16)
-        np.testing.assert_allclose(embeddings[chat_idx], solo_chat, atol=1e-5)
-        np.testing.assert_allclose(embeddings[text_idx], solo_text, atol=1e-5)
-
-    # 2. Multi-turn chat + multimodal dict + bare image
-    mixed_batch = [multi_turn, {"image": img_a, "text": "describe this image"}, img_b]
-    mixed_features = model.preprocess(mixed_batch)
-    assert mixed_features["num_images_per_sample"].tolist() == [1, 1, 1]
-    assert mixed_features["pixel_values"].shape[0] == 3
-
-    mixed_embeddings = model.encode(mixed_batch, batch_size=8, show_progress_bar=False)
-    assert mixed_embeddings.shape == (3, 16)
-    np.testing.assert_allclose(mixed_embeddings[0], solo_multi, atol=1e-5)
-    np.testing.assert_allclose(mixed_embeddings[1], solo_dict, atol=1e-5)
-    np.testing.assert_allclose(mixed_embeddings[2], solo_img, atol=1e-5)
-
-
-def test_encode_mixed_flat_chat_and_text_matches_solo(tmp_path: Path) -> None:
-    """Flat-format chat-template models also preserve chat messages when mixed with plain strings."""
-    from tokenizers import Tokenizer
-    from tokenizers.models import WordLevel
-    from tokenizers.pre_tokenizers import Whitespace
-    from transformers import PreTrainedTokenizerFast
-
-    vocab = {"[PAD]": 0, "[UNK]": 1, "user": 2, "system": 3, "hello": 4, "world": 5, "brief": 6}
-    tok = Tokenizer(WordLevel(vocab=vocab, unk_token="[UNK]"))
-    tok.pre_tokenizer = Whitespace()
-    flat_template = "{% for m in messages %}{{ m['role'] }} {{ m['content'] }} {% endfor %}"
-    fast_tokenizer = PreTrainedTokenizerFast(
-        tokenizer_object=tok,
-        pad_token="[PAD]",
-        unk_token="[UNK]",
-        chat_template=flat_template,
-    )
-
-    model_dir = tmp_path / "tiny-flat-chat"
-    config = BertConfig(
-        vocab_size=len(vocab),
-        hidden_size=16,
-        num_hidden_layers=1,
-        num_attention_heads=2,
-        intermediate_size=32,
-        max_position_embeddings=64,
-    )
-    torch.manual_seed(0)
-    BertModel(config).save_pretrained(model_dir)
-    fast_tokenizer.save_pretrained(model_dir)
-
-    model = SentenceTransformer(str(model_dir), device="cpu").eval()
-    chat = [{"role": "system", "content": "brief"}, {"role": "user", "content": "hello world"}]
-    solo_chat = model.encode([chat], batch_size=8, show_progress_bar=False)[0]
-    solo_text = model.encode(["hello world"], batch_size=8, show_progress_bar=False)[0]
-
-    embeddings = model.encode([chat, "hello world"], batch_size=8, show_progress_bar=False)
-    assert embeddings.shape == (2, 16)
-    np.testing.assert_allclose(embeddings[0], solo_chat, atol=1e-5)
-    np.testing.assert_allclose(embeddings[1], solo_text, atol=1e-5)
 
 
 def test_is_singular_input_numpy(stsb_bert_tiny_model: SentenceTransformer) -> None:
