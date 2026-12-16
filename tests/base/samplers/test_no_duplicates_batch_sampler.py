@@ -5,6 +5,7 @@ import io
 import logging
 import random
 import wave
+from unittest.mock import patch
 
 import numpy as np
 import pytest
@@ -381,6 +382,44 @@ def test_no_duplicates_batch_sampler_caps_resample_passes(caplog) -> None:
     assert len(batches) == 1 + sampler_module._MAX_RESAMPLE_PASSES
     assert all(len(batch) == 4 for batch in batches)
     assert f"yielded only {len(batches)} of the expected {len(sampler)} batches" in caplog.text
+
+
+@pytest.mark.skipif(not is_xxhash_available(), reason="xxhash not installed")
+def test_no_duplicates_batch_sampler_scans_identical_hashes_once() -> None:
+    dataset = Dataset.from_dict({"text": ["shared"] * 12})
+    sampler = NoDuplicatesBatchSampler(
+        dataset, batch_size=3, drop_last=True, precompute_hashes=True, precompute_num_proc=PRECOMPUTE_NUM_PROC
+    )
+    sampler._build_hashes()
+    row_hashes = sampler._row_hashes
+    with patch.object(sampler, "_row_hashes") as hashes:
+        hashes.__getitem__.side_effect = row_hashes.__getitem__
+        assert list(sampler) == []
+        assert hashes.__getitem__.call_count == len(dataset)
+
+
+@pytest.mark.skipif(not is_xxhash_available(), reason="xxhash not installed")
+def test_no_duplicates_batch_sampler_can_fill_a_batch_after_an_incomplete_one() -> None:
+    # The first row blocks both other rows, but those two rows can go together.
+    dataset = Dataset.from_dict({"anchor": ["x", "x", "v"], "positive": ["y", "u", "y"]})
+    sampler = NoDuplicatesBatchSampler(
+        dataset, batch_size=2, drop_last=True, precompute_hashes=True, precompute_num_proc=PRECOMPUTE_NUM_PROC
+    )
+    with patch.object(torch, "randperm", return_value=torch.arange(3)):
+        assert list(sampler) == [[1, 2]]
+
+
+def test_no_duplicates_batch_sampler_unhashed_rows_can_change_between_scans() -> None:
+    seen = set()
+
+    def transform(batch):
+        values = [i if i in seen else -1 for i in batch["id"]]
+        seen.update(batch["id"])
+        return {"value": values}
+
+    dataset = Dataset.from_dict({"id": [0, 1, 2]}).with_transform(transform)
+    sampler = NoDuplicatesBatchSampler(dataset, batch_size=2, drop_last=True)
+    assert [len(batch) for batch in sampler] == [2]
 
 
 @pytest.mark.skipif(not is_xxhash_available(), reason="xxhash not installed")
