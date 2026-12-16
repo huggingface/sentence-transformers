@@ -7,7 +7,7 @@ from copy import deepcopy
 from datetime import timedelta
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import Mock, patch
+from unittest.mock import Mock, PropertyMock, patch
 
 import pytest
 import torch
@@ -38,6 +38,7 @@ from sentence_transformers.sentence_transformer.losses import (
     GISTEmbedLoss,
     MatryoshkaLoss,
     MSELoss,
+    MultipleNegativesRankingLoss,
     SoftmaxLoss,
 )
 from sentence_transformers.sentence_transformer.modules import StaticEmbedding
@@ -768,3 +769,115 @@ def test_multi_objective_training_only_updates_active_loss(loss_training_model, 
     )
     trainer.train()
     assert all(parameter.grad is None for parameter in parameters)
+
+
+@pytest.mark.parametrize(
+    ("num_processes", "dispatch_batches", "iterable", "expected"),
+    [
+        (2, None, True, False),  # the fix: iterable dataset, multiple processes, nothing configured
+        (1, None, True, None),
+        (2, None, False, None),
+        (2, True, True, True),  # explicit user choices are respected
+        (2, False, True, False),
+    ],
+)
+def test_prepare_dataloader_disables_dispatch_for_multi_process_iterable_datasets(
+    stsb_bert_tiny_model, tmp_path, num_processes, dispatch_batches, iterable, expected
+) -> None:
+    model = stsb_bert_tiny_model.to("cpu")
+    dataset = Dataset.from_dict({"anchor": ["a", "b"], "positive": ["c", "d"]})
+    if iterable:
+        dataset = dataset.to_iterable_dataset()
+    args = SentenceTransformerTrainingArguments(
+        output_dir=str(tmp_path),
+        use_cpu=True,
+        report_to=[],
+        max_steps=1,
+        accelerator_config={"dispatch_batches": dispatch_batches},
+    )
+    trainer = SentenceTransformerTrainer(
+        model=model, args=args, train_dataset=dataset, loss=MultipleNegativesRankingLoss(model)
+    )
+
+    seen = []
+    with (
+        patch.object(
+            type(trainer.accelerator), "num_processes", new_callable=PropertyMock, return_value=num_processes
+        ),
+        patch.object(
+            trainer.accelerator,
+            "prepare",
+            side_effect=lambda dataloader: (
+                seen.append(trainer.accelerator.dataloader_config.dispatch_batches) or dataloader
+            ),
+        ),
+    ):
+        trainer.get_train_dataloader()
+        trainer.get_eval_dataloader(dataset)
+
+    assert seen == [expected, expected]
+    # The temporary override must not leak into the accelerator configuration
+    assert trainer.accelerator.dataloader_config.dispatch_batches == dispatch_batches
+
+
+def _run_ddp_iterable_training(rank: int, world_size: int, init_method: str, tmp_dir: str) -> None:
+    os.environ["RANK"] = str(rank)
+    os.environ["WORLD_SIZE"] = str(world_size)
+    os.environ["LOCAL_RANK"] = str(rank)
+    os.environ["LOCAL_WORLD_SIZE"] = str(world_size)
+    dist.init_process_group(
+        "gloo", init_method=init_method, rank=rank, world_size=world_size, timeout=timedelta(seconds=60)
+    )
+    try:
+        model = SentenceTransformer("sentence-transformers-testing/stsb-bert-tiny-safetensors", device="cpu")
+        model.model_card_data.generate_widget_examples = False
+        # Texts of different lengths, so batches padded to different lengths can't be concatenated either
+        rows = {
+            "anchor": [f"anchor {i} " + "word " * (i % 7) for i in range(32)],
+            "positive": [f"positive {i} " + "word " * (i % 5) for i in range(32)],
+        }
+        train_dataset = Dataset.from_dict(rows).to_iterable_dataset(num_shards=2)
+        eval_dataset = Dataset.from_dict(rows).to_iterable_dataset(num_shards=2)
+        args = SentenceTransformerTrainingArguments(
+            output_dir=os.path.join(tmp_dir, f"out_{rank}"),
+            use_cpu=True,
+            report_to=[],
+            max_steps=2,
+            per_device_train_batch_size=4,
+            per_device_eval_batch_size=4,
+            eval_strategy="steps",
+            eval_steps=2,
+            save_strategy="no",
+            ddp_timeout=60,
+        )
+        trainer = SentenceTransformerTrainer(
+            model=model,
+            args=args,
+            train_dataset=train_dataset,
+            eval_dataset=eval_dataset,
+            loss=MultipleNegativesRankingLoss(model),
+        )
+        result = trainer.train()
+        assert result.global_step == 2
+
+        anchors = []
+        for batch in trainer.get_train_dataloader():
+            anchors += model.tokenizer.batch_decode(batch["anchor_input_ids"], skip_special_tokens=True)
+        (Path(tmp_dir) / f"anchors_rank_{rank}.json").write_text(json.dumps(anchors))
+    finally:
+        if dist.is_initialized():
+            dist.destroy_process_group()
+
+
+def test_iterable_dataset_training_with_multiple_processes(tmp_path: Path) -> None:
+    """Training on an IterableDataset with 2 processes works with the default accelerator settings."""
+    world_size = 2
+    init_method = (tmp_path / "store").as_uri()
+    mp.spawn(_run_ddp_iterable_training, args=(world_size, init_method, str(tmp_path)), nprocs=world_size, join=True)
+
+    per_rank = [json.loads(p.read_text()) for p in sorted(tmp_path.glob("anchors_rank_*.json"))]
+    assert len(per_rank) == world_size
+    assert all(per_rank)
+    # Each process reads its own samples, without overlap
+    assert not set(per_rank[0]) & set(per_rank[1])
+    assert len(set(per_rank[0]) | set(per_rank[1])) == 32

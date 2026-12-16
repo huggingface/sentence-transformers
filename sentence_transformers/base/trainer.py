@@ -15,6 +15,7 @@ from typing import Any
 import torch
 from torch import nn
 from torch.utils.data import BatchSampler, ConcatDataset, DataLoader, RandomSampler
+from torch.utils.data import IterableDataset as TorchIterableDataset
 from transformers import EvalPrediction, PreTrainedTokenizerBase, Trainer, TrainerCallback
 from transformers.feature_extraction_utils import FeatureExtractionMixin
 from transformers.image_processing_utils import BaseImageProcessor
@@ -940,6 +941,35 @@ class BaseTrainer(Trainer, ABC):
 
         return DataLoader(dataset, **dataloader_params)
 
+    def _prepare_dataloader(self, dataloader: DataLoader) -> DataLoader:
+        """Prepare a DataLoader with Accelerate, without dispatching batches for iterable datasets.
+
+        By default, Accelerate dispatches batches for iterable datasets on multiple processes: process 0 reads the
+        batches of all processes, concatenates them, and broadcasts the result. That requires every value in the
+        batch to be a tensor, and tensors of matching shape. Our batches hold strings (e.g. "anchor_modality"),
+        and batches padded to different lengths can't be concatenated. So unless the user set "dispatch_batches"
+        in the "accelerator_config", each process reads its own batches instead.
+        """
+        dataloader_config = self.accelerator.dataloader_config
+        disable_dispatch = (
+            dataloader_config.dispatch_batches is None
+            and self.accelerator.num_processes > 1
+            and isinstance(dataloader.dataset, TorchIterableDataset)
+        )
+        if not disable_dispatch:
+            return self.accelerator.prepare(dataloader)
+
+        logger.info(
+            "Using an IterableDataset with multiple processes: setting 'dispatch_batches=False' so that each "
+            "process reads its own batches. Set 'dispatch_batches' in the 'accelerator_config' of the training "
+            "arguments to override this."
+        )
+        dataloader_config.dispatch_batches = False
+        try:
+            return self.accelerator.prepare(dataloader)
+        finally:
+            dataloader_config.dispatch_batches = None
+
     def get_train_dataloader(self) -> DataLoader:
         """
         Returns the training [`~torch.utils.data.DataLoader`].
@@ -956,7 +986,7 @@ class BaseTrainer(Trainer, ABC):
         # cause issues with multi-dataset training, so we want to set this to False.
         # For evaluation, setting 'even_batches' to False results in hanging, so we keep it as True there.
         self.accelerator.even_batches = False
-        self._train_dataloader = self.accelerator.prepare(
+        self._train_dataloader = self._prepare_dataloader(
             self._build_dataloader(self.train_dataset, self.args.train_batch_size, dataset_kind="train")
         )
         return self._train_dataloader
@@ -998,7 +1028,7 @@ class BaseTrainer(Trainer, ABC):
         # cause issues with multi-dataset training, so we want to set this to False during training.
         # For evaluation, setting 'even_batches' to False results in hanging, so we keep it as True here.
         self.accelerator.even_batches = True
-        dataloader = self.accelerator.prepare(
+        dataloader = self._prepare_dataloader(
             self._build_dataloader(eval_dataset, self.args.eval_batch_size, dataset_kind="eval")
         )
 
@@ -1022,7 +1052,7 @@ class BaseTrainer(Trainer, ABC):
         # cause issues with multi-dataset training, so we want to set this to False during training.
         # For evaluation, setting 'even_batches' to False results in hanging, so we keep it as True here.
         self.accelerator.even_batches = True
-        return self.accelerator.prepare(
+        return self._prepare_dataloader(
             self._build_dataloader(test_dataset, self.args.eval_batch_size, dataset_kind="test")
         )
 
