@@ -1117,6 +1117,7 @@ def test_router_tokenize_with_mixed_dict_raises_error(static_embedding: StaticEm
         ([{"array": torch.zeros(16), "sampling_rate": 16000}], "audio"),
         ([{"array": torch.zeros(2, 3, 4, 4), "video_metadata": {"fps": 1}}], "video"),
         ([{"role": "user", "content": "Hello"}], "message"),
+        ([{"role": "user", "content": "Hello"}, "plain text"], "message"),
     ],
 )
 def test_router_preprocess_routes_modality_dicts_by_modality(inputs, modality: str):

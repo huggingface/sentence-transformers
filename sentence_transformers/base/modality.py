@@ -372,7 +372,6 @@ class InputFormatter:
 
         typed_inputs: list[tuple[Modality | Literal["pair"], Any]] = []
         extra_modality_kwargs = defaultdict(dict)
-        has_pairs = False
 
         for item in inputs:
             # Detect non-text pairs before calling infer_modality (which would raise for them)
@@ -380,7 +379,6 @@ class InputFormatter:
             # but non-text pairs require special handling to convert to messages with query/document roles.
             if _is_non_text_pair(item):
                 typed_inputs.append(("pair", item))
-                has_pairs = True
                 continue
 
             modality = infer_modality(item, supported_modalities=self.supported_modalities)  # type: ignore[arg-type]  # non-text pairs filtered above
@@ -411,53 +409,32 @@ class InputFormatter:
 
         _reconcile_video_metadata(typed_inputs, extra_modality_kwargs)
 
-        # Non-text pairs require conversion to message format. When the batch contains any
-        # non-text pairs, ALL items must be converted to messages for consistency. Text pairs
-        # (str, str) must also go through pair_to_messages so they get query/document roles.
-        if has_pairs:
+        batch_modality = typed_inputs[0][0]
+        # Mixed batches and non-text pairs use the chat template, so even text pairs need query/document roles.
+        if batch_modality == "pair" or any(mod != batch_modality for mod, _ in typed_inputs):
             messages = []
             for mod, value in typed_inputs:
-                if mod == "pair":
-                    messages.append(self.pair_to_messages(value))
-                elif mod == "text" and self.is_text_pair(value):
+                if mod == "pair" or (mod == "text" and self.is_text_pair(value)):
                     messages.append(self.pair_to_messages(value))
                 elif mod == "message":
                     messages.append(value)
                 else:
-                    typed = value if isinstance(mod, tuple) else {mod: value}
-                    messages.append(self.to_message(typed))
+                    messages.append(self.to_message(value if isinstance(mod, tuple) else {mod: value}))
             return "message", {"message": messages}, extra_modality_kwargs
 
-        modalities, processed_inputs = zip(*typed_inputs)
-        processed_inputs = list(processed_inputs)
-        unique_modalities = set(modalities)
+        values = [value for _, value in typed_inputs]
+        if isinstance(batch_modality, str):
+            return batch_modality, {batch_modality: values}, extra_modality_kwargs
 
-        if len(unique_modalities) == 1:
-            modality = unique_modalities.pop()
-            if isinstance(modality, str):
-                processed_inputs = {modality: processed_inputs}
-            else:
-                ordered_keys = tuple(processed_inputs[0])
-                if (self.supported_modalities is None or "message" in self.supported_modalities) and any(
-                    tuple(entry) != ordered_keys for entry in processed_inputs[1:]
-                ):
-                    return (
-                        "message",
-                        {"message": [self.to_message(entry) for entry in processed_inputs]},
-                        extra_modality_kwargs,
-                    )
-                processed_inputs = {mod: [entry[mod] for entry in processed_inputs] for mod in ordered_keys}
-        else:
-            logger.debug(f"Mixed modalities detected: {unique_modalities}. Converting to 'message' format.")
-            processed_inputs = {
-                "message": [
-                    self.to_message(value if isinstance(modality, tuple) else {modality: value})  # type: ignore[arg-type]
-                    for modality, value in typed_inputs
-                ]
-            }
-            modality = "message"
+        # Multimodal dicts share the same keys, but their insertion order may differ.
+        ordered_keys = tuple(values[0])
+        if (self.supported_modalities is None or "message" in self.supported_modalities) and any(
+            tuple(entry) != ordered_keys for entry in values[1:]
+        ):
+            return "message", {"message": [self.to_message(entry) for entry in values]}, extra_modality_kwargs
 
-        return modality, processed_inputs, extra_modality_kwargs
+        processed_inputs = {mod: [entry[mod] for entry in values] for mod in ordered_keys}
+        return batch_modality, processed_inputs, extra_modality_kwargs
 
     def pair_roles_failure(self, chat_template_kwargs: dict[str, Any] | None = None) -> str | None:
         """Why the chat template cannot carry a ``query``/``document`` pair, or None when it can.

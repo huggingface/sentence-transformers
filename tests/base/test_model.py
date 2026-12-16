@@ -23,6 +23,7 @@ from transformers import AutoModel, BertConfig, BertModel, BertTokenizer, T5Conf
 
 from sentence_transformers import CrossEncoder, MultiVectorEncoder, SentenceTransformer, SparseEncoder
 from sentence_transformers.base.evaluation import BaseEvaluator
+from sentence_transformers.base.modality_types import MessageDict
 from sentence_transformers.base.model import BaseModel
 from sentence_transformers.base.model_card import BaseModelCardData
 from sentence_transformers.base.modules import Dense
@@ -40,6 +41,21 @@ def test_encode_image_tokens(model_class) -> None:
         torch.testing.assert_close(embedding, raw["token_embeddings"])
     with model[0].register_forward_hook(lambda module, args, output: output | {"attention_mask": None}):
         torch.testing.assert_close(model.encode(images[0], output_value="token_embeddings"), embeddings[0])
+
+
+def test_preprocess_mixed_chat_and_text_matches_solo() -> None:
+    model = SentenceTransformer("huggingface-mic/llava-mic", device="cpu", model_kwargs={"dtype": torch.float32})
+    image = Image.new("RGB", (128, 128), "red")
+    message: MessageDict = {
+        "role": "user",
+        "content": [{"type": "image", "image": image}, {"type": "text", "text": "Describe this image."}],
+    }
+    solo = model.preprocess([[message]])
+    mixed = model.preprocess([[message], "plain text"])
+
+    torch.testing.assert_close(mixed["input_ids"][0], solo["input_ids"][0])
+    torch.testing.assert_close(mixed["pixel_values"], solo["pixel_values"])
+    assert mixed["num_images_per_sample"].tolist() == [1, 0]
 
 
 @pytest.mark.parametrize("model_class", [SentenceTransformer, MultiVectorEncoder])
@@ -1917,6 +1933,7 @@ def test_is_singular_input_conversation_batch(stsb_bert_tiny_model: SentenceTran
     """A list of conversations is a batch, and non-message dicts do not trigger the conversation rule."""
     conversations = [[{"role": "user", "content": "hi"}], [{"role": "user", "content": "hello"}]]
     assert stsb_bert_tiny_model.is_singular_input(conversations) is False
+    assert stsb_bert_tiny_model.is_singular_input([{"role": "user", "content": "hi"}, "plain text"]) is False
     multimodal_batch = [{"text": "a photo"}, {"text": "a dog"}]
     assert stsb_bert_tiny_model.is_singular_input(multimodal_batch) is False
 

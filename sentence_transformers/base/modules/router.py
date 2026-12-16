@@ -606,7 +606,7 @@ class Router(InputModule):
         available) ``"modality"`` keys so that :meth:`forward` can route without re-inference.
         """
         # Backwards compatibility branch: for when texts are list of dicts with task types as keys
-        if inputs and isinstance(inputs[0], dict) and task is None:
+        if task is None and inputs and all(isinstance(sample, dict) for sample in inputs):
             # Extract the task type key from the dictionaries
             dict_keys = set(key for text in inputs for key in text.keys())
             # Only treat dict keys as legacy task names if the inputs are not modality dicts,

@@ -743,7 +743,7 @@ class BaseModel(nn.Sequential, PeftAdapterMixin, ABC):
         Returns:
             bool: True if the input is a single example, False if it is a batch.
         """
-        if isinstance(inputs, list) and inputs and is_message_dict(inputs[0]):
+        if isinstance(inputs, list) and inputs and all(is_message_dict(item) for item in inputs):
             return True
         list_types = (list, tuple)
         if is_datasets_available():
