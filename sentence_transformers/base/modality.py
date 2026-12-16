@@ -415,17 +415,7 @@ class InputFormatter:
         # non-text pairs, ALL items must be converted to messages for consistency. Text pairs
         # (str, str) must also go through pair_to_messages so they get query/document roles.
         if has_pairs:
-            messages = []
-            for mod, value in typed_inputs:
-                if mod == "pair":
-                    messages.append(self.pair_to_messages(value))
-                elif mod == "text" and self.is_text_pair(value):
-                    messages.append(self.pair_to_messages(value))
-                elif mod == "message":
-                    messages.append(value)
-                else:
-                    typed = value if isinstance(mod, tuple) else {mod: value}
-                    messages.append(self.to_message(typed))
+            messages = [self._typed_input_to_messages(mod, value) for mod, value in typed_inputs]
             return "message", {"message": messages}, extra_modality_kwargs
 
         modalities, processed_inputs = zip(*typed_inputs)
@@ -449,15 +439,19 @@ class InputFormatter:
                 processed_inputs = {mod: [entry[mod] for entry in processed_inputs] for mod in ordered_keys}
         else:
             logger.debug(f"Mixed modalities detected: {unique_modalities}. Converting to 'message' format.")
-            processed_inputs = {
-                "message": [
-                    self.to_message(value if isinstance(modality, tuple) else {modality: value})  # type: ignore[arg-type]
-                    for modality, value in typed_inputs
-                ]
-            }
+            processed_inputs = {"message": [self._typed_input_to_messages(mod, value) for mod, value in typed_inputs]}
             modality = "message"
 
         return modality, processed_inputs, extra_modality_kwargs
+
+    def _typed_input_to_messages(self, modality: Modality | Literal["pair"], value: Any) -> list[dict[str, Any]]:
+        """Convert one parsed ``(modality, value)`` entry into a list of chat messages."""
+        if modality == "pair" or (modality == "text" and self.is_text_pair(value)):
+            return self.pair_to_messages(value)
+        if modality == "message":
+            return value
+        typed = value if isinstance(modality, tuple) else {modality: value}
+        return self.to_message(typed)  # type: ignore[arg-type]
 
     def pair_roles_failure(self, chat_template_kwargs: dict[str, Any] | None = None) -> str | None:
         """Why the chat template cannot carry a ``query``/``document`` pair, or None when it can.
@@ -593,6 +587,10 @@ class InputFormatter:
         """
         if not processor_inputs:
             return "message", {"message": []}
+        if modality == "message":
+            return "message", {
+                "message": [[msg] if isinstance(msg, dict) else msg for msg in processor_inputs["message"]]
+            }
         modalities = (modality,) if isinstance(modality, str) else modality
         batch_size = len(next(iter(processor_inputs.values())))
         messages = []
@@ -769,7 +767,7 @@ def infer_modality(
             return "text"
         case dict() if is_message_dict(sample):
             return "message"
-        case list() if sample and is_message_dict(sample[0]):
+        case list() if sample and all(is_message_dict(item) for item in sample):
             return "message"
         case dict() if "array" in sample and "sampling_rate" in sample:
             return "audio"
