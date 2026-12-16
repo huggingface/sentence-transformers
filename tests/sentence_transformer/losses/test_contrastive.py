@@ -53,6 +53,13 @@ def test_contrastive_loss_does_not_warn_for_binary_labels() -> None:
     assert torch.isfinite(value)
 
 
+def test_contrastive_loss_bool_labels_match_integer_labels() -> None:
+    loss = ContrastiveLoss(_EchoModel())
+    labels = torch.tensor([False, True])
+
+    torch.testing.assert_close(loss(_features(), labels), loss(_features(), labels.long()))
+
+
 def test_contrastive_loss_only_checks_the_first_batch() -> None:
     # The label check runs once, on the first forward, to avoid a per-step device sync. Non-binary
     # labels that first appear in a later batch are therefore not flagged (labels are fixed per run).
