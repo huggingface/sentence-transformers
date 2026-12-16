@@ -7,6 +7,7 @@ import pytest
 import torch
 
 from sentence_transformers import SentenceTransformer
+from sentence_transformers.base.evaluation import SequentialEvaluator
 from sentence_transformers.sentence_transformer.evaluation import InformationRetrievalEvaluator
 from sentence_transformers.util import cos_sim
 
@@ -219,6 +220,16 @@ def test_metrics_are_independent_of_corpus_chunk_size(stsb_bert_tiny_model: Sent
         assert results == baseline, f"corpus_chunk_size={chunk_size} changed the metrics"
     # All 20 documents tie, so ranks follow ascending corpus_id: only q0 has its d00 at rank 1.
     assert baseline["chunked_cosine_accuracy@1"] == 0.5
+
+
+def test_evaluator_name_matches_score_function(test_data, mock_model):
+    retrieval = InformationRetrievalEvaluator(*test_data, name="cosine")
+    evaluator = SequentialEvaluator([retrieval])
+
+    for epoch in range(2):
+        results = evaluator(mock_model, epoch=epoch)
+        assert retrieval.primary_metric == "cosine_cosine_ndcg@10"
+        assert results["sequential_score"] == results[retrieval.primary_metric]
 
 
 def test_metrics(test_data, mock_model, tmp_path: Path):
