@@ -633,7 +633,6 @@ class NoDuplicatesBatchSampler(DefaultBatchSampler):
             batch_indices: list[int] = []
             current_position = head_position
             previous_position = -1
-            full_batch = False
             while current_position != -1:
                 next_position = int(next_positions[current_position])
                 index = int(remaining_indices[current_position])
@@ -651,19 +650,18 @@ class NoDuplicatesBatchSampler(DefaultBatchSampler):
                     next_positions[previous_position] = next_position
 
                 if len(batch_indices) == self.batch_size:
-                    full_batch = True
                     yield batch_indices
                     break
 
                 batch_values.update(sample_values)
                 current_position = next_position
-
-            if not full_batch:
-                # Each deferred row shares a key with this batch. A later batch can take at most one row per fixed key.
-                if self.drop_last and self._row_hashes is not None and len(batch_values) < self.batch_size:
-                    return
+            else:
                 if not self.drop_last:
                     yield batch_indices
+                elif self.precompute_hashes and len(batch_values) < self.batch_size:
+                    # len(batch_values) is an upper bound on the size of any later batch in this pass.
+                    # If less than batch_size, we can't make another full batch.
+                    return
 
     def __len__(self) -> int:
         """Return the number of batches advertised to the DataLoader.
