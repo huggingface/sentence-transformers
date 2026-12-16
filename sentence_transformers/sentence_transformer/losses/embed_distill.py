@@ -11,6 +11,7 @@ from torch import Tensor, nn
 
 from sentence_transformers.base.losses.merged_forward import embed_columns
 from sentence_transformers.sentence_transformer.model import SentenceTransformer
+from sentence_transformers.util.decorators import deprecated_kwargs
 
 
 class EmbedDistillLoss(nn.Module):
@@ -167,51 +168,47 @@ class EmbedDistillLoss(nn.Module):
             self.projection = nn.Linear(student_dim, projection_dim, device=model.device)
 
     def forward(self, sentence_features: Iterable[dict[str, Tensor]], labels: Tensor | None) -> Tensor:
+        embeddings = embed_columns(self.model, sentence_features)
+        return self.compute_loss_from_embeddings(embeddings, labels)
+
+    @deprecated_kwargs(teacher_embeddings="labels")
+    def compute_loss_from_embeddings(self, embeddings: list[Tensor], labels: Tensor | list[Tensor] | None) -> Tensor:
+        """Compute the mean distillation loss across input columns.
+
+        Args:
+            embeddings: One student embedding tensor per input column.
+            labels: Teacher embeddings of shape ``(batch_size, teacher_dim)`` shared across columns
+                or ``(batch_size, num_columns, teacher_dim)`` for per-column targets. Tensor labels
+                are detached. A list of one teacher tensor per column is also accepted.
+        """
         if labels is None:
             raise ValueError(
                 "EmbedDistillLoss requires pre-computed teacher embeddings as labels. "
                 "Compute them once with the teacher and add them via `dataset.map(...)`."
             )
 
-        embeddings = embed_columns(self.model, sentence_features)
-
-        labels = labels.detach()
-        if labels.dim() == 2:
-            # Same teacher embedding targeted by every input column (broadcast).
-            teacher_embeddings = [labels for _ in embeddings]
-        elif labels.dim() == 3:
-            num_columns = labels.size(1)
-            if num_columns != len(embeddings):
+        if isinstance(labels, Tensor):
+            labels = labels.detach()
+            if labels.ndim == 2:
+                labels = [labels] * len(embeddings)
+            elif labels.ndim == 3:
+                labels = list(labels.unbind(dim=1))
+            else:
                 raise ValueError(
-                    f"Number of label columns ({num_columns}) does not match number of input "
-                    f"text columns ({len(embeddings)}). Either pass 3D labels with shape "
-                    f"(batch_size, {len(embeddings)}, teacher_dim), or pass 2D labels of shape "
-                    f"(batch_size, teacher_dim) to broadcast a single label across all columns."
+                    f"Expected labels to be 2D (batch_size, teacher_dim) or "
+                    f"3D (batch_size, num_columns, teacher_dim). Got {labels.ndim}D."
                 )
-            teacher_embeddings = [labels[:, i] for i in range(num_columns)]
-        else:
+
+        if len(labels) != len(embeddings):
             raise ValueError(
-                f"Expected labels to be 2D (batch_size, teacher_dim) or "
-                f"3D (batch_size, num_columns, teacher_dim); got {labels.dim()}D."
+                f"Number of label columns ({len(labels)}) does not match number of "
+                f"input text columns ({len(embeddings)}). Pass one tensor per column or 3D labels of shape "
+                f"(batch_size, {len(embeddings)}, teacher_dim). To share targets across columns, "
+                "pass 2D labels of shape (batch_size, teacher_dim)."
             )
 
-        return self.compute_loss_from_embeddings(embeddings, teacher_embeddings)
-
-    def compute_loss_from_embeddings(self, embeddings: list[Tensor], teacher_embeddings: list[Tensor]) -> Tensor:
-        """Compute the embedding-distillation loss from already-computed embedding lists.
-
-        Exposed so subclasses (or callers composing this with another loss) can reuse the
-        per-metric reduction without re-deriving teacher embeddings.
-
-        Args:
-            embeddings: One student embedding tensor per input text column.
-            teacher_embeddings: One teacher embedding tensor per input text column.
-
-        Returns:
-            Scalar loss: the mean of the per-column distance losses.
-        """
         losses = []
-        for student_emb, teacher_emb in zip(embeddings, teacher_embeddings):
+        for student_emb, teacher_emb in zip(embeddings, labels):
             dtype = self.projection.weight.dtype if self.projection is not None else student_emb.dtype
             teacher_emb = teacher_emb.to(device=student_emb.device, dtype=dtype)
 
