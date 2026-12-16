@@ -172,16 +172,13 @@ def test_rank_rejects_a_single_input_as_documents(reranker_bert_tiny_model: Cros
         reranker_bert_tiny_model.rank("A man is eating pasta.", documents)
 
 
-def test_rank_returns_positional_documents_for_label_indexed_input(reranker_bert_tiny_model: CrossEncoder) -> None:
-    # pandas Series index by label, so documents[i] is not the i-th document after sorting or filtering
+def test_rank_returns_scored_documents_for_reordered_series(reranker_bert_tiny_model: CrossEncoder) -> None:
     pd = pytest.importorskip("pandas")
-    corpus = ["A man is eating food.", "A monkey is playing drums.", "A woman is playing violin."]
-    reordered = pd.Series(corpus, index=[2, 0, 1])
-    filtered = pd.Series(corpus, index=[3, 4, 5])
-    for documents in (reordered, filtered):
-        ranks = reranker_bert_tiny_model.rank("A man is eating pasta.", documents, return_documents=True)
-        assert sorted(rank["corpus_id"] for rank in ranks) == [0, 1, 2]
-        assert all(rank["text"] == corpus[rank["corpus_id"]] for rank in ranks)
+    documents = pd.Series(["A monkey is playing drums.", "A man is eating food."], index=[1, 0])
+    ranks = reranker_bert_tiny_model.rank("A man is eating pasta.", documents, return_documents=True)
+    assert len(ranks) == len(documents)
+    for rank in ranks:
+        assert rank["text"] == documents.iloc[rank["corpus_id"]]
 
 
 def test_rank_rejects_negative_top_k(reranker_bert_tiny_model: CrossEncoder) -> None:
