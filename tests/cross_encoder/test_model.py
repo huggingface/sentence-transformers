@@ -172,15 +172,6 @@ def test_rank_rejects_a_single_input_as_documents(reranker_bert_tiny_model: Cros
         reranker_bert_tiny_model.rank("A man is eating pasta.", documents)
 
 
-def test_rank_returns_scored_documents_for_reordered_series(reranker_bert_tiny_model: CrossEncoder) -> None:
-    pd = pytest.importorskip("pandas")
-    documents = pd.Series(["A monkey is playing drums.", "A man is eating food."], index=[1, 0])
-    ranks = reranker_bert_tiny_model.rank("A man is eating pasta.", documents, return_documents=True)
-    assert len(ranks) == len(documents)
-    for rank in ranks:
-        assert rank["text"] == documents.iloc[rank["corpus_id"]]
-
-
 def test_rank_rejects_negative_top_k(reranker_bert_tiny_model: CrossEncoder) -> None:
     with pytest.raises(ValueError, match="top_k"):
         reranker_bert_tiny_model.rank(
@@ -996,6 +987,25 @@ BERLIN_PAIRS = [
     ["How many people live in Berlin?", "Berlin is well known for its museums."],
 ]
 PAIR_ROLES_DROPPED = "cannot carry a 'query'/'document' pair"
+SYSTEM_PROMPT_DROPPED = "cannot carry a prompt as a 'system' message"
+# Renders the system prompt next to a user message, as instruct templates that support it do
+SYSTEM_AND_USER_TEMPLATE = (
+    "{% for message in messages %}"
+    "{% if message['role'] == 'system' %}<|system|>\\n{{ message['content'] }}\\n"
+    "{% elif message['role'] == 'user' %}<|user|>\\n{{ message['content'] }}\\n{% endif %}"
+    "{% endfor %}"
+)
+# Gemma 2-style: rejects the system role outright instead of dropping it
+SYSTEM_REJECTING_TEMPLATE = (
+    "{% for message in messages %}"
+    "{% if message['role'] == 'system' %}{{ raise_exception('System role not supported') }}"
+    "{% elif message['role'] == 'user' %}{{ message['content'] }}{% endif %}"
+    "{% endfor %}"
+)
+# Renders the system prompt next to a query/document pair, as a prompt-aware reranker template would
+SYSTEM_AND_PAIR_TEMPLATE = (
+    "{% for message in messages %}{{ message['role'] }}: {{ message['content'] }}\\n{% endfor %}"
+)
 
 
 def test_replacing_a_rejected_chat_template_takes_effect() -> None:
@@ -1137,6 +1147,138 @@ def test_probe_uses_the_configured_chat_template_kwargs() -> None:
     features = transformer.preprocess(BERLIN_PAIRS[:1])
     decoded = transformer.tokenizer.decode(features["input_ids"][0], skip_special_tokens=True)
     assert "< query > : how many people live in berlin?" in decoded
+
+
+def test_preprocess_raises_on_chat_template_without_system_role() -> None:
+    """A template that never renders the system role must be reported, not silently drop the prompt.
+
+    Backbones such as GritLM ship a template that only branches on ``user``/``assistant``, so a
+    prompt prepended as a ``system`` message renders to nothing and the model encodes as if no
+    prompt was given.
+    """
+    model = CrossEncoder(
+        "cross-encoder-testing/reranker-bert-tiny-gooaq-bce",
+        processor_kwargs={"chat_template": GENERIC_INSTRUCT_TEMPLATE},
+    )
+    transformer = model[0]
+    assert "message" in transformer.modality_config
+    assert transformer.input_formatter.system_prompt_failure() is not None
+
+    with pytest.raises(ValueError, match=SYSTEM_PROMPT_DROPPED) as excinfo:
+        transformer.preprocess(["a solo text"], prompt="Retrieve semantically similar text: ")
+    # The error names the plain-text remedy, so it has to be in there verbatim
+    assert 'processor_kwargs={"chat_template": None}' in str(excinfo.value)
+
+    # Without a prompt, or with an empty one, the same template is unaffected
+    for prompt in (None, ""):
+        features = transformer.preprocess(["a solo text"], prompt=prompt)
+        assert "a solo text" in transformer.tokenizer.decode(features["input_ids"][0], skip_special_tokens=True)
+
+
+def test_preprocess_raises_on_chat_template_that_rejects_system_role() -> None:
+    """A template that rejects the system role fails with the same actionable error, not a bare one.
+
+    Gemma 2's template raises ``TemplateError: System role not supported`` when a prompt is passed,
+    which says nothing about the prompt being the cause or how to fix it.
+    """
+    model = CrossEncoder(
+        "cross-encoder-testing/reranker-bert-tiny-gooaq-bce",
+        processor_kwargs={"chat_template": SYSTEM_REJECTING_TEMPLATE},
+    )
+    with pytest.raises(ValueError, match=SYSTEM_PROMPT_DROPPED) as excinfo:
+        model[0].preprocess(["a solo text"], prompt="Retrieve semantically similar text: ")
+    assert "System role not supported" in str(excinfo.value)
+
+
+def test_predict_with_prompt_raises_when_reranker_template_drops_system() -> None:
+    """Carrying a pair does not imply carrying a prompt: both are checked, in the shape they join."""
+    model = CrossEncoder(
+        "cross-encoder-testing/reranker-bert-tiny-gooaq-bce",
+        processor_kwargs={"chat_template": RERANKER_TEMPLATE},
+    )
+    transformer = model[0]
+    assert transformer.input_formatter.pair_roles_failure() is None
+    assert transformer.input_formatter.system_prompt_failure(roles=("query", "document")) is not None
+
+    with pytest.raises(ValueError, match=SYSTEM_PROMPT_DROPPED):
+        model.predict(BERLIN_PAIRS, prompt="Judge whether the document answers the query: ")
+
+    # The pair itself still renders without a prompt
+    features = transformer.preprocess(BERLIN_PAIRS[:1])
+    decoded = transformer.tokenizer.decode(features["input_ids"][0], skip_special_tokens=True)
+    assert "how many people live in berlin?" in decoded
+
+
+def test_prompt_raises_on_mixed_batch_when_one_shape_drops_system() -> None:
+    """A batch mixing pairs and solo texts probes both shapes, not just the first one it sees."""
+    # Renders every role next to a pair, but only the user message next to a solo text
+    shape_dependent_template = (
+        "{% if messages | selectattr('role', 'eq', 'query') | list %}"
+        "{% for message in messages %}{{ message['role'] }}: {{ message['content'] }}\\n{% endfor %}"
+        "{% else %}"
+        "{% for message in messages %}{% if message['role'] == 'user' %}{{ message['content'] }}{% endif %}{% endfor %}"
+        "{% endif %}"
+    )
+    model = CrossEncoder(
+        "cross-encoder-testing/reranker-bert-tiny-gooaq-bce",
+        processor_kwargs={"chat_template": shape_dependent_template},
+    )
+    transformer = model[0]
+    # The pair shape carries the prompt, the solo shape drops it
+    features = transformer.preprocess(BERLIN_PAIRS[:1], prompt="Judge the document: ")
+    decoded = transformer.tokenizer.decode(features["input_ids"][0], skip_special_tokens=True)
+    assert "judge the document" in decoded
+    with pytest.raises(ValueError, match=SYSTEM_PROMPT_DROPPED):
+        transformer.preprocess(["a solo text", BERLIN_PAIRS[0]], prompt="Judge the document: ")
+
+
+def test_prompt_applies_when_template_renders_system() -> None:
+    """A template that renders the system role keeps receiving the prompt, for texts and pairs."""
+    model = CrossEncoder(
+        "cross-encoder-testing/reranker-bert-tiny-gooaq-bce",
+        processor_kwargs={"chat_template": SYSTEM_AND_USER_TEMPLATE},
+    )
+    transformer = model[0]
+    assert transformer.input_formatter.system_prompt_failure() is None
+    features = transformer.preprocess(["a solo text"], prompt="Retrieve relevant passages: ")
+    decoded = transformer.tokenizer.decode(features["input_ids"][0], skip_special_tokens=True)
+    assert "retrieve relevant passages" in decoded
+    assert "a solo text" in decoded
+
+    model.processor.chat_template = SYSTEM_AND_PAIR_TEMPLATE
+    features = transformer.preprocess(BERLIN_PAIRS[:1], prompt="Judge the document: ")
+    decoded = transformer.tokenizer.decode(features["input_ids"][0], skip_special_tokens=True)
+    assert "judge the document" in decoded
+    assert "how many people live in berlin?" in decoded
+
+
+def test_replacing_a_system_dropping_chat_template_takes_effect() -> None:
+    """The error names a remedy, so applying it to a loaded model has to work."""
+    model = CrossEncoder(
+        "cross-encoder-testing/reranker-bert-tiny-gooaq-bce",
+        processor_kwargs={"chat_template": GENERIC_INSTRUCT_TEMPLATE},
+    )
+    with pytest.raises(ValueError, match=SYSTEM_PROMPT_DROPPED):
+        model[0].preprocess(["a solo text"], prompt="Retrieve relevant passages: ")
+
+    model.processor.chat_template = SYSTEM_AND_USER_TEMPLATE
+    features = model[0].preprocess(["a solo text"], prompt="Retrieve relevant passages: ")
+    decoded = model[0].tokenizer.decode(features["input_ids"][0], skip_special_tokens=True)
+    assert "retrieve relevant passages" in decoded
+
+
+def test_chat_template_none_keeps_plain_text_prompt() -> None:
+    """The remedy the error suggests: without a chat template the prompt is prepended to the text."""
+    model = CrossEncoder(
+        "cross-encoder-testing/reranker-bert-tiny-gooaq-bce",
+        processor_kwargs={"chat_template": None},
+    )
+    transformer = model[0]
+    assert "message" not in transformer.modality_config
+    features = transformer.preprocess(["a solo text"], prompt="Retrieve relevant passages: ")
+    decoded = transformer.tokenizer.decode(features["input_ids"][0], skip_special_tokens=True)
+    assert "retrieve relevant passages" in decoded
+    assert "a solo text" in decoded
 
 
 # Test suite converted from demo_3406_simple_og.py

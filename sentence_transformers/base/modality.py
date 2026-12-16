@@ -55,6 +55,8 @@ PAIR_ROLES = ("query", "document")
 # A baseline pair, then one probe per role varying only that role's content. Varied values differ from
 # their baseline in first character and in length, so even a render that truncates hard still moves.
 PAIR_ROLE_PROBES = (("alpha", "bravo"), ("charlie", "bravo"), ("alpha", "foxtrot"))
+# Two system contents differing in first character and in length, for the same reason as above.
+SYSTEM_PROMPT_PROBES = ("alpha", "charlie")
 
 
 def _looks_like_url(text: str) -> bool:
@@ -300,6 +302,7 @@ class InputFormatter:
         self.processor = processor
         self.supported_modalities = supported_modalities
         self._pair_role_probe: tuple[tuple[Any, dict[str, Any]], str | None] | None = None
+        self._system_prompt_probes: dict[tuple[str, ...], tuple[tuple[Any, dict[str, Any], str], str | None]] = {}
         if message_format == "auto":
             self.message_format = self._infer_format(processor) if processor else "structured"
         else:
@@ -501,6 +504,58 @@ class InputFormatter:
                 failure = None
         logger.debug(f"Pair-role probe for the chat template: {failure or 'pair content survives'}")
         self._pair_role_probe = (copy.deepcopy(key), failure)
+        return failure
+
+    def system_prompt_failure(
+        self, chat_template_kwargs: dict[str, Any] | None = None, *, roles: Sequence[str] = ("user",)
+    ) -> str | None:
+        """Why the chat template cannot carry a prompt as a ``system`` message, or None when it can.
+
+        Prompts are prepended to message inputs as a ``system`` message (see
+        :meth:`prepend_prompt_to_messages`), but some templates never render that role, so the prompt
+        would be dropped without a warning, and others reject it outright, so encoding fails with a
+        bare template error. Decided the same way as :meth:`pair_roles_failure`: render one
+        conversation with two different ``system`` contents and diff the outputs, never by reading
+        the template source. The rest of the probe conversation mirrors the roles of the conversation
+        the prompt joins, since a template may render ``system`` next to one shape, such as a
+        ``query``/``document`` pair, and reject another, such as a ``user`` message. Verdicts are
+        cached per role layout against a snapshot of the template and kwargs, so fixing either on a
+        loaded model takes effect, which is the documented remedy.
+
+        Args:
+            chat_template_kwargs: The ``apply_chat_template`` kwargs the real render passes. These can
+                select between named templates, so the probe must render with them.
+            roles: The roles of the conversation the prompt is prepended to, in order.
+        """
+        template = getattr(self.processor, "chat_template", None)
+        chat_template_kwargs = chat_template_kwargs or {}
+        # A template supplied per call through the kwargs renders even when the processor has none
+        if template is None and not chat_template_kwargs.get("chat_template"):
+            return "the model has no chat template"
+        roles = tuple(roles)
+        key = (template, chat_template_kwargs, self.message_format)
+        cached = self._system_prompt_probes.get(roles)
+        if cached is not None and cached[0] == key:
+            return cached[1]
+
+        conversation = [message for role in roles for message in self.to_message({"text": "bravo"}, role=role)]
+        try:
+            base, varied = [
+                str(
+                    self.processor.apply_chat_template(
+                        self.prepend_prompt_to_messages([conversation], probe)[0],
+                        tokenize=False,
+                        **chat_template_kwargs,
+                    )
+                )
+                for probe in SYSTEM_PROMPT_PROBES
+            ]
+        except Exception as exc:
+            failure = f"it raised {type(exc).__name__}: {exc}"
+        else:
+            failure = None if varied != base else "the 'system' content does not reach the rendered prompt"
+        logger.debug(f"System-prompt probe for the chat template: {failure or 'system content survives'}")
+        self._system_prompt_probes[roles] = (copy.deepcopy(key), failure)
         return failure
 
     def has_pair_roles(self, messages_batch: list[list[dict[str, Any]]]) -> bool:

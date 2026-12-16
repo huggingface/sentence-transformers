@@ -1429,6 +1429,7 @@ class Transformer(InputModule):
         # Incorporate prompt into inputs if applicable
         prompt_length = None
         if prompt and modality == "message":
+            self._verify_system_prompt_supported(processor_inputs["message"], chat_template_kwargs)
             processor_inputs["message"] = self.input_formatter.prepend_prompt_to_messages(
                 processor_inputs["message"], prompt
             )
@@ -1536,13 +1537,7 @@ class Transformer(InputModule):
         # Checked before the probe, which costs a render, so batches without a pair never pay for it
         if not self.input_formatter.has_pair_roles(messages_batch):
             return
-        # Drop what never reaches the Jinja render: size kwargs (tokenization only) and the ST-only restore_suffix
-        probe_kwargs = {
-            key: value
-            for key, value in chat_template_kwargs.items()
-            if key not in _APPLY_CHAT_TEMPLATE_TOP_LEVEL_KWARGS and key != "restore_suffix"
-        }
-        failure = self.input_formatter.pair_roles_failure(probe_kwargs)
+        failure = self.input_formatter.pair_roles_failure(self._chat_template_probe_kwargs(chat_template_kwargs))
         if failure is None:
             return
         model_name = getattr(self.config, "name_or_path", None) or "this model"
@@ -1562,6 +1557,52 @@ class Transformer(InputModule):
             f"{example}"
             'via `processor_kwargs={"chat_template": ...}` when loading, `model.processor.chat_template = ...` '
             "afterwards, or a `chat_template.jinja` file alongside the model."
+        )
+
+    @staticmethod
+    def _chat_template_probe_kwargs(chat_template_kwargs: dict[str, Any]) -> dict[str, Any]:
+        """The kwargs a template probe renders with: the real render's, minus what never reaches Jinja.
+
+        Size kwargs only affect tokenization and ``restore_suffix`` is a Sentence Transformers flag,
+        so neither may steer, or break, a probe render.
+        """
+        return {
+            key: value
+            for key, value in chat_template_kwargs.items()
+            if key not in _APPLY_CHAT_TEMPLATE_TOP_LEVEL_KWARGS and key != "restore_suffix"
+        }
+
+    def _verify_system_prompt_supported(
+        self, messages_batch: list[list[dict[str, Any]]], chat_template_kwargs: dict[str, Any]
+    ) -> None:
+        """Raise if the chat template cannot carry the prompt prepended as a ``system`` message.
+
+        Templates that only branch on ``user``/``assistant`` (GritLM's, for one) drop the prompt
+        without a warning, so the model encodes as if no prompt was given, and templates that reject
+        the ``system`` role (Gemma 2's) fail encoding with a bare template error. Either way the
+        prompt the caller asked for never reaches the model, so this is raised rather than hidden.
+        """
+        # A batch can mix conversation shapes, e.g. pairs next to solo texts, and a template may
+        # carry the prompt next to one shape and drop it next to another, so probe each layout once
+        probe_kwargs = self._chat_template_probe_kwargs(chat_template_kwargs)
+        role_layouts = {tuple(message.get("role", "user") for message in messages) for messages in messages_batch}
+        failure = next(
+            (
+                failure
+                for roles in role_layouts
+                if (failure := self.input_formatter.system_prompt_failure(probe_kwargs, roles=roles)) is not None
+            ),
+            None,
+        )
+        if failure is None:
+            return
+        model_name = getattr(self.config, "name_or_path", None) or "this model"
+        raise ValueError(
+            f"The chat template of {model_name} cannot carry a prompt as a 'system' message ({failure}). "
+            "The prompt would not reach the model, so set a chat template that renders the 'system' role "
+            'via `processor_kwargs={"chat_template": ...}` when loading or `model.processor.chat_template = ...` '
+            "afterwards, or, for plain-text inputs, reload with "
+            '`processor_kwargs={"chat_template": None}` so the prompt is prepended to the text instead.'
         )
 
     def _verify_left_padding(
