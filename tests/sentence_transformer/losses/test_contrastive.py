@@ -53,12 +53,11 @@ def test_contrastive_loss_does_not_warn_for_binary_labels() -> None:
     assert torch.isfinite(value)
 
 
-def test_contrastive_loss_accepts_bool_labels() -> None:
-    # A boolean label column (e.g. "is_duplicate") is collated into a bool tensor
-    expected = ContrastiveLoss(_EchoModel())(_features(), torch.tensor([1, 0]))
-    value = ContrastiveLoss(_EchoModel())(_features(), torch.tensor([True, False]))
+def test_contrastive_loss_bool_labels_match_integer_labels() -> None:
+    loss = ContrastiveLoss(_EchoModel())
+    labels = torch.tensor([False, True])
 
-    torch.testing.assert_close(value, expected)
+    torch.testing.assert_close(loss(_features(), labels), loss(_features(), labels.long()))
 
 
 def test_contrastive_loss_only_checks_the_first_batch() -> None:
