@@ -206,6 +206,12 @@ def _create_minibatch(sentence_feature: dict[str, Any], begin: int, end: int) ->
             result[key] = int(mb_seq_lens.max().item())
         elif key == "seq_idx":
             result[key] = value[..., token_begin:token_end] - begin
+        elif key == "prompt_length" and isinstance(value, torch.Tensor) and value.reshape(-1).numel() == num_seqs:
+            # Per-row lengths must follow the sequences into the mini-batch. A shared length is an
+            # int and is copied whole below. This has to run before the token-axis heuristic: a
+            # batch of one-token rows has num_seqs == total_tokens, so the length tensor would
+            # otherwise be sliced as if it were token ids.
+            result[key] = value.reshape(-1)[begin:end]
         elif isinstance(value, torch.Tensor) and value.ndim >= 1 and value.shape[-1] == total_tokens:
             # Heuristic: tensors whose last dimension matches the total token count are assumed
             # to be token-level (e.g. input_ids, position_ids). This covers all known keys from
