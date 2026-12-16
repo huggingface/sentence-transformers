@@ -7,7 +7,7 @@ import os
 import tempfile
 from contextlib import contextmanager
 from copy import deepcopy
-from unittest.mock import PropertyMock, patch
+from unittest.mock import Mock, PropertyMock, patch
 
 import numpy as np
 import pytest
@@ -201,35 +201,40 @@ def test_training_duration(word_embeddings_model, tmp_path, monkeypatch) -> None
     }
 
 
-def test_load_best_model_at_end_reports_best_checkpoint_metrics(word_embeddings_model, tmp_path) -> None:
-    """With ``load_best_model_at_end``, the model card must report the evaluation results of the restored
-    checkpoint, not those of the last evaluation."""
-
+@pytest.mark.parametrize(
+    ("load_best", "load_fails", "expected_step", "expected_score"),
+    [
+        pytest.param(True, False, 2, 0.9, id="best-checkpoint-restored"),
+        pytest.param(True, True, None, 0.5, id="checkpoint-load-failed"),
+        pytest.param(False, False, None, 0.5, id="restoration-disabled"),
+    ],
+)
+def test_load_best_model_at_end_card_metrics(
+    word_embeddings_model, tmp_path, monkeypatch, load_best, load_fails, expected_step, expected_score
+) -> None:
     class ScriptedEvaluator(BaseEvaluator):
-        def __init__(self, scores: list[float]) -> None:
+        def __init__(self) -> None:
             super().__init__()
-            self.name = "dev"
             self.primary_metric = "score"
-            self.scores = iter(scores)
 
         def evaluate(self, model, output_path=None, epoch=-1, steps=-1) -> dict[str, float]:
-            return {"score": next(self.scores)}
+            return {"score": {1: 0.6, 2: 0.9, 3: 0.5}[steps]}
 
     model = word_embeddings_model.requires_grad_(True)
     dataset = Dataset.from_dict({"left": ["hello", "world"], "right": ["world", "hello"], "label": [0.2, 0.8]})
-    evaluator = ScriptedEvaluator([0.9, 0.5])
+    evaluator = ScriptedEvaluator()
     trainer = SentenceTransformerTrainer(
         model=model,
         args=SentenceTransformerTrainingArguments(
             output_dir=str(tmp_path),
-            max_steps=2,
+            max_steps=3,
             per_device_train_batch_size=1,
             eval_strategy="steps",
             eval_steps=1,
             save_strategy="steps",
             save_steps=1,
-            load_best_model_at_end=True,
-            metric_for_best_model="eval_dev_score",
+            load_best_model_at_end=load_best,
+            metric_for_best_model="eval_score",
             disable_tqdm=True,
             use_cpu=True,
             report_to=[],
@@ -237,14 +242,15 @@ def test_load_best_model_at_end_reports_best_checkpoint_metrics(word_embeddings_
         train_dataset=dataset,
         evaluator=evaluator,
     )
+    if load_fails:
+        monkeypatch.setattr(trainer, "_load_from_checkpoint", Mock(side_effect=OSError("Could not read checkpoint")))
     trainer.train()
 
-    assert trainer.state.best_model_checkpoint.endswith("checkpoint-1")
-    assert model.model_card_data.eval_results_dict[evaluator] == {"dev_score": 0.9}
+    assert model.model_card_data.best_model_step == expected_step
+    assert model.model_card_data.eval_results_dict[evaluator] == {"score": expected_score}
     model_card = generate_model_card(model)
     metrics_section = model_card[model_card.index("### Metrics") : model_card.index("## Training Details")]
-    assert "**0.9**" in metrics_section
-    assert "0.5" not in metrics_section
+    assert f"**{expected_score}**" in metrics_section
 
 
 def _make_pil_image(width: int = 64, height: int = 64) -> PILModule.Image:

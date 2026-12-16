@@ -183,17 +183,24 @@ class BaseModelCardCallback(TrainerCallback):
             "push_to_hub_token",
         }
         args_dict = args.to_dict()
-        model.model_card_data.all_hyperparameters = {
-            key: value for key, value in args_dict.items() if key not in ignore_keys
-        }
-        model.model_card_data.non_default_hyperparameters = {
+        card_data = model.model_card_data
+        card_data.all_hyperparameters = {key: value for key, value in args_dict.items() if key not in ignore_keys}
+        card_data.non_default_hyperparameters = {
             key: value
             for key, value in args_dict.items()
             if key not in ignore_keys and key in self.default_args_dict and value != self.default_args_dict[key]
         }
-        model.model_card_data._training_start_time = perf_counter()
-        model.model_card_data._training_end_time = None
-        model.model_card_data.evaluation_duration = 0.0
+        card_data._training_start_time = perf_counter()
+        card_data._training_end_time = None
+        card_data.evaluation_duration = 0.0
+        card_data.best_model_step = None
+        card_data._best_eval_results = {} if args.load_best_model_at_end else None
+
+    def on_save(
+        self, args: BaseTrainingArguments, state: TrainerState, control: TrainerControl, model: BaseModel, **kwargs
+    ) -> None:
+        if args.load_best_model_at_end and state.global_step == state.best_global_step:
+            model.model_card_data._best_eval_results = copy(model.model_card_data.eval_results_dict)
 
     def on_train_end(
         self, args: BaseTrainingArguments, state: TrainerState, control: TrainerControl, model: BaseModel, **kwargs
@@ -275,7 +282,7 @@ IGNORED_FIELDS = [
     "model",
     "trainer",
     "eval_results_dict",
-    "_eval_results_per_step",
+    "_best_eval_results",
     "save_dir",
     "usage_examples_display",
     "_asset_cache",
@@ -400,9 +407,7 @@ class BaseModelCardData(CardData):
     non_default_hyperparameters: dict[str, Any] = field(default_factory=dict, init=False)
     all_hyperparameters: dict[str, Any] = field(default_factory=dict, init=False)
     eval_results_dict: dict[BaseEvaluator, dict[str, Any]] | None = field(default_factory=dict, init=False)
-    _eval_results_per_step: dict[int, dict[BaseEvaluator, dict[str, Any]]] = field(
-        default_factory=dict, init=False, repr=False
-    )
+    _best_eval_results: dict[BaseEvaluator, dict[str, Any]] | None = field(default=None, init=False, repr=False)
     training_logs: list[dict[str, float]] = field(default_factory=list, init=False)
     widget: list[dict[str, str]] = field(default_factory=list, init=False)
     usage_examples: list | None = field(default=None, init=False)
@@ -532,8 +537,9 @@ class BaseModelCardData(CardData):
 
     def set_best_model_step(self, step: int) -> None:
         self.best_model_step = step
-        # The model now holds the weights of this step, so report its evaluation results instead of the last ones
-        self.eval_results_dict.update(self._eval_results_per_step.get(step, {}))
+        if self._best_eval_results is not None:
+            self.eval_results_dict = self._best_eval_results
+            self._best_eval_results = None
 
     def set_widget_examples(self, dataset: Dataset | DatasetDict) -> None:
         if isinstance(dataset, (IterableDataset, IterableDatasetDict)):
@@ -955,8 +961,6 @@ class BaseModelCardData(CardData):
         from sentence_transformers.base.evaluation import SequentialEvaluator
 
         self.eval_results_dict[evaluator] = copy(metrics)
-        # Kept per step, so that loading the best checkpoint can restore the results that describe it
-        self._eval_results_per_step.setdefault(step, {})[evaluator] = self.eval_results_dict[evaluator]
 
         # If the evaluator has a primary metric and we have a trainer, then add the primary metric to the training logs
         if hasattr(evaluator, "primary_metric") and (primary_metrics := evaluator.primary_metric):
