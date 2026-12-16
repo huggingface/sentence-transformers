@@ -101,23 +101,25 @@ Output keys: `eval_{name}_spearman`, `eval_{name}_pearson`.
 
 ## Writing `metric_for_best_model`
 
-Run the evaluator once before reading `primary_metric`. During evaluation, `CrossEncoderClassificationEvaluator` selects the metric based on `model.num_labels`, and named evaluators add their name to the metric key.
+Run the baseline evaluation before reading `primary_metric`. This is when named evaluators add their name to the key and `CrossEncoderClassificationEvaluator` chooses a metric based on `model.num_labels`.
 
 ```python
 evaluator(model)
-metric_for_best_model = f"eval_{evaluator.primary_metric}"
+metric_for_best_model = evaluator.primary_metric
 ```
 
-Common values:
-- `eval_NanoBEIR_R100_mean_ndcg@10`: `CrossEncoderNanoBEIREvaluator` default
-- `eval_{name}_ndcg@10`: `CrossEncoderRerankingEvaluator`
-- `eval_{name}_average_precision`: `CrossEncoderClassificationEvaluator` (binary, `num_labels=1`)
-- `eval_{name}_f1_macro`: `CrossEncoderClassificationEvaluator` (multi-class, `num_labels>=2`)
-- `eval_{name}_spearman`: `CrossEncoderCorrelationEvaluator`
+The trainer adds `eval_` if the key does not already start with it.
+
+| Evaluator | `primary_metric` after evaluation | Key logged by the trainer |
+|---|---|---|
+| NanoBEIR (default settings) | `NanoBEIR_R100_mean_ndcg@10` | `eval_NanoBEIR_R100_mean_ndcg@10` |
+| Reranking (`name="my-rerank"`) | `my-rerank_ndcg@10` | `eval_my-rerank_ndcg@10` |
+| Binary classification (unnamed) | `average_precision` | `eval_average_precision` |
+| Multi-class classification (`name="nli-dev"`) | `nli-dev_f1_macro` | `eval_nli-dev_f1_macro` |
+| Correlation (`name="stsb-dev"`) | `stsb-dev_spearman` | `eval_stsb-dev_spearman` |
 
 ## Gotchas
 
-- **Always run `evaluator(model)` once before training**: pre-training baseline. Tiny post-training delta means the loss/data/base is wrong.
 - `CrossEncoderClassificationEvaluator` accepts both `num_labels=1` (binary, primary `average_precision`) and `num_labels>=2` (multi-class, primary `f1_macro`). `CrossEncoderCorrelationEvaluator` requires `num_labels=1`.
 - The default `dataset_names=None` excludes `arguana` and `touche2020` (Argument-Retrieval task differs from the rest). Pass `dataset_names=list(DATASET_NAME_TO_HUMAN_READABLE)` from `sentence_transformers.cross_encoder.evaluation.nano_beir` to actually run all 13.
 - Subset NanoBEIR datasets during training (3-4) to keep eval cheap. Run the broader set post-training.
