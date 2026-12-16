@@ -450,15 +450,13 @@ class TestSaveToHubArgsDecorator:
         assert kwargs == {"repo_id": "new"}
 
     def test_positional_args_adjusted(self):
-        """When >= 2 positional args are passed, a None is inserted at position 2 for the `token` arg."""
-
         @save_to_hub_args_decorator
-        def func(self, *args, **kwargs):
-            return args, kwargs
+        def func(self, repo_id, organization=None, token=None, private=None):
+            return repo_id, organization, token, private
 
-        args, _ = func(None, "repo", "org")
-        # Original (repo, org) → (repo, org, None)
-        assert args == ("repo", "org", None)
+        assert func(None, "repo", "org", True) == ("repo", "org", None, True)
+        assert func(None, "repo", "org", token="abc", private=True) == ("repo", "org", "abc", True)
+        assert func(None, "repo", "org", True, token="abc") == ("repo", "org", "abc", True)
 
     def test_single_positional_arg_unchanged(self):
         @save_to_hub_args_decorator
