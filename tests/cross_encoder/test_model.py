@@ -172,6 +172,15 @@ def test_rank_rejects_a_single_input_as_documents(reranker_bert_tiny_model: Cros
         reranker_bert_tiny_model.rank("A man is eating pasta.", documents)
 
 
+def test_rank_returns_scored_documents_for_reordered_series(reranker_bert_tiny_model: CrossEncoder) -> None:
+    pd = pytest.importorskip("pandas")
+    documents = pd.Series(["A monkey is playing drums.", "A man is eating food."], index=[1, 0])
+    ranks = reranker_bert_tiny_model.rank("A man is eating pasta.", documents, return_documents=True)
+    assert len(ranks) == len(documents)
+    for rank in ranks:
+        assert rank["text"] == documents.iloc[rank["corpus_id"]]
+
+
 def test_rank_rejects_negative_top_k(reranker_bert_tiny_model: CrossEncoder) -> None:
     with pytest.raises(ValueError, match="top_k"):
         reranker_bert_tiny_model.rank(

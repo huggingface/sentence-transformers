@@ -846,7 +846,7 @@ class CrossEncoder(BaseModel, FitMixin):
         for i, score in enumerate(scores):
             results.append({"corpus_id": i, "score": score})
             if return_documents:
-                results[-1].update({"text": documents[i]})
+                results[-1].update({"text": query_doc_pairs[i][1]})
 
         results = sorted(results, key=lambda x: x["score"], reverse=True)
         return results[:top_k]
