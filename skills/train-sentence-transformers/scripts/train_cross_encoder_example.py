@@ -178,9 +178,8 @@ def main() -> None:
     evaluator = CrossEncoderNanoBEIREvaluator(dataset_names=["msmarco", "nfcorpus", "nq"])
     logging.info("Baseline evaluation:")
     with autocast_ctx():
-        # Must run before deriving metric_key: evaluator(model) mutates primary_metric to add the name_ prefix.
-        baseline_eval = evaluator(model)[evaluator.primary_metric]
-    metric_key = f"eval_{evaluator.primary_metric}"
+        baseline_results = evaluator(model)
+    baseline_eval = baseline_results[evaluator.primary_metric]
 
     args = CrossEncoderTrainingArguments(
         output_dir=OUTPUT_DIR,
@@ -201,7 +200,7 @@ def main() -> None:
         logging_steps=0.01,
         logging_first_step=True,
         load_best_model_at_end=True,
-        metric_for_best_model=metric_key,
+        metric_for_best_model=evaluator.primary_metric,
         greater_is_better=True,
         report_to="none" if SMOKE_TEST else "trackio",
         run_name=RUN_NAME,
