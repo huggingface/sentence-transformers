@@ -67,7 +67,7 @@ Output key: `eval_{name}_ndcg@10`, `eval_{name}_map`, `eval_{name}_mrr@10`.
 
 Works for both binary (`num_labels=1`) and multi-class (`num_labels>=2`) cross-encoders. Branches internally:
 - `num_labels=1`: binary mode. Sweeps thresholds to report accuracy, F1, precision, recall, and **average_precision** (primary).
-- `num_labels>=2`: multi-class mode (e.g. NLI: entailment / neutral / contradiction). Reports **f1_macro** (primary), f1_micro, f1_weighted, and per-class precision / recall.
+- `num_labels>=2`: multi-class mode (e.g. NLI: entailment / neutral / contradiction). Reports **f1_macro** (primary), f1_micro, and f1_weighted.
 
 ```python
 from sentence_transformers.cross_encoder.evaluation import CrossEncoderClassificationEvaluator
@@ -101,7 +101,14 @@ Output keys: `eval_{name}_spearman`, `eval_{name}_pearson`.
 
 ## Writing `metric_for_best_model`
 
-Pattern: `f"eval_{evaluator.primary_metric}"`. Inspect after construction: `print(evaluator.primary_metric)`. Common values:
+Run the evaluator once before reading `primary_metric`. During evaluation, `CrossEncoderClassificationEvaluator` selects the metric based on `model.num_labels`, and named evaluators add their name to the metric key.
+
+```python
+evaluator(model)
+metric_for_best_model = f"eval_{evaluator.primary_metric}"
+```
+
+Common values:
 - `eval_NanoBEIR_R100_mean_ndcg@10`: `CrossEncoderNanoBEIREvaluator` default
 - `eval_{name}_ndcg@10`: `CrossEncoderRerankingEvaluator`
 - `eval_{name}_average_precision`: `CrossEncoderClassificationEvaluator` (binary, `num_labels=1`)
