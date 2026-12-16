@@ -36,6 +36,43 @@ def _reciprocal_rank(y_true: list[int] | np.ndarray, y_score: list[float] | np.n
     return rr_score
 
 
+def _tie_averaged_dcg(y_true: list[int] | np.ndarray, y_score: list[float] | np.ndarray, k: int) -> float:
+    """Compute DCG at k for one query, averaging over tied scores.
+
+    Returns the same value as :func:`sklearn.metrics.dcg_score` called on a single query (except that unsigned
+    integer and ``int64`` minimum scores are ranked directly rather than via negation, avoiding sklearn's
+    negation wraparound/overflow), without per-call input validation. Inputs that this shortcut does not cover
+    fall back to sklearn unchanged.
+    """
+    gains = np.asarray(y_true)
+    scores = np.asarray(y_score)
+    if (
+        gains.ndim != 1
+        or scores.ndim != 1
+        or len(gains) != len(scores)
+        or len(gains) < 2
+        or gains.dtype.kind not in "biuf"
+        or scores.dtype.kind not in "iuf"
+        or not isinstance(k, (int, np.integer))
+        or isinstance(k, bool)
+        or k < 1
+        or not np.isfinite(scores).all()
+        or (gains.dtype.kind == "f" and not np.isfinite(gains).all())
+    ):
+        return dcg_score([y_true], [y_score], k=k)
+
+    discount = 1 / (np.log(np.arange(len(gains)) + 2) / np.log(2))
+    discount[k:] = 0
+    discount_cumsum = np.cumsum(discount)
+
+    # Every group of tied scores gets the mean gain of its members, spread over the ranks that the group occupies.
+    _, group_ids, group_sizes = np.unique(scores, return_inverse=True, return_counts=True)
+    group_gains = (np.bincount(group_ids, weights=gains) / group_sizes)[::-1]
+    group_ends = np.cumsum(group_sizes[::-1]) - 1
+    group_discounts = np.diff(discount_cumsum[group_ends], prepend=0.0)
+    return float((group_gains * group_discounts).sum())
+
+
 def _binary_ndcg(
     y_true: list[int] | np.ndarray,
     y_score: list[float] | np.ndarray,
@@ -62,6 +99,6 @@ def _binary_ndcg(
     if num_retrieved_positives == 0 or k == 0:
         return 0.0
     num_positives = max(num_positives or 0, num_retrieved_positives)
-    dcg = dcg_score([y_true], [y_score], k=k) if len(y_true) > 1 else y_true[0]
+    dcg = _tie_averaged_dcg(y_true, y_score, k) if len(y_true) > 1 else y_true[0]
     ideal_dcg = np.sum(1 / np.log2(np.arange(2, min(num_positives, k) + 2)))
     return dcg / ideal_dcg

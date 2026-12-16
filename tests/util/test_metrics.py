@@ -4,9 +4,9 @@ from math import log2
 
 import numpy as np
 import pytest
-from sklearn.metrics import ndcg_score
+from sklearn.metrics import dcg_score, ndcg_score
 
-from sentence_transformers.util.metrics import _binary_ndcg, _reciprocal_rank
+from sentence_transformers.util.metrics import _binary_ndcg, _reciprocal_rank, _tie_averaged_dcg
 
 
 @pytest.mark.parametrize("as_array", [False, True])
@@ -66,3 +66,64 @@ def test_binary_ndcg_matches_sklearn(labels, scores, k):
 )
 def test_binary_ndcg(labels, scores, k, num_positives, expected):
     assert _binary_ndcg(labels, scores, k=k, num_positives=num_positives) == pytest.approx(expected)
+
+
+@pytest.mark.parametrize("score_dtype", [np.float16, np.float32, np.float64, np.int64])
+@pytest.mark.parametrize("as_list", [False, True])
+def test_tie_averaged_dcg_matches_sklearn_exactly(score_dtype, as_list):
+    rng = np.random.default_rng(0)
+    for _ in range(200):
+        num_docs = int(rng.integers(2, 40))
+        labels = (rng.random(num_docs) < 0.2).astype(int)
+        # Rounded scores produce plenty of ties, including ties that straddle the cutoff
+        scores = np.round(rng.normal(size=num_docs) * 3).astype(score_dtype)
+        k = int(rng.integers(1, num_docs + 5))
+        expected = dcg_score([labels], [scores], k=k)
+        if as_list:
+            actual = _tie_averaged_dcg(labels.tolist(), scores.tolist(), k)
+        else:
+            actual = _tie_averaged_dcg(labels, scores, k)
+        assert actual == expected
+
+
+@pytest.mark.parametrize("label_dtype", [bool, np.int32, np.uint8, np.float32, np.float64])
+def test_tie_averaged_dcg_unsigned_and_extremal_scores(label_dtype):
+    labels = np.array([1, 0, 1, 0, 0], dtype=label_dtype)
+    uint8_scores = np.array([0, 2, 1, 2, 0], dtype=np.uint8)
+    int64_min_scores = np.array([np.iinfo(np.int64).min, 0, np.iinfo(np.int64).min, 5, 5], dtype=np.int64)
+    for k in (1, 3, 5, 10):
+        assert _tie_averaged_dcg(labels, uint8_scores, k) == dcg_score([labels], [uint8_scores.astype(np.int64)], k=k)
+        assert _tie_averaged_dcg(labels, int64_min_scores, k) == dcg_score(
+            [labels], [int64_min_scores.astype(np.float64)], k=k
+        )
+
+
+def test_tie_averaged_dcg_graded_labels_match_sklearn():
+    labels = np.array([3.0, 0.0, 2.0, 2.0, 1.0, 0.0])
+    scores = np.array([0.5, 0.5, 0.2, 0.9, 0.2, 0.9])
+    for k in (1, 3, 6, 10):
+        assert _tie_averaged_dcg(labels, scores, k) == dcg_score([labels], [scores], k=k)
+
+
+@pytest.mark.parametrize("bad_score", [np.nan, np.inf, -np.inf])
+def test_tie_averaged_dcg_keeps_sklearn_score_validation(bad_score):
+    with pytest.raises(ValueError):
+        _tie_averaged_dcg([1, 0, 1], [0.5, bad_score, 0.1], 3)
+    with pytest.raises(ValueError):
+        _binary_ndcg([1, 0, 1], [0.5, bad_score, 0.1], k=3)
+
+
+@pytest.mark.parametrize("bad_labels", [[1.0, np.nan, 0.0], [1.0, np.inf, 0.0]])
+def test_tie_averaged_dcg_keeps_sklearn_label_validation(bad_labels):
+    with pytest.raises(ValueError):
+        _tie_averaged_dcg(bad_labels, [0.5, 0.4, 0.1], 3)
+
+
+def test_tie_averaged_dcg_keeps_sklearn_shape_and_k_fallbacks():
+    with pytest.raises(ValueError):
+        _tie_averaged_dcg([1, 0, 1], [0.5, 0.1], 3)
+    with pytest.raises(ValueError):
+        _tie_averaged_dcg([1], [0.5], 1)
+    with pytest.raises(ValueError):
+        _tie_averaged_dcg([1, 0, 1], [0.5, 0.2, 0.8], 0)
+    assert _tie_averaged_dcg([1, 0, 1], [0.5, 0.2, 0.8], None) == dcg_score([[1, 0, 1]], [[0.5, 0.2, 0.8]], k=None)
