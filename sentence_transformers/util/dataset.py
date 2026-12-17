@@ -228,9 +228,12 @@ def _resolve_ids_batch(
         values = batch[keep_col]
         if len(values) > 0 and _is_string_encoded_list(values[0]):
             values = _parse_string_encoded_lists(values, keep_col)
-        # Sized but not a string covers lists as well as the arrays a formatted label column holds.
-        is_row_sequence = len(values) > 0 and not isinstance(values[0], (str, bytes)) and hasattr(values[0], "__len__")
-        if max_list_length is not None and is_row_sequence:
+        # For arrays and tensors, ndim distinguishes score lists from scalar labels.
+        if (
+            max_list_length is not None
+            and len(values) > 0
+            and (isinstance(values[0], (list, tuple)) or getattr(values[0], "ndim", 0) > 0)
+        ):
             values = [row[:max_list_length] for row in values]
         _add_output_column(resolved, keep_col, values)
 
