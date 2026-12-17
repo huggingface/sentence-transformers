@@ -88,7 +88,7 @@ def backend_should_export(
     )
     glob_pattern = f"{subfolder}/**/{target_file_glob}" if subfolder else f"**/{target_file_glob}"
 
-    # Get the list of files in the model directory that match the target file name
+    remote_pattern = f"{subfolder}/{target_file_glob}" if subfolder else target_file_glob  # fnmatch * also matches /
     if is_local:
         model_file_names = [path.relative_to(load_path).as_posix() for path in load_path.glob(glob_pattern)]
     else:
@@ -100,7 +100,7 @@ def backend_should_export(
             revision=getattr(revision, "resolved", revision),
             token=model_kwargs.get("token", None),
         )
-        model_file_names = [fname for fname in all_files if fnmatch(fname, glob_pattern)]
+        model_file_names = [fname for fname in all_files if fnmatch(fname, remote_pattern)]
 
     # First check if the expected file exists in the root of the model directory
     # If it doesn't, check if it exists in the backend subfolder.
