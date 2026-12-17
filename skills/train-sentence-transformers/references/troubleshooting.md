@@ -45,11 +45,11 @@ Common failures in sentence-transformers training, with root causes and fixes. O
 6. Learning rate too low. Default `2e-5` works for encoders. LoRA wants `1e-4+`. Static embeddings want about `2e-1` (much higher than transformers).
 7. Dataset too small for the chosen loss. Contrastive losses need >10k pairs to be meaningful.
 
-## Training hangs at the first eval
+## Trainer initialization fails because evaluation inputs are missing
 
-**Symptom:** training starts, then hangs indefinitely at the first evaluation step.
+**Symptom:** the trainer raises a `ValueError` during initialization when `eval_strategy="steps"` or `"epoch"` is set and both `evaluator` and `eval_dataset` are missing.
 
-**Fix:** you set `eval_strategy="steps"` or `"epoch"` but either didn't pass `eval_dataset` or passed an empty one. Either provide an `eval_dataset` or set `eval_strategy="no"`.
+**Fix:** pass an `evaluator` for task metrics, an `eval_dataset` for evaluation loss, or both. To skip evaluation, set `eval_strategy="no"` and `load_best_model_at_end=False`.
 
 ## Training hangs at startup (multi-GPU)
 
