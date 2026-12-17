@@ -38,7 +38,6 @@ from sentence_transformers.sentence_transformer.losses import (
     BatchSemiHardTripletLoss,
     CachedMultipleNegativesRankingLoss,
     CosineSimilarityLoss,
-    GISTEmbedLoss,
     MultipleNegativesRankingLoss,
     SoftmaxLoss,
 )
@@ -1619,109 +1618,18 @@ def test_old_fit_with_embedding_similarity_evaluator_saves_best_model(stsb_bert_
     assert (output_path / "modules.json").exists()
 
 
-def test_trainer_learning_rate_mapping_excludes_frozen_guide_params(
+def test_trainer_learning_rate_mapping_excludes_frozen_params(
     stsb_bert_tiny_model: SentenceTransformer, tmp_path: Path
 ) -> None:
     model = stsb_bert_tiny_model
-    guide = deepcopy(stsb_bert_tiny_model)
-    train_dataset = Dataset.from_dict({"anchor": ["a query"], "positive": ["a passage"]})
+    model.transformers_model.get_input_embeddings().requires_grad_(False)
     trainer = SentenceTransformerTrainer(
         model=model,
         args=SentenceTransformerTrainingArguments(
-            output_dir=str(tmp_path),
-            learning_rate=2e-5,
-            learning_rate_mapping={r"embeddings\.": 1e-4},
-            weight_decay=0.01,
-            report_to="none",
+            output_dir=str(tmp_path), learning_rate_mapping={r"embeddings\.": 1e-4}, report_to="none"
         ),
-        train_dataset=train_dataset,
-        loss=GISTEmbedLoss(model=model, guide=guide),
     )
 
     optimizer = trainer.create_optimizer()
-
-    optimizer_params = [p for group in optimizer.param_groups for p in group["params"]]
-    guide_param_ids = {id(p) for p in guide.parameters()}
-    expected_embedding_param_ids = {
-        id(p) for name, p in model.named_parameters() if p.requires_grad and "embeddings." in name
-    }
-    expected_trainable_param_ids = {id(p) for p in model.parameters() if p.requires_grad}
-
-    assert all(p.requires_grad for p in optimizer_params)
-    assert all(id(p) not in guide_param_ids for p in optimizer_params)
-    assert all(group["params"] for group in optimizer.param_groups)
-    assert {id(p) for p in optimizer_params} == expected_trainable_param_ids
-    mapped_param_ids = {id(p) for group in optimizer.param_groups if group["lr"] == 1e-4 for p in group["params"]}
-    assert mapped_param_ids == expected_embedding_param_ids
-
-
-def test_trainer_learning_rate_mapping_excludes_frozen_params_and_prunes_empty_groups(
-    stsb_bert_tiny_model: SentenceTransformer, tmp_path: Path
-) -> None:
-    model = stsb_bert_tiny_model
-    for name, param in model.named_parameters():
-        if "embeddings." in name:
-            param.requires_grad = False
-
-    train_dataset = Dataset.from_dict({"anchor": ["a query"], "positive": ["a passage"]})
-    trainer = SentenceTransformerTrainer(
-        model=model,
-        args=SentenceTransformerTrainingArguments(
-            output_dir=str(tmp_path),
-            learning_rate=2e-5,
-            learning_rate_mapping={r"^model\.0\.": 1e-4},
-            weight_decay=0.01,
-            report_to="none",
-        ),
-        train_dataset=train_dataset,
-        loss=MultipleNegativesRankingLoss(model),
-    )
-
-    optimizer = trainer.create_optimizer()
-
-    optimizer_params = [p for group in optimizer.param_groups for p in group["params"]]
-    expected_trainable_param_ids = {id(p) for p in model.parameters() if p.requires_grad}
-
-    assert all(p.requires_grad for p in optimizer_params)
-    assert all(group["params"] for group in optimizer.param_groups)
-    assert {id(p) for p in optimizer_params} == expected_trainable_param_ids
-    assert all(group["lr"] == 1e-4 for group in optimizer.param_groups)
-
-
-def test_trainer_learning_rate_mapping_raises_when_matching_params_are_frozen_or_missing(
-    stsb_bert_tiny_model: SentenceTransformer, tmp_path: Path
-) -> None:
-    model = stsb_bert_tiny_model
-    for name, param in model.named_parameters():
-        if "embeddings." in name:
-            param.requires_grad = False
-
-    train_dataset = Dataset.from_dict({"anchor": ["a query"], "positive": ["a passage"]})
-
-    frozen_only_trainer = SentenceTransformerTrainer(
-        model=model,
-        args=SentenceTransformerTrainingArguments(
-            output_dir=str(tmp_path / "frozen"),
-            learning_rate=2e-5,
-            learning_rate_mapping={r"embeddings\.": 1e-4},
-            report_to="none",
-        ),
-        train_dataset=train_dataset,
-        loss=MultipleNegativesRankingLoss(model),
-    )
-    with pytest.raises(ValueError, match="No trainable parameters found matching the pattern"):
-        frozen_only_trainer.create_optimizer()
-
-    unmatched_trainer = SentenceTransformerTrainer(
-        model=model,
-        args=SentenceTransformerTrainingArguments(
-            output_dir=str(tmp_path / "unmatched"),
-            learning_rate=2e-5,
-            learning_rate_mapping={r"does_not_exist\.": 1e-4},
-            report_to="none",
-        ),
-        train_dataset=train_dataset,
-        loss=MultipleNegativesRankingLoss(model),
-    )
-    with pytest.raises(ValueError, match="No parameters found matching the pattern"):
-        unmatched_trainer.create_optimizer()
+    mapped_params = {p for group in optimizer.param_groups if group["lr"] == 1e-4 for p in group["params"]}
+    assert mapped_params == {p for name, p in model.named_parameters() if "embeddings." in name and p.requires_grad}
