@@ -4,7 +4,7 @@ Run training on Hugging Face's managed GPUs without provisioning any local infra
 
 ## Prerequisites
 
-- Hugging Face account with a **Pro, Team, or Enterprise** plan. Jobs are paid.
+- Hugging Face account or organization with a positive [credit balance](https://huggingface.co/settings/billing) (monthly compute credits included with PRO, Team, or Enterprise plans count toward it). See [Jobs pricing](https://huggingface.co/docs/hub/jobs-pricing) or run `hf jobs hardware` for current rates and availability.
 - `HF_TOKEN` with **write** permission. Log in once locally with `hf auth login` (from the `hf` CLI).
 - Access to the `hf_jobs()` MCP tool, or the `hf` CLI (`curl -LsSf https://hf.co/cli/install.sh | bash -s`).
 
@@ -43,21 +43,23 @@ hf_jobs("uv", {
 })
 ```
 
-Local file paths (`./train.py`, `/path/to/train.py`) **do not work**. Jobs run in isolated containers without access to your filesystem.
+Local file paths (`./train.py`, `/path/to/train.py`) **do not work via MCP** because the remote MCP server cannot read your local filesystem (pass the inline script or a URL instead). The CLI below does accept local script paths directly.
 
 ### 3. CLI
 
 ```bash
 hf jobs uv run \
-    --flavor a10g-large \
+    --flavor a10g-small \
     --timeout 3h \
     --secrets HF_TOKEN \
-    "https://huggingface.co/USERNAME/scripts/resolve/main/train.py"
+    -- ./train.py
 ```
+
+The CLI accepts either a local PEP 723 script path (staged automatically) or a URL, and streams logs by default (pass `--detach` to return immediately).
 
 Syntax gotchas:
 - Command order is `hf jobs uv run`, **not** `hf jobs run uv`.
-- Flags (`--flavor`, `--timeout`, `--secrets`) go **before** the script URL.
+- Flags (`--flavor`, `--timeout`, `--secrets`) go **before** the script path or URL; keep `--` before the script (or before script arguments) so `hf jobs uv run` doesn't consume colliding script flags like `--timeout`.
 - `--secrets` (plural), not `--secret`.
 
 ## Required script modifications for Jobs
@@ -111,7 +113,7 @@ Default is **30 minutes**, which is too short for almost any real training. Set 
 
 Rule: **estimated training time × 1.3**. The extra buffer covers model loading, dataset caching, checkpoint saving, and Hub push.
 
-On timeout, the container is killed immediately. Only data on the Hub (`hub_strategy="every_save"` saves you here) or in persistent volumes survives.
+On timeout, the container is killed immediately. Only data pushed to the Hub (`hub_strategy="every_save"` saves you here) or written to a mounted [Storage Bucket](https://huggingface.co/docs/hub/storage-buckets) survives.
 
 ## Dataset caching
 
@@ -119,7 +121,7 @@ Hugging Face datasets are cached at `~/.cache/huggingface/datasets` by default. 
 
 For large datasets (>5 GB), this matters. Options:
 
-- **Persistent `/data` volume** (Jobs feature, check current documentation): set `HF_DATASETS_CACHE=/data/datasets` so caches persist across jobs.
+- **Mount the dataset or a Storage Bucket as a volume** (see [Jobs volumes](https://huggingface.co/docs/hub/jobs-configuration#volumes)): `-v hf://datasets/ORG/DATASET:/data` mounts Hub files lazily read-only without copying them to ephemeral disk, and `-v hf://buckets/USERNAME/MY-BUCKET:/cache` provides persistent read-write storage across runs (e.g. `HF_DATASETS_CACHE=/cache/datasets`).
 - **Pre-cache locally, push to Hub**: if the dataset is on Hub already, nothing to do. If it's local-only, `dataset.push_to_hub(...)` once so subsequent jobs load from Hub.
 
 ## Monitoring a running job
@@ -156,7 +158,7 @@ Fix: always set `push_to_hub=True` + `hub_model_id=...` + `secrets={"HF_TOKEN": 
 
 ### OOM on first step
 
-Flavor too small. Move up one tier (see `hardware_guide.md`).
+GPU VRAM too small. Move up to a flavor with more **GPU VRAM** — note that `t4-small`/`t4-medium` (both 16 GB) and `a10g-small`/`a10g-large` (both 24 GB) differ in host CPU/RAM/disk, not VRAM (see `hardware_guide.md`).
 
 ### Training starts but eval hangs forever
 
@@ -164,7 +166,7 @@ Flavor too small. Move up one tier (see `hardware_guide.md`).
 
 ### Dataset download times out
 
-Large dataset or slow cold-cache. Increase `timeout` or pre-cache to a persistent volume.
+Large dataset or slow cold-cache. Increase `timeout`, mount the Hub dataset read-only (`-v hf://datasets/...:/data`), or mount a [Storage Bucket](https://huggingface.co/docs/hub/storage-buckets) cache volume.
 
 ### `CachedMultipleNegativesRankingLoss` + `gradient_checkpointing=True` crash
 

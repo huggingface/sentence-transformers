@@ -79,27 +79,14 @@ bf16 is more numerically stable and almost always preferred when available.
 
 ## Hugging Face Jobs flavor guide
 
-Hugging Face Jobs requires a Pro/Team/Enterprise plan. Pricing is approximate and subject to change. See the [Jobs pricing page](https://huggingface.co/docs/huggingface_hub/guides/jobs).
+Hugging Face Jobs is available to any user or organization with a positive [credit balance](https://huggingface.co/settings/billing) (monthly compute credits included with PRO, Team, or Enterprise plans count toward it). Run `hf jobs hardware` for current flavors, GPU VRAM, host RAM, hourly rates, and live availability, or see the [Jobs pricing page](https://huggingface.co/docs/hub/jobs-pricing).
 
-| Flavor | Memory | Typical use | Est. $/hr |
-|---|---|---|---|
-| `cpu-basic` | ~2 GB | Dataset prep, validation, hard-neg mining (small) | <$0.10 |
-| `cpu-upgrade` | ~4 GB | Same, slightly bigger | $0.10 |
-| `t4-small` | 16 GB | Demos, MiniLM/DistilBERT with small batches | ~$0.75 |
-| `t4-medium` | 16 GB | MiniLM / DistilBERT with larger batch | ~$1.50 |
-| `l4x1` | 24 GB | BERT-base, MPNet, ModernBERT-base | ~$2.50 |
-| `a10g-small` | 24 GB | BERT-base to BERT-large | ~$3.50 |
-| `a10g-large` | 48 GB | ModernBERT-large, Qwen3-0.6B | ~$5.00 |
-| `a10g-largex2` | 96 GB (2× 48GB) | Mid-size multi-GPU | ~$10 |
-| `a100-large` | 80 GB | Large models or big contrastive batches | ~$10-12 |
-| `h100` | 80 GB | Biggest single-GPU | ~$12 |
-| `h100x8` | 640 GB | LLM-scale distributed | ~$96 |
+When sizing or stepping up after a GPU OOM, check the **accelerator VRAM** column in `hf jobs hardware`, not just the flavor name — `t4-small`/`t4-medium` (both 16 GB) and `a10g-small`/`a10g-large` (both 24 GB) differ in host CPU/RAM/disk, not GPU VRAM.
 
-Defaults by base model:
-- MiniLM / DistilBERT -> `t4-small`
-- BERT-base / MPNet / ModernBERT-base -> `a10g-small` or `l4x1`
-- BERT-large / ModernBERT-large -> `a10g-large`
-- Qwen3-0.6B decoder base -> `a10g-large`
-- 1B+ decoder bases with LoRA -> `a10g-large` or `a100-large`
+Typical starting tiers by base model:
+- MiniLM / DistilBERT -> 16 GB (`t4-small`)
+- BERT-base / MPNet / ModernBERT-base / ModernBERT-large / Qwen3-0.6B -> 24 GB (`l4x1` or `a10g-small`; `a10g-large` for extra host RAM, or 48 GB `l40sx1` if VRAM-bound)
+- 1B+ decoder bases with LoRA or large contrastive batches -> 48–96 GB (`l40sx1`, `a100-large`, or `rtx-pro-6000`)
+- Multi-GPU / larger workloads -> check `hf jobs hardware` (e.g. `a10g-largex2`, `h200`, `h200x8`)
 
-Always start one flavor **smaller** than you think you need: OOM on Jobs is cheap ($0.50-$5 for a failed run). Underprovisioned is better than overprovisioned for the first attempt. When budgeting `timeout`, add **20-30% buffer** for model loading, checkpoint saving, and Hub push.
+Always start one VRAM tier **smaller** than you think you need: Jobs bills by the minute, so a quick OOM fails cheaply. When budgeting `timeout`, add **20-30% buffer** for model loading, checkpoint saving, and Hub push.
