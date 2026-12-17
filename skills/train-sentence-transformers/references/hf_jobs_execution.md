@@ -4,7 +4,7 @@ Run training on Hugging Face's managed GPUs without provisioning any local infra
 
 ## Prerequisites
 
-- Hugging Face account or organization with a positive [credit balance](https://huggingface.co/settings/billing) (monthly compute credits included with PRO, Team, or Enterprise plans count toward it). See [Jobs pricing](https://huggingface.co/docs/hub/jobs-pricing) or run `hf jobs hardware` for current rates and availability.
+- A Hugging Face account or organization with a positive [credit balance](https://huggingface.co/settings/billing). Monthly compute credits from PRO, Team, and Enterprise plans count toward the balance. See [Jobs pricing](https://huggingface.co/docs/hub/jobs-pricing) or run `hf jobs hardware` for current rates and availability.
 - `HF_TOKEN` with **write** permission. Log in once locally with `hf auth login` (from the `hf` CLI).
 - Access to the `hf_jobs()` MCP tool, or the `hf` CLI (`curl -LsSf https://hf.co/cli/install.sh | bash -s`).
 
@@ -43,7 +43,7 @@ hf_jobs("uv", {
 })
 ```
 
-Local file paths (`./train.py`, `/path/to/train.py`) **do not work via MCP** because the remote MCP server cannot read your local filesystem (pass the inline script or a URL instead). The CLI below does accept local script paths directly.
+The remote MCP server cannot read local files. Pass the script inline or by URL, as shown above.
 
 ### 3. CLI
 
@@ -55,11 +55,11 @@ hf jobs uv run \
     -- ./train.py
 ```
 
-The CLI accepts either a local PEP 723 script path (staged automatically) or a URL, and streams logs by default (pass `--detach` to return immediately).
+The CLI stages local PEP 723 scripts automatically and also accepts URLs. It streams logs by default. Pass `--detach` to return immediately instead.
 
 Syntax gotchas:
 - Command order is `hf jobs uv run`, **not** `hf jobs run uv`.
-- Flags (`--flavor`, `--timeout`, `--secrets`) go **before** the script path or URL; keep `--` before the script (or before script arguments) so `hf jobs uv run` doesn't consume colliding script flags like `--timeout`.
+- Put Jobs flags before `--`, followed by the script path or URL and any script arguments.
 - `--secrets` (plural), not `--secret`.
 
 ## Required script modifications for Jobs
@@ -117,12 +117,14 @@ On timeout, the container is killed immediately. Only data pushed to the Hub (`h
 
 ## Dataset caching
 
-Hugging Face datasets are cached at `~/.cache/huggingface/datasets` by default. That's **inside the container**, which is destroyed after the job. Each Jobs run re-downloads the dataset.
+By default, `load_dataset()` caches Hub downloads in `~/.cache/huggingface/hub` and processed datasets in `~/.cache/huggingface/datasets`. Both directories are **inside the job container**. When the job ends, the container is destroyed, so the next run downloads and processes the dataset again.
 
-For large datasets (>5 GB), this matters. Options:
+If your dataset is local-only, upload it once with `dataset.push_to_hub(...)`.
 
-- **Mount the dataset or a Storage Bucket as a volume** (see [Jobs volumes](https://huggingface.co/docs/hub/jobs-configuration#volumes)): `-v hf://datasets/ORG/DATASET:/data` mounts Hub files lazily read-only without copying them to ephemeral disk, and `-v hf://buckets/USERNAME/MY-BUCKET:/cache` provides persistent read-write storage across runs (e.g. `HF_DATASETS_CACHE=/cache/datasets`).
-- **Pre-cache locally, push to Hub**: if the dataset is on Hub already, nothing to do. If it's local-only, `dataset.push_to_hub(...)` once so subsequent jobs load from Hub.
+For large datasets, use [Jobs volumes](https://huggingface.co/docs/hub/jobs-configuration#volumes) to read files on demand or reuse both caches across runs.
+
+- `-v hf://datasets/ORG/DATASET:/data` mounts Hub files lazily and read-only, without copying the entire dataset to ephemeral disk upfront. Access them with `load_dataset("/data", split="train")`.
+- `-v hf://buckets/USERNAME/MY-BUCKET:/cache` provides persistent read-write storage across runs. Set `-e HF_HOME=/cache` to persist both [Hub and Datasets caches](https://huggingface.co/docs/datasets/cache).
 
 ## Monitoring a running job
 
@@ -158,7 +160,7 @@ Fix: always set `push_to_hub=True` + `hub_model_id=...` + `secrets={"HF_TOKEN": 
 
 ### OOM on first step
 
-GPU VRAM too small. Move up to a flavor with more **GPU VRAM** — note that `t4-small`/`t4-medium` (both 16 GB) and `a10g-small`/`a10g-large` (both 24 GB) differ in host CPU/RAM/disk, not VRAM (see `hardware_guide.md`).
+For a GPU OOM, reduce the per-device batch size or choose a [flavor with more VRAM per GPU](hardware_guide.md#hugging-face-jobs-flavor-guide).
 
 ### Training starts but eval hangs forever
 
@@ -166,7 +168,7 @@ GPU VRAM too small. Move up to a flavor with more **GPU VRAM** — note that `t4
 
 ### Dataset download times out
 
-Large dataset or slow cold-cache. Increase `timeout`, mount the Hub dataset read-only (`-v hf://datasets/...:/data`), or mount a [Storage Bucket](https://huggingface.co/docs/hub/storage-buckets) cache volume.
+Increase `timeout` or [mount the dataset or a persistent cache](#dataset-caching).
 
 ### `CachedMultipleNegativesRankingLoss` + `gradient_checkpointing=True` crash
 

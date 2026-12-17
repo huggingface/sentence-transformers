@@ -81,12 +81,10 @@ bf16 is more numerically stable and almost always preferred when available.
 
 Hugging Face Jobs is available to any user or organization with a positive [credit balance](https://huggingface.co/settings/billing) (monthly compute credits included with PRO, Team, or Enterprise plans count toward it). Run `hf jobs hardware` for current flavors, GPU VRAM, host RAM, hourly rates, and live availability, or see the [Jobs pricing page](https://huggingface.co/docs/hub/jobs-pricing).
 
-When sizing or stepping up after a GPU OOM, check the **accelerator VRAM** column in `hf jobs hardware`, not just the flavor name — `t4-small`/`t4-medium` (both 16 GB) and `a10g-small`/`a10g-large` (both 24 GB) differ in host CPU/RAM/disk, not GPU VRAM.
+When sizing or stepping up after a GPU OOM, check the **accelerator VRAM** column in `hf jobs hardware`, not just the flavor name. `t4-small`/`t4-medium` (both 16 GB) and `a10g-small`/`a10g-large` (both 24 GB) differ in host CPU/RAM/disk, not GPU VRAM.
 
 Typical starting tiers by base model:
 - MiniLM / DistilBERT -> 16 GB (`t4-small`)
-- BERT-base / MPNet / ModernBERT-base / ModernBERT-large / Qwen3-0.6B -> 24 GB (`l4x1` or `a10g-small`; `a10g-large` for extra host RAM, or 48 GB `l40sx1` if VRAM-bound)
-- 1B+ decoder bases with LoRA or large contrastive batches -> 48–96 GB (`l40sx1`, `a100-large`, or `rtx-pro-6000`)
+- BERT-base / MPNet / ModernBERT-base / ModernBERT-large / Qwen3-0.6B -> 24 GB (`l4x1` or `a10g-small`, `a10g-large` for extra host RAM, or 48 GB `l40sx1` if VRAM-bound)
+- 1B+ decoder bases with LoRA or large contrastive batches -> 48-96 GB (`l40sx1`, `a100-large`, or `rtx-pro-6000`)
 - Multi-GPU / larger workloads -> check `hf jobs hardware` (e.g. `a10g-largex2`, `h200`, `h200x8`)
-
-Always start one VRAM tier **smaller** than you think you need: Jobs bills by the minute, so a quick OOM fails cheaply. When budgeting `timeout`, add **20-30% buffer** for model loading, checkpoint saving, and Hub push.
