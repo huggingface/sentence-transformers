@@ -1991,6 +1991,26 @@ def test_min_score_counts_only_remaining_candidates(capsys: pytest.CaptureFixtur
     assert any("Skipped 1 potential negatives" in line and "min_score" in line for line in output.splitlines())
 
 
+@pytest.mark.parametrize("margin", [{"absolute_margin": 0.1}, {"relative_margin": 0.1}])
+def test_margin_uses_hardest_positive_of_each_query(margin: dict[str, float]) -> None:
+    """With several positives per query, the margin is measured against the lowest-scoring one."""
+    model = ControlledNegativeScoreModel()
+    model.embeddings = {
+        text: torch.tensor([score, math.sqrt(1 - score**2)])
+        for text, score in [("q", 1.0), ("p_easy", 0.9), ("p_hard", 0.6), ("n_close", 0.58), ("n_far", 0.3)]
+    }
+    result = mine_hard_negatives(
+        dataset=Dataset.from_dict({"query": ["q", "q"], "positive": ["p_easy", "p_hard"]}),
+        model=model,
+        corpus=["n_close", "n_far"],
+        range_max=2,
+        num_negatives=1,
+        verbose=False,
+        **margin,
+    )
+    assert result["negative"] == ["n_far", "n_far"]
+
+
 def test_relative_margin_with_negative_positive_score() -> None:
     """`relative_margin` must not keep a negative that is more similar to the anchor than the
     positive pair when the positive-pair score is negative (#3819)."""

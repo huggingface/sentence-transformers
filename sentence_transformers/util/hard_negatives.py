@@ -669,13 +669,9 @@ def mine_hard_negatives(
         # If we have a margin, we will remove candidates that are too close to the positive pair
         # If there are multiple positives, we need to define which one to use for the margin
         # To be on the safe side, we will use the _minimum_ positive score (i.e., harder positive) for the margin
-        max_positive_scores = torch.empty(n_queries, device=positive_scores.device, dtype=positive_scores.dtype)
-        positive_score_idx = 0
-        for q_idx in range(n_queries):
-            max_positive_scores[q_idx] = torch.min(
-                positive_scores[positive_score_idx : positive_score_idx + n_positives[q_idx]]
-            )
-            positive_score_idx += n_positives[q_idx]
+        max_positive_scores = positive_scores.new_full((n_queries,), float("inf")).scatter_reduce(
+            0, torch.tensor(positive_query_indices, device=positive_scores.device), positive_scores, reduce="amin"
+        )
 
         if absolute_margin is not None:
             removed_indices = scores + absolute_margin > max_positive_scores.repeat(scores.size(1), 1).T
@@ -740,7 +736,7 @@ def mine_hard_negatives(
         num_options = indices.size(1) - negative_scores.isinf().sum(1)
         num_options = num_options.clamp(min=num_negatives)
         # Randomly sample negatives from each row
-        sampled_idx = [random.sample(range(options), k=num_negatives) for options in num_options]
+        sampled_idx = [random.sample(range(options), k=num_negatives) for options in num_options.tolist()]
         indices = indices[batch_idx, sampled_idx]
         negative_scores = negative_scores[batch_idx, sampled_idx]
         # Resort the indices and scores
@@ -797,25 +793,28 @@ def mine_hard_negatives(
         else:
             dataset_data["label"] = []
 
+        if output_scores:
+            positive_scores_list = positive_scores.tolist()
         positive_score_idx = 0
-        for query_idx in range(n_queries):
+        for query_idx, (negative_idx_row, negative_score_row) in enumerate(
+            zip(indices.tolist(), negative_scores.tolist())
+        ):
             for positive_idx in positive_indices[query_idx]:
                 dataset_data[anchor_column_name].append(queries[query_idx])
                 dataset_data[positive_column_name].append(corpus[positive_idx])
                 if output_scores:
-                    pos_score = positive_scores[positive_score_idx].item()
-                    dataset_data["score"].append(pos_score)
+                    dataset_data["score"].append(positive_scores_list[positive_score_idx])
                 else:
                     dataset_data["label"].append(1)
                 positive_score_idx += 1
 
-            for negative_idx, negative_score in zip(indices[query_idx], negative_scores[query_idx]):
+            for negative_idx, negative_score in zip(negative_idx_row, negative_score_row):
                 if negative_score == -float("inf"):
                     continue
                 dataset_data[anchor_column_name].append(queries[query_idx])
                 dataset_data[positive_column_name].append(corpus[negative_idx])
                 if output_scores:
-                    dataset_data["score"].append(negative_score.item())
+                    dataset_data["score"].append(negative_score)
                 else:
                     dataset_data["label"].append(0)
 
@@ -836,9 +835,10 @@ def mine_hard_negatives(
         indices = indices[indices_to_keep]
 
         # Base textual fields: anchor, positive and N negatives.
+        kept_rows = indices_to_keep.nonzero(as_tuple=True)[0].tolist()
         dataset_data = {
-            anchor_column_name: [all_queries[idx] for idx, keep in enumerate(indices_to_keep) if keep],
-            positive_column_name: [positives[idx] for idx, keep in enumerate(indices_to_keep) if keep],
+            anchor_column_name: [all_queries[idx] for idx in kept_rows],
+            positive_column_name: [positives[idx] for idx in kept_rows],
             **{
                 f"negative_{i}": [corpus[neg_idx] for neg_idx in neg_indices]
                 for i, neg_indices in enumerate(indices.T.tolist(), start=1)
@@ -859,24 +859,27 @@ def mine_hard_negatives(
         negative_scores = negative_scores.repeat_interleave(positives_per_row, dim=0)
 
         indices_to_keep = negative_scores != -float("inf")
+        keep_rows = indices_to_keep.tolist()
 
         dataset_data = {
-            anchor_column_name: [all_queries[idx] for idx, keep_row in enumerate(indices_to_keep) if keep_row.any()],
+            anchor_column_name: [all_queries[idx] for idx, keep_row in enumerate(keep_rows) if any(keep_row)],
             positive_column_name: [
                 [positives[idx]] + [corpus[index] for keep, index in zip(keep_row, indices_row) if keep]
-                for idx, (keep_row, indices_row) in enumerate(zip(indices_to_keep, indices))
-                if keep_row.any()
+                for idx, (keep_row, indices_row) in enumerate(zip(keep_rows, indices.tolist()))
+                if any(keep_row)
             ],
         }
         # Either `scores` or binary `labels` field
         if output_scores:
             dataset_data["scores"] = [
-                [positive_scores[idx].item()] + negative_scores[idx][keep_row].tolist()
-                for idx, keep_row in enumerate(indices_to_keep)
-                if keep_row.any()
+                [positive_score] + [score for keep, score in zip(keep_row, score_row) if keep]
+                for positive_score, keep_row, score_row in zip(
+                    positive_scores.tolist(), keep_rows, negative_scores.tolist()
+                )
+                if any(keep_row)
             ]
         else:
-            dataset_data["labels"] = [[1] + [0] * sum(keep_row) for keep_row in indices_to_keep if keep_row.any()]
+            dataset_data["labels"] = [[1] + [0] * sum(keep_row) for keep_row in keep_rows if any(keep_row)]
 
         negative_scores = negative_scores[indices_to_keep]
         difference_scores = positive_scores.repeat(num_negatives, 1).T[indices_to_keep] - negative_scores
