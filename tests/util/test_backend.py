@@ -56,3 +56,45 @@ def test_static_openvino_quantization_config(monkeypatch: pytest.MonkeyPatch, co
     save.call_args.kwargs["export_function"]("output")
     assert quantizer.quantize.call_args.args == (quantizer.get_calibration_dataset.return_value,)
     assert quantizer.quantize.call_args.kwargs["ov_config"].quantization_config is normalized_config
+
+def _backend_should_export_remote(
+    monkeypatch: pytest.MonkeyPatch,
+    repo_files: list[str],
+    model_kwargs: dict | None = None,
+) -> tuple[bool, dict]:
+    monkeypatch.setattr(
+        "sentence_transformers.backend.utils.list_repo_files",
+        MagicMock(return_value=repo_files),
+    )
+    return backend_should_export(
+        Path("some-org/some-model"),
+        is_local=False,
+        model_kwargs=model_kwargs or {},
+        target_file_name="model.onnx",
+        target_file_glob="*.onnx",
+        backend_name="ONNX",
+    )
+
+
+def test_backend_should_export_detects_root_level_file(monkeypatch: pytest.MonkeyPatch) -> None:
+    assert _backend_should_export_remote(monkeypatch, ["config.json", "model.onnx"]) == (False, {})
+
+
+def test_backend_should_export_suggests_root_level_variant(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    with caplog.at_level("WARNING"):
+        result = _backend_should_export_remote(monkeypatch, ["config.json", "model_quantized.onnx"])
+
+    assert result == (True, {})
+    assert 'model_kwargs={"file_name": "model_quantized.onnx"}' in caplog.text
+
+
+def test_backend_should_export_detects_file_directly_in_subfolder(monkeypatch: pytest.MonkeyPatch) -> None:
+    result = _backend_should_export_remote(
+        monkeypatch,
+        ["model.onnx", "custom/model.onnx"],
+        model_kwargs={"subfolder": "custom"},
+    )
+
+    assert result == (False, {"subfolder": "custom"})
