@@ -206,6 +206,14 @@ class TestColumnSelection:
         assert out["my_score"] == [[9.0]]
         assert "scores" not in out
 
+    def test_truncation_preserves_structured_columns(self, documents: Dataset) -> None:
+        query = {"title": "Example", "text": "Which document is relevant?"}
+        train = Dataset.from_dict({"query": [query], "document_ids": [["d1", "d2"]], "scores": [[1.0, 0.5]]})
+        train.set_transform(
+            resolve_ids({"document_ids": documents}, keep_columns=["query", "scores"], max_list_length=1)
+        )
+        assert train[0] == {"document_1": "A", "query": query, "scores": [1.0]}
+
     def test_absent_keep_columns_ignored(self, queries: Dataset) -> None:
         transform = resolve_ids({"query_id": queries}, keep_columns=["label", "scores"])
         assert transform({"query_id": ["q1"]}) == {"query": ["Q one"]}
@@ -416,6 +424,12 @@ class TestRobustness:
         transform = resolve_ids({"query_id": queries, "positive_id": documents})
         with pytest.raises(TypeError, match="with_format"):
             train.with_format("numpy").map(transform, batched=True)
+
+    def test_max_list_length_preserves_scalar_tensor_labels(self, documents: Dataset) -> None:
+        train = Dataset.from_dict({"document_ids": [["d1", "d2"]], "label": [1]})
+        transform = resolve_ids({"document_ids": documents}, max_list_length=1)
+        mapped = train.with_format("torch").map(transform, batched=True, remove_columns=train.column_names)
+        assert mapped.with_format(None)[0] == {"document_1": "A", "label": 1}
 
     def test_max_list_length_truncates_tensor_labels_in_step(self, queries: Dataset, documents: Dataset) -> None:
         # A torch-formatted label column arrives as a tensor, which resolves fine but must still be
