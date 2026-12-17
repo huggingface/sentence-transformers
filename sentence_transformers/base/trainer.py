@@ -1307,16 +1307,27 @@ class BaseTrainer(Trainer, ABC):
             optimizer_param_keys = set(optimizer_kwargs.keys()) & {"params", "model", "optimizer_dict"}
             optimizer_param_key = optimizer_param_keys.pop() if optimizer_param_keys else "optimizer_dict"
 
-            # Get parameters that match the pattern
-            matching_params = {n: p for n, p in loss_model.named_parameters() if re.search(parameter_pattern, n)}
+            # Get trainable parameters that match the pattern
+            all_matching_params = {n: p for n, p in loss_model.named_parameters() if re.search(parameter_pattern, n)}
+            matching_params = {n: p for n, p in all_matching_params.items() if p.requires_grad}
 
             if matching_params:
+                matching_param_ids = {id(p) for p in matching_params.values()}
                 # Remove matching parameters from existing optimizer groups
                 for group in optimizer_kwargs[optimizer_param_key]:
                     if "params" in group:
-                        group["params"] = [
-                            p for p in group["params"] if all(p is not param for param in matching_params.values())
-                        ]
+                        group["params"] = [p for p in group["params"] if id(p) not in matching_param_ids]
+                optimizer_kwargs[optimizer_param_key] = [
+                    group
+                    for group in optimizer_kwargs[optimizer_param_key]
+                    if "params" not in group or group["params"]
+                ]
+            elif all_matching_params:
+                raise ValueError(
+                    f"No trainable parameters found matching the pattern '{parameter_pattern}' in the model "
+                    "(all matching parameters are frozen with requires_grad=False). "
+                    "Please check the pattern or unfreeze the target parameters."
+                )
             else:
                 raise ValueError(
                     f"No parameters found matching the pattern '{parameter_pattern}' in the model. "
