@@ -36,24 +36,52 @@ def test_initialization_with_embedding_dim(tokenizer: Tokenizer) -> None:
 
 
 def test_tokenize(static_embedding: StaticEmbedding) -> None:
-    texts = ["Hello world!", "How are you?"]
+    texts = ["Hello world!", "", "How are you?"]
+    first, _, last = static_embedding.tokenizer.encode_batch(texts, add_special_tokens=False)
     tokens = static_embedding.preprocess(texts)
-    assert "input_ids" in tokens
-    assert "offsets" in tokens
+    torch.testing.assert_close(tokens["input_ids"], torch.tensor(first.ids + last.ids))
+    torch.testing.assert_close(tokens["offsets"], torch.tensor([0, len(first), len(first)]))
 
 
-@pytest.mark.parametrize("tokenizer_kwargs", [{"padding": True}, {"truncation": True, "max_length": 4}])
-def test_tokenize_after_transformers_tokenizer_call(tokenizer: Tokenizer, tokenizer_kwargs: dict[str, Any]) -> None:
-    """Calls of the transformers tokenizer that a StaticEmbedding was created with don't change its tokenization"""
+def test_tokenize_empty_batch(static_embedding: StaticEmbedding) -> None:
+    tokens = static_embedding.preprocess([])
+    assert tokens["input_ids"].shape == (0,)
+    assert tokens["offsets"].shape == (0,)
+
+
+def test_tokenize_after_transformers_tokenizer_call(tokenizer: Tokenizer) -> None:
     transformers_tokenizer = PreTrainedTokenizerFast(tokenizer_object=tokenizer, pad_token="[PAD]")
+    texts = ["Hello", "This sentence is a bit longer than the first one."]
     static_embedding = StaticEmbedding(transformers_tokenizer, embedding_dim=32)
-    texts = ["Hello world!", "This sentence is a bit longer than the first one."]
     expected = static_embedding.preprocess(texts)
 
-    transformers_tokenizer(texts, **tokenizer_kwargs)
-    tokens = static_embedding.preprocess(texts)
-    assert torch.equal(tokens["input_ids"], expected["input_ids"])
-    assert torch.equal(tokens["offsets"], expected["offsets"])
+    transformers_tokenizer(texts, padding=True, truncation=True, max_length=4)
+    torch.testing.assert_close(static_embedding.preprocess(texts), expected)
+    new_embedding = StaticEmbedding(transformers_tokenizer, embedding_dim=32)
+    torch.testing.assert_close(new_embedding.preprocess(texts), expected)
+
+
+def test_replace_tokenizer_and_save(tmp_path: Path) -> None:
+    model = StaticEmbedding(Tokenizer(WordLevel({"[UNK]": 0, "a": 1, "b": 2}, unk_token="[UNK]")), embedding_dim=2)
+    vocab = {"[UNK]": 0, "b": 1, "a": 2}
+    tokenizer = Tokenizer(WordLevel(vocab, unk_token="[UNK]"))
+    tokenizer.pre_tokenizer = Whitespace()
+    if hasattr(tokenizer, "compile"):
+        from tokenizers import Padding, Truncation
+
+        tokenizer.padding = Padding(length=4)
+        tokenizer.truncation = Truncation(max_length=2)
+    else:
+        tokenizer.enable_padding(length=4)
+        tokenizer.enable_truncation(max_length=2)
+
+    model.tokenizer = tokenizer
+    model.save(str(tmp_path))
+    for module in (model, StaticEmbedding.load(str(tmp_path))):
+        assert module.tokenizer.get_vocab() == vocab
+        features = module.preprocess(["a", "b a b"])
+        assert features["input_ids"].tolist() == [2, 1, 2]
+        assert features["offsets"].tolist() == [0, 1]
 
 
 def test_forward(static_embedding: StaticEmbedding) -> None:
