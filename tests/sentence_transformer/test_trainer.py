@@ -1616,3 +1616,20 @@ def test_old_fit_with_embedding_similarity_evaluator_saves_best_model(stsb_bert_
     )
 
     assert (output_path / "modules.json").exists()
+
+
+def test_trainer_learning_rate_mapping_excludes_frozen_params(
+    stsb_bert_tiny_model: SentenceTransformer, tmp_path: Path
+) -> None:
+    model = stsb_bert_tiny_model
+    model.transformers_model.get_input_embeddings().requires_grad_(False)
+    trainer = SentenceTransformerTrainer(
+        model=model,
+        args=SentenceTransformerTrainingArguments(
+            output_dir=str(tmp_path), learning_rate_mapping={r"embeddings\.": 1e-4}, report_to="none"
+        ),
+    )
+
+    optimizer = trainer.create_optimizer()
+    mapped_params = {p for group in optimizer.param_groups if group["lr"] == 1e-4 for p in group["params"]}
+    assert mapped_params == {p for name, p in model.named_parameters() if "embeddings." in name and p.requires_grad}

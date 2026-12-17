@@ -1308,7 +1308,9 @@ class BaseTrainer(Trainer, ABC):
             optimizer_param_key = optimizer_param_keys.pop() if optimizer_param_keys else "optimizer_dict"
 
             # Get parameters that match the pattern
-            matching_params = {n: p for n, p in loss_model.named_parameters() if re.search(parameter_pattern, n)}
+            matching_params = {
+                n: p for n, p in loss_model.named_parameters() if p.requires_grad and re.search(parameter_pattern, n)
+            }
 
             if matching_params:
                 # Remove matching parameters from existing optimizer groups
@@ -1319,8 +1321,8 @@ class BaseTrainer(Trainer, ABC):
                         ]
             else:
                 raise ValueError(
-                    f"No parameters found matching the pattern '{parameter_pattern}' in the model. "
-                    "Please check the pattern and ensure it matches some of the model's parameters."
+                    f"No trainable parameters found matching the pattern '{parameter_pattern}' in the model. "
+                    "Please check the pattern or unfreeze the target parameters."
                 )
 
             # Add new optimizer group with matching parameters
