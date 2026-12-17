@@ -206,13 +206,15 @@ class TestColumnSelection:
         assert out["my_score"] == [[9.0]]
         assert "scores" not in out
 
-    def test_truncation_preserves_structured_columns(self, documents: Dataset) -> None:
-        query = {"title": "Example", "text": "Which document is relevant?"}
-        train = Dataset.from_dict({"query": [query], "document_ids": [["d1", "d2"]], "scores": [[1.0, 0.5]]})
-        train.set_transform(
-            resolve_ids({"document_ids": documents}, keep_columns=["query", "scores"], max_list_length=1)
+    def test_truncation_preserves_structured_query(self, documents: Dataset) -> None:
+        query = {"text": "Which document is relevant?"}
+        train = Dataset.from_dict(
+            {"query": [query], "document_ids": [["d1", "d2", "d3"]], "scores": [[1.0, 0.5, 0.2]]}
         )
-        assert train[0] == {"document_1": "A", "query": query, "scores": [1.0]}
+        transform = resolve_ids({"document_ids": documents}, keep_columns=["query", "scores"], max_list_length=2)
+        mapped = train.map(transform, batched=True, remove_columns=["document_ids"])
+        assert mapped.column_names[0] == "query"
+        assert mapped[0] == {"query": query, "scores": [1.0, 0.5], "document_1": "A", "document_2": "B"}
 
     def test_absent_keep_columns_ignored(self, queries: Dataset) -> None:
         transform = resolve_ids({"query_id": queries}, keep_columns=["label", "scores"])
