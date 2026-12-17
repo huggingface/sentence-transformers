@@ -19,8 +19,11 @@ from sentence_transformers.multi_vector_encoder.losses import (
     CachedMultiVectorMultipleNegativesRankingLoss,
     MultiVectorDistillKLDivLoss,
     MultiVectorMarginMSELoss,
+    MultiVectorMatryoshkaLoss,
     MultiVectorMultipleNegativesRankingLoss,
+    MultiVectorTokenPoolingLoss,
 )
+from sentence_transformers.multi_vector_encoder.modules import HierarchicalTokenPooling
 from sentence_transformers.util import is_training_available
 
 if not is_training_available():
@@ -132,6 +135,91 @@ def test_train_with_margin_mse(mve_bert_tiny_model: MultiVectorEncoder) -> None:
     )
     loss = MultiVectorMarginMSELoss(model)
     _train(model, dataset, loss)
+
+
+class _WrappedModel(torch.nn.Module):
+    """Minimal DDP-like wrapper that forwards calls without exposing BaseModel attributes."""
+
+    def __init__(self, module: torch.nn.Module) -> None:
+        super().__init__()
+        self.module = module
+
+    def forward(self, *args, **kwargs):
+        return self.module(*args, **kwargs)
+
+
+@pytest.mark.parametrize(
+    "loss_name",
+    [
+        "mnr",
+        "cached_mnr",
+        "distill_kl",
+        "margin_mse",
+        "matryoshka_mnr",
+        "token_pooling_mnr",
+    ],
+)
+def test_losses_with_wrapped_model(mve_bert_tiny_model: MultiVectorEncoder, tmp_path, loss_name: str) -> None:
+    model = mve_bert_tiny_model.to("cpu")
+    samples = [
+        {"query": "What is AI?", "positive": "AI is intelligent machines.", "negative": "Trees make oxygen."},
+        {"query": "Capital of France?", "positive": "Paris is the capital.", "negative": "Berlin is in Germany."},
+    ]
+    if loss_name == "mnr":
+        loss = MultiVectorMultipleNegativesRankingLoss(model)
+    elif loss_name == "cached_mnr":
+        loss = CachedMultiVectorMultipleNegativesRankingLoss(model, mini_batch_size=1, show_progress_bar=False)
+    elif loss_name == "distill_kl":
+        loss = MultiVectorDistillKLDivLoss(model)
+        samples = [
+            {
+                "query": "What is AI?",
+                "document_1": "AI is intelligent machines.",
+                "document_2": "Trees make oxygen.",
+                "label": [5.0, 0.5],
+            },
+            {
+                "query": "Capital of France?",
+                "document_1": "Paris is the capital.",
+                "document_2": "Berlin is in Germany.",
+                "label": [4.5, 0.2],
+            },
+        ]
+    elif loss_name == "margin_mse":
+        loss = MultiVectorMarginMSELoss(model)
+        samples = [
+            {**samples[0], "label": 2.5},
+            {**samples[1], "label": 3.0},
+        ]
+    elif loss_name == "matryoshka_mnr":
+        dim = model.get_embedding_dimension()
+        loss = MultiVectorMatryoshkaLoss(model, MultiVectorMultipleNegativesRankingLoss(model), [dim, dim // 2])
+    else:
+        loss = MultiVectorTokenPoolingLoss(
+            model,
+            MultiVectorMultipleNegativesRankingLoss(model),
+            token_poolings=[None, HierarchicalTokenPooling(pool_factor=2)],
+        )
+
+    trainer = MultiVectorEncoderTrainer(
+        model=model,
+        args=MultiVectorEncoderTrainingArguments(output_dir=str(tmp_path), use_cpu=True, report_to=[]),
+        loss=loss,
+    )
+    wrapped = _WrappedModel(model)
+    trainer.model_wrapped = wrapped
+
+    calls: list[bool] = []
+    with wrapped.register_forward_hook(lambda *args: calls.append(True)):
+        value = trainer.compute_loss(wrapped, trainer.data_collator(samples))
+        value.backward()
+
+    assert torch.isfinite(value)
+    assert calls
+    assert loss.model is wrapped
+    if hasattr(loss, "loss"):
+        assert loss.loss.model is wrapped
+    assert any(param.grad is not None and param.grad.abs().sum() > 0 for param in model.parameters())
 
 
 def test_collator_pads_to_batch_longest_not_model_max_length(mve_bert_tiny_model: MultiVectorEncoder) -> None:
