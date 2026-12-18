@@ -831,6 +831,78 @@ def test_maxsim_mixed_bfloat16_and_numpy(score_fn) -> None:
     torch.testing.assert_close(score_fn(array, embedding), expected)
 
 
+@pytest.mark.parametrize("score_fn", [maxsim, maxsim_pairwise])
+@pytest.mark.parametrize("chunk_elements", [None, 1])
+def test_maxsim_mixed_list_precision(score_fn, chunk_elements) -> None:
+    """Cached fp32 and fresh bf16 embeddings must score the same in either order and across chunks."""
+    # Rounding the cached vector to bf16 reverses the ranking. Even when scored alone, the
+    # fresh vector's dot product needs fp32 to retain the low bits of (129/256)**2.
+    anchor = torch.tensor([[1.0, 129 / 256]], dtype=torch.bfloat16)
+    cached = torch.tensor([[1027 / 2048, 257 / 512]], dtype=torch.float32)
+    fresh = torch.tensor([[0.5, 129 / 256]], dtype=torch.bfloat16)
+    other = [anchor, anchor] if score_fn is maxsim_pairwise else anchor
+    for items in ([cached, fresh], [fresh, cached]):
+        reference = [item.float() for item in items]
+        for a, b, expected in (
+            (items, other, score_fn(reference, other)),
+            (other, items, score_fn(other, reference)),
+        ):
+            torch.testing.assert_close(score_fn(a, b, chunk_elements=chunk_elements), expected, rtol=0, atol=0)
+
+
+@pytest.mark.parametrize("score_fn", [maxsim, maxsim_pairwise])
+def test_maxsim_mixed_list_padding_budget(score_fn, monkeypatch: pytest.MonkeyPatch) -> None:
+    documents = [torch.ones(1, 16, dtype=torch.bfloat16) for _ in range(32)]
+    documents[0] = documents[0].float()
+    query = torch.ones(1, 16)
+    queries = [query] * (len(documents) if score_fn is maxsim_pairwise else 1)
+    inputs = {id(item) for item in queries + documents}
+    original = similarity._pad_tensor_list
+    budget = 160
+    live_elements = []
+
+    def record(tensors, lengths):
+        padded = original(tensors, lengths)
+        converted = sum(t.numel() for t in tensors if id(t) not in inputs)
+        if converted:
+            query_elements = query.numel() * (len(tensors) if score_fn is maxsim_pairwise else 1)
+            live_elements.append(query_elements + converted + padded.numel())
+        return padded
+
+    monkeypatch.setattr(similarity, "_pad_tensor_list", record)
+    scores = score_fn(queries, documents, chunk_elements=budget)
+    assert live_elements and max(live_elements) <= budget
+    assert (scores == 16).all()
+
+
+def test_maxsim_mixed_numpy_list_precision() -> None:
+    query = np.array([[1.0]], dtype=np.float32)
+    documents = [np.array([[0.5]], dtype=np.float16), np.array([[0.5001]], dtype=np.float32)]
+    torch.testing.assert_close(maxsim(query, documents), torch.tensor([[0.5, 0.5001]]), rtol=0, atol=0)
+
+
+def test_maxsim_mixed_list_counts_document_cast(monkeypatch: pytest.MonkeyPatch) -> None:
+    queries = [torch.ones(1, 16, dtype=torch.bfloat16), torch.ones(1, 16)]
+    documents = [torch.ones(1, 16, dtype=torch.bfloat16) for _ in range(10)]
+    original = similarity._maxsim_score_documents
+    budget = 200
+
+    def record(a, b, a_mask, b_mask):
+        # The bf16 document padding remains live alongside the fp32 scoring copy.
+        assert a.dtype == b.dtype == torch.float32
+        assert a.numel() + 2 * b.numel() + len(a) * len(b) <= budget
+        return original(a, b, a_mask, b_mask)
+
+    monkeypatch.setattr(similarity, "_maxsim_score_documents", record)
+    assert (maxsim(queries, documents, chunk_elements=budget) == 16).all()
+
+
+def test_maxsim_mixed_list_nested_values() -> None:
+    documents = [torch.tensor([[0.5]], dtype=torch.bfloat16), [[0.5001]]]
+    scores = maxsim(torch.ones(1, 1), documents)
+    torch.testing.assert_close(scores, torch.tensor([[0.5, 0.5001]]), rtol=0, atol=0)
+
+
 def test_maxsim_fully_masked_document_scores_sentinel(caplog) -> None:
     """A document without any unmasked token scores the -1e9 sentinel instead of overflowing to
     -inf, other documents stay unaffected, and a one-shot warning names the likely causes."""

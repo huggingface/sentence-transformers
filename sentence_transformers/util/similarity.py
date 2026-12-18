@@ -347,12 +347,16 @@ def _pad_chunk(
     end: int,
     device: torch.device,
     name: str,
+    dtype: torch.dtype | None = None,
 ) -> tuple[Tensor, Tensor | None]:
     """Pad one chunk of a side onto the scoring device, with its mask narrowed to the chunk's local
     width. Padding the whole batch upfront instead would let one long outlier size the full
     ``(batch, max_len, dim)`` tensor: multi-GB of mostly padding on ragged input."""
     chunk_mask = mask[start:end] if mask is not None else None
-    chunk, chunk_mask = _pad_multi_vector_inputs(embeddings[start:end], chunk_mask)
+    chunk, chunk_mask = _pad_multi_vector_inputs(embeddings[start:end], chunk_mask, dtype)
+    if dtype is not None:
+        # Stack and cat on accelerators promote within a chunk. Align once across chunks.
+        chunk = chunk.to(dtype)
     chunk, chunk_mask = _to_device(chunk, chunk_mask, device)
     if chunk_mask is not None:
         # A caller-provided mask spans the global width, the chunk only its local width.
@@ -369,6 +373,32 @@ def _embedding_dim(embeddings: list | np.ndarray | Tensor) -> int:
             # Shape metadata avoids creating a device-side view of an inference tensor.
             return item.shape[-1] if isinstance(item, (Tensor, np.ndarray)) else len(item[0])
     return 1
+
+
+def _mixed_list_dtype(embeddings: list | np.ndarray | Tensor) -> torch.dtype | None:
+    """Pick one dtype across chunks before padding can round a mixed list to its first item's dtype."""
+    if not isinstance(embeddings, list) or len(embeddings) < 2:
+        return None
+    dtypes = {
+        item.dtype if isinstance(item, (Tensor, np.ndarray)) else _convert_to_tensor(item).dtype for item in embeddings
+    }
+    if len(dtypes) == 1:
+        return None
+
+    effective = set()
+    for dtype in dtypes:
+        if isinstance(dtype, np.dtype):
+            # Map each distinct NumPy dtype without touching the embedding buffers.
+            dtype = torch.from_numpy(np.empty(0, dtype=dtype)).dtype
+        # Match the integer upcast in _pad_multi_vector_inputs.
+        effective.add(dtype if dtype.is_floating_point else torch.float32)
+    if len(effective) == 1:
+        return None
+
+    target = effective.pop()
+    for dtype in effective:
+        target = torch.promote_types(target, dtype)
+    return target
 
 
 def _token_lengths(embeddings: list | np.ndarray | Tensor) -> list[int]:
@@ -471,22 +501,29 @@ def _maxsim(
     result_device = _embeddings_device(b) or _embeddings_device(a) or torch.device("cpu")
     scoring_device = torch.device(device) if device is not None else result_device
 
-    dim = _embedding_dim(b)
+    # A mixed list may need a copy while padding or when aligning the opposite side for scoring.
+    a_dtype, b_dtype = _mixed_list_dtype(a), _mixed_list_dtype(b)
+    copies = 2 if a_dtype is not None or b_dtype is not None else 1
+    dim = _embedding_dim(b) * copies
     document_width = max(document_widths)
-    query_ranges = _chunk_ranges(query_widths, document_width + _embedding_dim(a), budget - document_width * dim)
+    query_ranges = _chunk_ranges(
+        query_widths, document_width + _embedding_dim(a) * copies, budget - document_width * dim
+    )
     query_score_chunks = []
     for q_start, q_end in query_ranges:
-        chunk_a, chunk_a_mask = _pad_chunk(a, a_mask, q_start, q_end, scoring_device, "a_mask")
+        chunk_a, chunk_a_mask = _pad_chunk(a, a_mask, q_start, q_end, scoring_device, "a_mask", a_dtype)
         document_ranges = _chunk_ranges(
-            document_widths, chunk_a.shape[0] * chunk_a.shape[1] + dim, budget - chunk_a.numel()
+            document_widths, chunk_a.shape[0] * chunk_a.shape[1] + dim, budget - chunk_a.numel() * copies
         )
         score_chunks = []
         for d_start, d_end in document_ranges:
-            chunk_b, chunk_b_mask = _pad_chunk(b, b_mask, d_start, d_end, scoring_device, "b_mask")
+            chunk_b, chunk_b_mask = _pad_chunk(b, b_mask, d_start, d_end, scoring_device, "b_mask", b_dtype)
             dtype = torch.promote_types(chunk_a.dtype, chunk_b.dtype)
             score_chunks.append(
                 score_chunk(chunk_a.to(dtype), chunk_b.to(dtype), chunk_a_mask, chunk_b_mask).to(result_device)
             )
+            del chunk_b
+        del chunk_a
         query_score_chunks.append(score_chunks[0] if len(score_chunks) == 1 else torch.cat(score_chunks, dim=1))
     # cat copies even a single chunk, which is the common case of a batch that fits the budget.
     scores = query_score_chunks[0] if len(query_score_chunks) == 1 else torch.cat(query_score_chunks, dim=0)
@@ -646,17 +683,20 @@ def _maxsim_pairwise(
     # matrix, is the bigger half. The query padding grows with the chunk size but not with the
     # document width, so it goes in as a fixed per-pair cost.
     query_width = max(query_widths)
-    dim = _embedding_dim(b)
+    a_dtype, b_dtype = _mixed_list_dtype(a), _mixed_list_dtype(b)
+    copies = 2 if a_dtype is not None or b_dtype is not None else 1
+    dim = _embedding_dim(b) * copies
     ranges = _chunk_ranges(document_widths, query_width + dim, budget, per_item_fixed=query_width * dim)
 
     score_chunks = []
     for start, end in ranges:
-        chunk_a, chunk_a_mask = _pad_chunk(a, a_mask, start, end, scoring_device, "a_mask")
-        chunk_b, chunk_b_mask = _pad_chunk(b, b_mask, start, end, scoring_device, "b_mask")
+        chunk_a, chunk_a_mask = _pad_chunk(a, a_mask, start, end, scoring_device, "a_mask", a_dtype)
+        chunk_b, chunk_b_mask = _pad_chunk(b, b_mask, start, end, scoring_device, "b_mask", b_dtype)
         dtype = torch.promote_types(chunk_a.dtype, chunk_b.dtype)
         score_chunks.append(
             score_chunk(chunk_a.to(dtype), chunk_b.to(dtype), chunk_a_mask, chunk_b_mask).to(result_device)
         )
+        del chunk_a, chunk_b
     scores = score_chunks[0] if len(score_chunks) == 1 else torch.cat(score_chunks, dim=0)
     if query_token_counts is not None:
         scores = scores / query_token_counts.to(device=scores.device, dtype=scores.dtype)
@@ -791,6 +831,7 @@ def _pad_tensor_list(tensors: list[Tensor], lengths: Tensor) -> Tensor:
 def _pad_multi_vector_inputs(
     inputs: list | np.ndarray | Tensor,
     mask: Tensor | None,
+    dtype: torch.dtype | None = None,
 ) -> tuple[Tensor, Tensor | None]:
     """Pad a list of variable-length multi-vector tensors into a single 3D tensor with a mask.
 
@@ -802,6 +843,9 @@ def _pad_multi_vector_inputs(
         # Quantized (integer) embeddings are upcast so einsum and the finfo-based masking work.
         tensors = [_convert_to_tensor(t) for t in inputs]
         tensors = [t if t.is_floating_point() else t.float() for t in tensors]
+        if dtype is not None and tensors[0].device.type == "cpu":
+            # pad_sequence allocates using the first tensor's dtype, before scoring can promote it.
+            tensors = [t.to(dtype) for t in tensors]
         lengths = torch.tensor([t.shape[0] for t in tensors])
         padded = _pad_tensor_list(tensors, lengths)
         if mask is None:
