@@ -419,26 +419,16 @@ def test_mask_skiplist_tasks_round_trips_through_config(tmp_path) -> None:
     assert restored.skiplist_tasks == ["query"]
 
 
-def test_mask_skiplist_drops_unk_resolving_words(mve_bert_tiny_model: MultiVectorEncoder, caplog) -> None:
-    """``resolve_with_tokenizer`` drops skiplist words that ``convert_tokens_to_ids`` resolves to
-    ``unk_token_id``. Otherwise every real ``[UNK]`` document token would be silently excluded from
-    MaxSim scoring. The drop emits a one-shot warning so the developer sees it once per process.
-    """
-    model = mve_bert_tiny_model
-    mask_module = model[2]
-    assert isinstance(mask_module, MultiVectorMask)
-    # ``!!!UNRESOLVABLE!!!`` is not a single vocab token in any reasonable tokenizer, but ``.`` is.
-    mask_module.skiplist_words = ["!!!UNRESOLVABLE!!!", "."]
+@pytest.mark.parametrize("unk_token", ["[UNK]", None])
+def test_mask_skiplist_drops_unresolvable_words(mve_bert_tiny_model: MultiVectorEncoder, unk_token, caplog) -> None:
+    tokenizer = mve_bert_tiny_model.tokenizer
+    tokenizer.unk_token = unk_token
+    mask = MultiVectorMask(skiplist_words=["!!!UNRESOLVABLE!!!", "."])
     with caplog.at_level("WARNING"):
-        mask_module.resolve_with_tokenizer(model.tokenizer)
-    assert mask_module._skiplist_ids is not None
-    period_id = model.tokenizer.convert_tokens_to_ids(".")
-    assert mask_module._skiplist_ids.tolist() == [period_id], (
-        "the unresolvable word should be filtered out. The period should remain."
-    )
-    assert any("are not single vocab tokens" in record.message for record in caplog.records), [
-        record.message for record in caplog.records
-    ]
+        mask.resolve_with_tokenizer(tokenizer)
+    assert mask._skiplist_ids is not None
+    assert mask._skiplist_ids.tolist() == [tokenizer.convert_tokens_to_ids(".")]
+    assert "!!!UNRESOLVABLE!!!" in caplog.text
 
 
 def test_mask_skiplist_keeps_explicit_unk_token(mve_bert_tiny_model: MultiVectorEncoder) -> None:
