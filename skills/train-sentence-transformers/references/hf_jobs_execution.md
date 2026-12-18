@@ -73,7 +73,7 @@ args = SentenceTransformerTrainingArguments(
     hub_model_id="your-username/my-model",
     hub_strategy="every_save",        # push each checkpoint; timeout-safe
     save_strategy="steps",
-    save_steps=0.1,                   # 10 saves/pushes per epoch; scales with dataset size
+    save_steps=0.1,                   # every 10% of the full run, rounded up to whole steps
 )
 ```
 
@@ -162,9 +162,9 @@ Fix: always set `push_to_hub=True` + `hub_model_id=...` + `secrets={"HF_TOKEN": 
 
 For a GPU OOM, reduce the per-device batch size or choose a [flavor with more VRAM per GPU](hardware_guide.md#hugging-face-jobs-flavor-guide).
 
-### Training starts but eval hangs forever
+### Trainer initialization fails because evaluation inputs are missing
 
-`eval_strategy="steps"` with no `eval_dataset`. Always provide an eval dataset, or set `eval_strategy="no"`.
+With scheduled evaluation, the trainer raises a `ValueError` if both `evaluator` and `eval_dataset` are missing. Provide either one or both. To skip evaluation, set `eval_strategy="no"` and disable `load_best_model_at_end`.
 
 ### Dataset download times out
 
