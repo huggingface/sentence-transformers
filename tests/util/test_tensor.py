@@ -30,6 +30,7 @@ def test_unpad_token_embeddings_preserves_masked_rows_and_gradients(inference_de
     assert len(rows) == 3
     for i, expected in enumerate(([1, 3], [], [0, 1, 2])):
         torch.testing.assert_close(rows[i], embeddings[i, expected])
+        assert rows[i].untyped_storage().nbytes() == rows[i].nbytes
     sum(row.sum() for row in rows).backward()
     torch.testing.assert_close(embeddings.grad, mask.unsqueeze(-1).expand_as(embeddings).float())
 
