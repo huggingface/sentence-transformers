@@ -1736,3 +1736,64 @@ class TestHasPairRoles:
         formatter = InputFormatter("bert")
         messages = formatter.pair_to_messages((Image.new("RGB", (4, 4)), "a document"))
         assert formatter.has_pair_roles([messages]) is True
+
+
+class TestSystemRoleFailure:
+    SYSTEM_TEMPLATE = "{% for m in messages %}{{ m.role }}: {{ m.content }}\n{% endfor %}"
+
+    @pytest.mark.parametrize(
+        ("template", "supported"),
+        [
+            (SYSTEM_TEMPLATE, True),
+            (GENERIC_INSTRUCT_TEMPLATE, False),
+            (
+                "{% for m in messages %}{% if m.role == 'user' %}{{ m.content }}{% elif m.role == 'assistant' %}{{ m.content }}{% endif %}{% endfor %}",
+                False,
+            ),
+            ("{{ nope() }}", False),
+            (None, False),
+        ],
+    )
+    def test_detection(self, template, supported):
+        assert (InputFormatter("bert", processor=FakeProcessor(template)).system_role_failure() is None) is supported
+
+    def test_probe_covers_structured_message_format(self):
+        pass_through = "{% for m in messages %}{{ m.content[0].text }}\n{% endfor %}"
+        formatter = InputFormatter("bert", processor=FakeProcessor(pass_through))
+        assert formatter.message_format == "structured"
+        assert formatter.system_role_failure() is None
+
+        user_only = "{% for m in messages %}{% if m.role == 'user' %}{{ m.content[0].text }}{% endif %}{% endfor %}"
+        formatter = InputFormatter("bert", processor=FakeProcessor(user_only))
+        assert formatter.message_format == "structured"
+        assert formatter.system_role_failure() is not None
+
+    def test_probe_uses_the_render_kwargs(self):
+        user_only = "{% for m in messages %}{% if m.role == 'user' %}{{ m.content }}{% endif %}{% endfor %}"
+        processor = FakeProcessor({"default": user_only, "with_system": self.SYSTEM_TEMPLATE})
+        formatter = InputFormatter("bert", processor=processor)
+        assert formatter.system_role_failure() is not None
+        assert formatter.system_role_failure({"chat_template": "with_system"}) is None
+        assert formatter.system_role_failure() is not None
+
+    def test_probe_reruns_after_template_is_replaced_or_edited(self):
+        user_only = "{% for m in messages %}{% if m.role == 'user' %}{{ m.content }}{% endif %}{% endfor %}"
+        processor = FakeProcessor({"default": user_only})
+        formatter = InputFormatter("bert", processor=processor)
+        assert formatter.system_role_failure() is not None
+
+        processor.chat_template["default"] = self.SYSTEM_TEMPLATE
+        assert formatter.system_role_failure() is None
+
+        processor.chat_template = user_only
+        assert formatter.system_role_failure() is not None
+
+    def test_failure_distinguishes_dropped_from_raised(self):
+        user_only = "{% for m in messages %}{% if m.role == 'user' %}{{ m.content }}{% endif %}{% endfor %}"
+        dropped = InputFormatter("bert", processor=FakeProcessor(user_only))
+        assert "does not reach the rendered prompt" in dropped.system_role_failure()
+
+        raised = InputFormatter("bert", processor=FakeProcessor("{{ nope() }}"))
+        assert "it raised" in raised.system_role_failure()
+
+        assert InputFormatter("bert").system_role_failure() == "the model has no chat template"
