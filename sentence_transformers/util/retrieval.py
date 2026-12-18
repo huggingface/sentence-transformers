@@ -205,6 +205,9 @@ def semantic_search(
     if len(query_embeddings.shape) == 1:
         query_embeddings = query_embeddings.unsqueeze(0)
 
+    if len(corpus_embeddings.shape) == 1 and len(corpus_embeddings) > 0:
+        corpus_embeddings = corpus_embeddings.unsqueeze(0)
+
     # Check that corpus and queries are on the same device
     if corpus_embeddings.device != query_embeddings.device:
         query_embeddings = query_embeddings.to(corpus_embeddings.device)
