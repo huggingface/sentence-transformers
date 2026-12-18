@@ -20,6 +20,13 @@ def _ir_eval_data() -> tuple[dict[str, str], dict[str, str], dict[str, set[str]]
     return queries, corpus, qrels
 
 
+def test_query_chunks_preserve_maxsim_metrics(mve_bert_tiny_model):
+    data = _ir_eval_data()
+    full = MultiVectorInformationRetrievalEvaluator(*data, corpus_chunk_size=3)
+    chunked = MultiVectorInformationRetrievalEvaluator(*data, corpus_chunk_size=3, query_chunk_size=1)
+    assert chunked(mve_bert_tiny_model) == full(mve_bert_tiny_model)
+
+
 def test_information_retrieval_evaluator(mve_bert_tiny_model: MultiVectorEncoder) -> None:
     model = mve_bert_tiny_model
     queries = {"q0": "What is the capital of France?", "q1": "Who painted the Mona Lisa?"}
