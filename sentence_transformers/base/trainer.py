@@ -458,14 +458,14 @@ class BaseTrainer(Trainer, ABC):
                             f"{type(loss).__name__} has trainable parameters outside `model` that DDP does not "
                             "synchronize. Use single-device training for this loss."
                         )
-                # DDP/compile wrappers don't expose BaseModel methods. Bind the ones
-                # losses call inside `forward` (CE: `preprocess` and `_can_flatten_inputs`, MatryoshkaLoss:
-                # `_get_untruncated_embedding_dimension`).
+                # Wrappers such as DDP may hide model methods that losses call in `forward`.
                 for attr in (
                     "preprocess",
                     "_can_flatten_inputs",
                     "get_embedding_dimension",
                     "_get_untruncated_embedding_dimension",
+                    "similarity",
+                    "similarity_pairwise",
                 ):
                     if hasattr(child, attr) and not hasattr(model, attr):
                         setattr(model, attr, getattr(child, attr))

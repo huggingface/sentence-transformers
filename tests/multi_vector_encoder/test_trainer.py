@@ -134,6 +134,41 @@ def test_train_with_margin_mse(mve_bert_tiny_model: MultiVectorEncoder) -> None:
     _train(model, dataset, loss)
 
 
+class _WrappedModel(torch.nn.Module):
+    """Minimal DDP-like wrapper that forwards calls without exposing BaseModel attributes."""
+
+    def __init__(self, module: torch.nn.Module) -> None:
+        super().__init__()
+        self.module = module
+
+    def forward(self, *args, **kwargs):
+        return self.module(*args, **kwargs)
+
+
+@pytest.mark.parametrize(
+    "loss_class, dataset_fixture",
+    [
+        (MultiVectorMultipleNegativesRankingLoss, "triplet_dataset"),
+        (MultiVectorDistillKLDivLoss, "kd_dataset"),
+    ],
+)
+def test_losses_with_wrapped_model(mve_bert_tiny_model, tmp_path, request, loss_class, dataset_fixture) -> None:
+    model = mve_bert_tiny_model.to("cpu")
+    dataset = request.getfixturevalue(dataset_fixture)
+    trainer = MultiVectorEncoderTrainer(
+        model=model,
+        args=MultiVectorEncoderTrainingArguments(output_dir=str(tmp_path), use_cpu=True, report_to=[]),
+        loss=loss_class(model),
+    )
+    trainer.model_wrapped = _WrappedModel(model)
+    value = trainer.compute_loss(trainer.model_wrapped, trainer.data_collator(list(dataset)))
+    value.backward()
+
+    assert trainer.loss.model is trainer.model_wrapped
+    assert torch.isfinite(value)
+    assert any(param.grad is not None and param.grad.abs().sum() > 0 for param in model.parameters())
+
+
 def test_collator_pads_to_batch_longest_not_model_max_length(mve_bert_tiny_model: MultiVectorEncoder) -> None:
     """A fresh MVE has ``document_length=None``. Before the fix the collator forced
     ``padding="max_length"`` which silently padded every batch to ``tokenizer.model_max_length``
