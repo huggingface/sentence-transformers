@@ -81,6 +81,24 @@ def test_pooling_respects_include_prompt(
 
 
 @pytest.mark.parametrize("padding_side", ["right", "left"])
+@pytest.mark.parametrize("prompt", ["query: ", "Represent this sentence for searching relevant passages: "])
+def test_pooling_include_prompt_keeps_first_word_with_bpe_tokenizer(padding_side: str, prompt: str) -> None:
+    """Byte-level BPE tokenizers like RoBERTa's give a lone "query: " a token for its trailing space, but merge
+    that space into the first word of "query: hello world". Excluding the prompt must keep that first word."""
+    model = SentenceTransformer("hf-internal-testing/tiny-random-RobertaModel", device="cpu")
+    model.tokenizer.padding_side = padding_side
+    model.set_pooling_include_prompt(False)
+
+    sentences = ["hello world", "the weather is lovely today"]
+    outputs = model.encode(sentences, prompt=prompt, output_value=None)
+
+    for sentence, output in zip(sentences, outputs):
+        input_ids = output["input_ids"][output["attention_mask"].bool()]
+        pooled_text = model.tokenizer.decode(input_ids[output["prompt_length"] :], skip_special_tokens=True)
+        assert pooled_text.strip() == sentence
+
+
+@pytest.mark.parametrize("padding_side", ["right", "left"])
 def test_pooling_prompt_exclusion_is_idempotent(stsb_bert_tiny_model: SentenceTransformer, padding_side: str) -> None:
     """The wrapper losses re-embed the dicts they were given, e.g. once per layer in
     AdaptiveLayerLoss. Narrowing ``attention_mask`` in place would hide the prompt from the encoder
