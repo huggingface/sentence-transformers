@@ -140,7 +140,7 @@ class ParaphraseMiningEvaluator(BaseEvaluator):
         positive_key_pairs = set()
         for key1, neighbors in self.duplicates.items():
             for key2, is_duplicate in neighbors.items():
-                if is_duplicate and key1 in sentences_map and key2 in sentences_map:
+                if is_duplicate and key1 != key2 and key1 in sentences_map and key2 in sentences_map:
                     positive_key_pairs.add(tuple(sorted([key1, key2])))
 
         self.total_num_duplicates = len(positive_key_pairs)
