@@ -211,12 +211,6 @@ class NanoRetrievalEvaluator(BaseEvaluator):
         self.truncate_dim = truncate_dim
         self.name = self._get_aggregate_name()
 
-        self.mrr_at_k = mrr_at_k
-        self.ndcg_at_k = ndcg_at_k
-        self.accuracy_at_k = accuracy_at_k
-        self.precision_recall_at_k = precision_recall_at_k
-        self.map_at_k = map_at_k
-
         if len(self.splits) == 0:
             raise ValueError("splits cannot be empty. Use None to evaluate on all splits.")
         if colliding_splits := [split for split in self.splits if self._get_human_readable_name(split) == self.name]:
@@ -244,6 +238,12 @@ class NanoRetrievalEvaluator(BaseEvaluator):
             self._load_dataset(split, **ir_evaluator_kwargs)
             for split in tqdm(self.splits, desc=f"Loading {self.dataset_name} datasets", leave=False)
         ]
+        # Use the same deduplicated cutoffs for the aggregate as for each split.
+        self.mrr_at_k = self.evaluators[0].mrr_at_k
+        self.ndcg_at_k = self.evaluators[0].ndcg_at_k
+        self.accuracy_at_k = self.evaluators[0].accuracy_at_k
+        self.precision_recall_at_k = self.evaluators[0].precision_recall_at_k
+        self.map_at_k = self.evaluators[0].map_at_k
 
         # Follow the aggregate name, so that evaluators differing in e.g. truncate_dim don't share a file
         self.csv_file: str = (

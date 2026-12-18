@@ -169,11 +169,12 @@ class InformationRetrievalEvaluator(BaseEvaluator):
 
         self.relevant_docs = relevant_docs
         self.corpus_chunk_size = corpus_chunk_size
-        self.mrr_at_k = mrr_at_k
-        self.ndcg_at_k = ndcg_at_k
-        self.accuracy_at_k = accuracy_at_k
-        self.precision_recall_at_k = precision_recall_at_k
-        self.map_at_k = map_at_k
+        # Count each cutoff once, keeping the requested order for CSV columns.
+        self.mrr_at_k = list(dict.fromkeys(mrr_at_k))
+        self.ndcg_at_k = list(dict.fromkeys(ndcg_at_k))
+        self.accuracy_at_k = list(dict.fromkeys(accuracy_at_k))
+        self.precision_recall_at_k = list(dict.fromkeys(precision_recall_at_k))
+        self.map_at_k = list(dict.fromkeys(map_at_k))
 
         self.show_progress_bar = show_progress_bar
         self.batch_size = batch_size

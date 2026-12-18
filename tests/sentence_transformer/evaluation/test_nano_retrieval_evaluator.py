@@ -117,6 +117,18 @@ def test_nano_retrieval_evaluator_validation(evaluator_class, kwargs, nano_datas
     evaluator_class(nano_datasets.dataset_id, splits=["mean"], aggregate_key="avg", **kwargs)
 
 
+def test_nano_retrieval_repeated_cutoffs(nano_datasets, stsb_bert_tiny_model, tmp_path):
+    evaluator = NanoRetrievalEvaluator(
+        nano_datasets.dataset_id, accuracy_at_k=[1, 1], precision_recall_at_k=[1, 1], ndcg_at_k=[1, 1], map_at_k=[1, 1]
+    )
+    results = evaluator(stsb_bert_tiny_model, output_path=str(tmp_path))
+
+    assert results["custom-nano_mean_cosine_accuracy@1"] == 0.5
+    with (tmp_path / evaluator.csv_file).open(newline="", encoding="utf-8") as handle:
+        headers, row = csv.reader(handle)
+    assert len(row) == len(headers) == len(set(headers))
+
+
 def test_nano_retrieval_evaluator_custom_aggregation(nano_datasets, stsb_bert_tiny_model):
     evaluator = NanoRetrievalEvaluator(
         nano_datasets.dataset_id, aggregate_fn=np.max, aggregate_key="max", ndcg_at_k=[1]
