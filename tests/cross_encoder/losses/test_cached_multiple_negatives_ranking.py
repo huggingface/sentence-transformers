@@ -32,19 +32,19 @@ def _disable_dropout(model: CrossEncoder) -> None:
 
 
 @pytest.mark.parametrize("inputs", [[QUERIES, ANSWERS], [QUERIES, ANSWERS, NEGATIVES]])
-@pytest.mark.parametrize("mini_batch_size", [2, 7, 64])
+@pytest.mark.parametrize(
+    "kwargs",
+    [{"mini_batch_size": n} for n in (2, 7, 64)] + [{"mini_batch_num_tokens": n} for n in (1, 100, 100_000)],
+)
 def test_cached_ce_mnrl_matches_mnrl(
-    reranker_bert_tiny_model_v54: CrossEncoder, inputs: list[list[str]], mini_batch_size: int
+    reranker_bert_tiny_model_v54: CrossEncoder, inputs: list[list[str]], kwargs: dict
 ) -> None:
-    """``mini_batch_size`` only bounds memory: the cached loss must reproduce MultipleNegativesRankingLoss's
-    loss and gradient, whether or not it divides the pair count."""
+    """Mini-batching must preserve the loss and gradients."""
     model = reranker_bert_tiny_model_v54
     _disable_dropout(model)
     model.model.train()
 
-    cached_loss, cached_grads = _loss_and_grads(
-        model, CachedMultipleNegativesRankingLoss(model, mini_batch_size=mini_batch_size), inputs
-    )
+    cached_loss, cached_grads = _loss_and_grads(model, CachedMultipleNegativesRankingLoss(model, **kwargs), inputs)
     plain_loss, plain_grads = _loss_and_grads(model, MultipleNegativesRankingLoss(model), inputs)
 
     assert cached_grads, "no parameter received a gradient"
@@ -55,7 +55,10 @@ def test_cached_ce_mnrl_matches_mnrl(
 
 
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="the device RNG replay can only regress on an accelerator")
-def test_cached_ce_mnrl_replays_dropout_on_cuda(reranker_bert_tiny_model_v54: CrossEncoder) -> None:
+@pytest.mark.parametrize("budget", [None, 100])
+def test_cached_ce_mnrl_replays_dropout_on_cuda(
+    reranker_bert_tiny_model_v54: CrossEncoder, budget: int | None
+) -> None:
     """The backward pass must re-predict exactly the logits of the forward pass, dropout included.
 
     ``RandContext`` can only capture the RNG state of devices it sees tensors for. It used to be handed
@@ -73,7 +76,7 @@ def test_cached_ce_mnrl_replays_dropout_on_cuda(reranker_bert_tiny_model_v54: Cr
         "the model has no active dropout, so this test would be vacuous"
     )
 
-    loss_fn = CachedMultipleNegativesRankingLoss(model, mini_batch_size=3)
+    loss_fn = CachedMultipleNegativesRankingLoss(model, mini_batch_size=3, mini_batch_num_tokens=budget)
     forward_logits: list[torch.Tensor] = []
     backward_logits: list[torch.Tensor] = []
     sink = forward_logits
@@ -242,9 +245,10 @@ def test_cached_ce_mnrl_restores_logit_order(reranker_bert_tiny_model_v54: Cross
     torch.testing.assert_close(logits[: len(QUERIES)], positives, rtol=1e-4, atol=1e-4)
 
 
-def test_cached_ce_mnrl_with_a_wrapped_model(reranker_bert_tiny_model_v54: CrossEncoder) -> None:
+@pytest.mark.parametrize("budget", [None, 100])
+def test_cached_ce_mnrl_with_a_wrapped_model(reranker_bert_tiny_model_v54: CrossEncoder, budget: int | None) -> None:
     model = reranker_bert_tiny_model_v54
-    loss_fn = CachedMultipleNegativesRankingLoss(model, mini_batch_size=2)
+    loss_fn = CachedMultipleNegativesRankingLoss(model, mini_batch_size=2, mini_batch_num_tokens=budget)
     wrapped = torch.nn.Sequential(model)
     wrapped.device = model.device
     trainer = CrossEncoderTrainer.__new__(CrossEncoderTrainer)
@@ -253,3 +257,36 @@ def test_cached_ce_mnrl_with_a_wrapped_model(reranker_bert_tiny_model_v54: Cross
     loss_fn([QUERIES, ANSWERS], None).backward()
 
     assert any(param.grad is not None and param.grad.abs().sum() > 0 for param in model.model.parameters())
+
+
+@pytest.mark.parametrize("padding_side", ["left", "right"])
+def test_cached_ce_mnrl_token_budget(reranker_bert_tiny_model_v54: CrossEncoder, padding_side: str) -> None:
+    model = reranker_bert_tiny_model_v54
+    model.tokenizer.padding_side = padding_side
+    model[0].processing_kwargs = {"text": {"padding": "max_length", "max_length": 96}}
+    loss_fn = CachedMultipleNegativesRankingLoss(model, mini_batch_size=1, mini_batch_num_tokens=100)
+    masks = []
+    with (
+        patch.object(model, "preprocess", wraps=model.preprocess) as preprocess,
+        model.register_forward_pre_hook(lambda _, args: masks.append(args[0]["attention_mask"])),
+    ):
+        loss = loss_fn([QUERIES, ANSWERS], prompt="Rerank: ", task="query")
+        count = len(masks)
+        loss.backward()
+
+    preprocess.assert_called_once()
+    assert preprocess.call_args.kwargs == {"prompt": "Rerank: ", "task": "query"}
+    assert count > 1 and len(masks) == 2 * count
+    for forward, replay in zip(masks[:count], masks[count:], strict=True):
+        assert torch.equal(forward, replay)
+        assert forward.numel() <= 100
+    if padding_side == "left":
+        assert all(mask.shape == (1, 96) for mask in masks)
+    else:
+        assert any(mask.size(0) > 1 for mask in masks)
+
+
+@pytest.mark.parametrize("budget", [0, -1])
+def test_cached_ce_mnrl_rejects_invalid_token_budget(reranker_bert_tiny_model_v54: CrossEncoder, budget: int) -> None:
+    with pytest.raises(ValueError, match="mini_batch_num_tokens"):
+        CachedMultipleNegativesRankingLoss(reranker_bert_tiny_model_v54, mini_batch_num_tokens=budget)
