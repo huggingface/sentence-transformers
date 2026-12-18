@@ -1429,6 +1429,7 @@ class Transformer(InputModule):
         # Incorporate prompt into inputs if applicable
         prompt_length = None
         if prompt and modality == "message":
+            self._verify_system_role_supported(chat_template_kwargs)
             processor_inputs["message"] = self.input_formatter.prepend_prompt_to_messages(
                 processor_inputs["message"], prompt
             )
@@ -1562,6 +1563,24 @@ class Transformer(InputModule):
             f"{example}"
             'via `processor_kwargs={"chat_template": ...}` when loading, `model.processor.chat_template = ...` '
             "afterwards, or a `chat_template.jinja` file alongside the model."
+        )
+
+    def _verify_system_role_supported(self, chat_template_kwargs: dict[str, Any]) -> None:
+        """Raise if the chat template cannot carry a ``system`` message when a prompt is given."""
+        probe_kwargs = {
+            key: value
+            for key, value in chat_template_kwargs.items()
+            if key not in _APPLY_CHAT_TEMPLATE_TOP_LEVEL_KWARGS and key != "restore_suffix"
+        }
+        failure = self.input_formatter.system_role_failure(probe_kwargs)
+        if failure is None:
+            return
+        model_name = getattr(self.config, "name_or_path", None) or "this model"
+        raise ValueError(
+            f"The chat template of {model_name} cannot carry a 'system' prompt ({failure}). "
+            "Prompts are prepended as a 'system' message in message mode, so either pass "
+            '`processor_kwargs={"chat_template": None}` when loading to use plain-text prompts, '
+            "or set a chat template that renders 'system' messages."
         )
 
     def _verify_left_padding(

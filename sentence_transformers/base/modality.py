@@ -55,6 +55,9 @@ PAIR_ROLES = ("query", "document")
 # A baseline pair, then one probe per role varying only that role's content. Varied values differ from
 # their baseline in first character and in length, so even a render that truncates hard still moves.
 PAIR_ROLE_PROBES = (("alpha", "bravo"), ("charlie", "bravo"), ("alpha", "foxtrot"))
+# Two system prompts differing in first character and length, used to probe whether the chat template
+# renders the 'system' role.
+SYSTEM_ROLE_PROBES = ("alpha", "charlie")
 
 
 def _looks_like_url(text: str) -> bool:
@@ -300,6 +303,7 @@ class InputFormatter:
         self.processor = processor
         self.supported_modalities = supported_modalities
         self._pair_role_probe: tuple[tuple[Any, dict[str, Any]], str | None] | None = None
+        self._system_role_probe: tuple[tuple[Any, dict[str, Any]], str | None] | None = None
         if message_format == "auto":
             self.message_format = self._infer_format(processor) if processor else "structured"
         else:
@@ -478,6 +482,52 @@ class InputFormatter:
                 failure = None
         logger.debug(f"Pair-role probe for the chat template: {failure or 'pair content survives'}")
         self._pair_role_probe = (copy.deepcopy(key), failure)
+        return failure
+
+    def system_role_failure(self, chat_template_kwargs: dict[str, Any] | None = None) -> str | None:
+        """Why the chat template cannot carry a ``system`` message, or None when it can.
+
+        Decided by rendering one conversation with two different ``system`` contents and diffing the
+        outputs, matching :meth:`pair_roles_failure`. Cached against a snapshot of the template and
+        kwargs.
+
+        Args:
+            chat_template_kwargs: The ``apply_chat_template`` kwargs the real render passes.
+        """
+        template = getattr(self.processor, "chat_template", None)
+        if template is None:
+            return "the model has no chat template"
+        chat_template_kwargs = chat_template_kwargs or {}
+        key = (template, chat_template_kwargs)
+        if self._system_role_probe is not None and self._system_role_probe[0] == key:
+            return self._system_role_probe[1]
+
+        def _probe_messages(system_text: str) -> list[dict[str, Any]]:
+            if self.message_format == "flat":
+                return [{"role": "system", "content": system_text}, {"role": "user", "content": "hello"}]
+            return [
+                {"role": "system", "content": [{"type": "text", "text": system_text}]},
+                {"role": "user", "content": [{"type": "text", "text": "hello"}]},
+            ]
+
+        try:
+            first, second = [
+                str(
+                    self.processor.apply_chat_template(
+                        _probe_messages(probe), tokenize=False, **chat_template_kwargs
+                    )
+                )
+                for probe in SYSTEM_ROLE_PROBES
+            ]
+        except Exception as exc:
+            failure = f"it raised {type(exc).__name__}: {exc}"
+        else:
+            if first == second:
+                failure = "the 'system' content does not reach the rendered prompt"
+            else:
+                failure = None
+        logger.debug(f"System-role probe for the chat template: {failure or 'system content survives'}")
+        self._system_role_probe = (copy.deepcopy(key), failure)
         return failure
 
     def has_pair_roles(self, messages_batch: list[list[dict[str, Any]]]) -> bool:
