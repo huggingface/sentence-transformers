@@ -465,6 +465,14 @@ class TestAdaptivePooling:
         assert embeddings.grad[1, 5:].count_nonzero() == 0
         assert embeddings.grad[1, 1:5].abs().sum() > 0
 
+    def test_calibration_preserves_float32_distances_under_cpu_autocast(self) -> None:
+        documents = [torch.tensor([[1.0, 0.0], [0.6, 0.8]])]
+        with torch.autocast("cpu", dtype=torch.bfloat16):
+            threshold = HierarchicalTokenPooling.calibrate_distance_threshold(
+                documents, target_tokens=1, num_protected_tokens=0
+            )
+        assert threshold == pytest.approx(0.4)
+
     def test_calibration_handles_empty_and_short_documents(self) -> None:
         tokens = torch.eye(6)
         documents = [torch.empty(0, 6), tokens[:1], tokens]
