@@ -33,6 +33,10 @@ class InformationRetrievalEvaluator(BaseEvaluator):
         corpus (Dict[str, str]): A dictionary mapping document IDs to documents.
         relevant_docs (Dict[str, Set[str]]): A dictionary mapping query IDs to a set of relevant document IDs.
         corpus_chunk_size (int): The size of each chunk of the corpus. Defaults to 50000.
+        query_chunk_size (int, optional): Number of queries to score at once against each corpus chunk.
+            Limits the size of the score matrix without changing encoding batches. All query embeddings
+            are still held in memory. Use only with scoring functions that score queries independently.
+            Defaults to None (score all queries at once).
         mrr_at_k (List[int]): A list of integers representing the values of k for MRR calculation. Defaults to [10].
         ndcg_at_k (List[int]): A list of integers representing the values of k for NDCG calculation. Defaults to [10].
         accuracy_at_k (List[int]): A list of integers representing the values of k for accuracy calculation. Defaults to [1, 3, 5, 10].
@@ -145,8 +149,12 @@ class InformationRetrievalEvaluator(BaseEvaluator):
         corpus_prompt: str | None = None,
         corpus_prompt_name: str | None = None,
         write_predictions: bool = False,
+        query_chunk_size: int | None = None,
     ) -> None:
         super().__init__()
+        if query_chunk_size is not None and query_chunk_size < 1:
+            raise ValueError("query_chunk_size must be positive.")
+        self.query_chunk_size = query_chunk_size
         self.queries_ids = []
         for qid in queries:
             if qid in relevant_docs and len(relevant_docs[qid]) > 0:
@@ -327,7 +335,8 @@ class InformationRetrievalEvaluator(BaseEvaluator):
         for name in self.score_functions:
             queries_result_list[name] = [[] for _ in range(len(query_embeddings))]
 
-        # Iterate over chunks of the corpus
+        query_chunk_size = self.query_chunk_size or len(query_embeddings)
+        # Keep corpus chunks on the outside so each document is encoded only once.
         for corpus_start_idx in trange(
             0, len(self.corpus), self.corpus_chunk_size, desc="Corpus Chunks", disable=not self.show_progress_bar
         ):
@@ -348,24 +357,30 @@ class InformationRetrievalEvaluator(BaseEvaluator):
             else:
                 sub_corpus_embeddings = corpus_embeddings[corpus_start_idx:corpus_end_idx]
 
-            for name, score_function in self.score_functions.items():
-                pair_scores = score_function(query_embeddings, sub_corpus_embeddings)
-                values, indices = self._select_top_k(pair_scores, max_k, corpus_start_idx)
-                del pair_scores
+            for start in range(0, len(query_embeddings), query_chunk_size):
+                end = min(start + query_chunk_size, len(query_embeddings))
+                if query_chunk_size >= len(query_embeddings):
+                    query_chunk = query_embeddings
+                elif isinstance(query_embeddings, Tensor) and query_embeddings.is_sparse:
+                    rows = torch.arange(start, end, device=query_embeddings.device)
+                    query_chunk = query_embeddings.index_select(0, rows)
+                else:
+                    query_chunk = query_embeddings[start:end]
 
-                for query_hits, scores, sub_corpus_ids in zip(
-                    queries_result_list[name], values.tolist(), indices.tolist(), strict=True
-                ):
-                    for sub_corpus_id, score in zip(sub_corpus_ids, scores):
-                        corpus_id = self.corpus_ids[corpus_start_idx + sub_corpus_id]
-                        # NOTE: TREC/BEIR/MTEB skips cases where the corpus_id is the same as the query_id, e.g.:
-                        # if corpus_id == self.queries_ids[query_itr]:
-                        #     continue
-                        # This is not done here, as this might be unexpected behaviour if the user just uses
-                        # sets of integers from 0 as query_ids and corpus_ids.
-                        query_hits.append((score, corpus_id))
-                    query_hits.sort(key=lambda x: (-x[0], x[1]))
-                    del query_hits[max_k:]
+                for name, score_function in self.score_functions.items():
+                    pair_scores = score_function(query_chunk, sub_corpus_embeddings)
+                    values, indices = self._select_top_k(pair_scores, max_k, corpus_start_idx)
+                    del pair_scores
+
+                    for query_hits, scores, sub_corpus_ids in zip(
+                        queries_result_list[name][start:end], values.tolist(), indices.tolist(), strict=True
+                    ):
+                        for sub_corpus_id, score in zip(sub_corpus_ids, scores):
+                            corpus_id = self.corpus_ids[corpus_start_idx + sub_corpus_id]
+                            # Query and corpus IDs can share a value without referring to the same item.
+                            query_hits.append((score, corpus_id))
+                        query_hits.sort(key=lambda x: (-x[0], x[1]))
+                        del query_hits[max_k:]
 
         for name in queries_result_list:
             for query_itr in range(len(queries_result_list[name])):

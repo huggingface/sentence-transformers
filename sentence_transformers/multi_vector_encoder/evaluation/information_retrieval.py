@@ -38,6 +38,8 @@ class MultiVectorInformationRetrievalEvaluator(InformationRetrievalEvaluator):
         corpus_chunk_size (int): How many documents to encode and score per round-trip. Larger values
             mean more encoded doc embeddings live in memory at once but fewer encode-pass round-trips.
             Defaults to 5000.
+        query_chunk_size (int, optional): Number of queries to score at once against each corpus chunk.
+            Defaults to None (score all queries at once). Requires independent scoring per query.
         chunk_elements (int, optional): Element budget for the 4D
             ``(batch_q, chunk, q_tokens, d_tokens)`` MaxSim scoring intermediate, forwarded to
             :func:`~sentence_transformers.util.similarity.maxsim`, which packs document chunks under it,

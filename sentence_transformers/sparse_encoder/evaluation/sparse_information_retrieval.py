@@ -34,6 +34,8 @@ class SparseInformationRetrievalEvaluator(InformationRetrievalEvaluator):
         corpus (Dict[str, str]): A dictionary mapping document IDs to documents.
         relevant_docs (Dict[str, Set[str]]): A dictionary mapping query IDs to a set of relevant document IDs.
         corpus_chunk_size (int): The size of each chunk of the corpus. Defaults to 50000.
+        query_chunk_size (int, optional): Number of queries to score at once against each corpus chunk.
+            Defaults to None (score all queries at once). Requires independent scoring per query.
         mrr_at_k (List[int]): A list of integers representing the values of k for MRR calculation. Defaults to [10].
         ndcg_at_k (List[int]): A list of integers representing the values of k for NDCG calculation. Defaults to [10].
         accuracy_at_k (List[int]): A list of integers representing the values of k for accuracy calculation. Defaults to [1, 3, 5, 10].
@@ -158,6 +160,7 @@ class SparseInformationRetrievalEvaluator(InformationRetrievalEvaluator):
         corpus_prompt: str | None = None,
         corpus_prompt_name: str | None = None,
         write_predictions: bool = False,
+        query_chunk_size: int | None = None,
     ) -> None:
         self.max_active_dims = max_active_dims
         self.sparsity_stats = {"query": defaultdict(list), "corpus": defaultdict(list)}
@@ -168,6 +171,7 @@ class SparseInformationRetrievalEvaluator(InformationRetrievalEvaluator):
             corpus=corpus,
             relevant_docs=relevant_docs,
             corpus_chunk_size=corpus_chunk_size,
+            query_chunk_size=query_chunk_size,
             mrr_at_k=mrr_at_k,
             ndcg_at_k=ndcg_at_k,
             accuracy_at_k=accuracy_at_k,
