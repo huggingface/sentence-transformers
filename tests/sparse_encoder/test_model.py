@@ -837,7 +837,8 @@ def test_save_load_prompts() -> None:
         assert config_path.exists()
         with open(config_path, encoding="utf8") as f:
             saved_config = json.load(f)
-        assert saved_config["prompts"] == {"query": "query: ", "document": ""}
+        # Unset prompts (here "document") are omitted, so reloading can still pick "passage"/"corpus" aliases.
+        assert saved_config["prompts"] == {"query": "query: "}
         assert saved_config["default_prompt_name"] == "query"
 
         fresh_model = SparseEncoder(str(model_path))
