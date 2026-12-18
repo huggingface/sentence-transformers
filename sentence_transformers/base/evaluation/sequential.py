@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Iterable
+from operator import itemgetter
 from typing import TYPE_CHECKING
 
 from sentence_transformers.base.evaluation.evaluator import BaseEvaluator
@@ -36,7 +37,7 @@ class SequentialEvaluator(BaseEvaluator):
             seq_evaluator = SequentialEvaluator([evaluator1, evaluator2, evaluator3])
     """
 
-    def __init__(self, evaluators: Iterable[BaseEvaluator], main_score_function=lambda scores: scores[-1]):
+    def __init__(self, evaluators: Iterable[BaseEvaluator], main_score_function=itemgetter(-1)):
         from sentence_transformers.sentence_transformer.evaluation.nano_retrieval import NanoRetrievalEvaluator
 
         super().__init__()
