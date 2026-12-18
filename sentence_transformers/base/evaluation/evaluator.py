@@ -97,15 +97,11 @@ class BaseEvaluator:
 
         if not name:
             return {key: maybe_to_float(value) for key, value in metrics.items()}
+
         prefixed_metrics = {name + "_" + key: maybe_to_float(value) for key, value in metrics.items()}
-        # A raw key can already start with the evaluator name (e.g. cosine_ndcg@10).
-        if (
-            hasattr(self, "primary_metric")
-            and self.primary_metric is not None
-            and self.primary_metric in metrics
-            and self.primary_metric not in prefixed_metrics
-        ):
-            self.primary_metric = name + "_" + self.primary_metric
+        primary_metric = getattr(self, "primary_metric", None)
+        if primary_metric in metrics and primary_metric not in prefixed_metrics:
+            self.primary_metric = name + "_" + primary_metric
         return prefixed_metrics
 
     def store_metrics_in_model_card_data(
