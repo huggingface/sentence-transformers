@@ -13,6 +13,7 @@ from tqdm.autonotebook import tqdm
 
 from .environment import is_datasets_available
 from .misc import _to_list
+from .similarity import SimilarityFunction
 
 logger = logging.getLogger(__name__)
 
@@ -252,8 +253,10 @@ def mine_hard_negatives(
         cache_folder (str, optional): Directory path for caching embeddings. If provided, the function will save
             ``query_embeddings_{hash}.npy`` and ``corpus_embeddings_{hash}.npy`` under this folder after the first run,
             and on subsequent calls will load from these files if they exist to avoid recomputation. The hashes are
-            computed based on the model name, the query/corpus prompts, and the queries/corpus, so changing the prompt
-            arguments invalidates the cache rather than silently returning embeddings from a different prompt.
+            computed based on the model name, the query/corpus prompts, whether embeddings are normalized for the
+            model's similarity function, and the queries/corpus, so changing the prompt arguments or switching between
+            cosine and non-cosine similarity functions invalidates the cache rather than silently returning stale
+            embeddings.
             Defaults to None.
         as_triplets (bool, optional): Deprecated. Use `output_format` instead. Defaults to None.
         margin (float, optional): Deprecated. Use `absolute_margin` or `relative_margin` instead. Defaults to None.
@@ -282,9 +285,14 @@ def mine_hard_negatives(
     if faiss_batch_size <= 0:
         raise ValueError(f"faiss_batch_size must be a positive integer, got {faiss_batch_size}.")
 
+    similarity_fn_name = getattr(model, "similarity_fn_name", "cosine")
+    if isinstance(similarity_fn_name, SimilarityFunction):
+        similarity_fn_name = similarity_fn_name.value
+    normalize_embeddings = similarity_fn_name in (None, "cosine")
+
     if use_faiss:
-        if model.similarity_fn_name in ("euclidean", "manhattan"):
-            raise ValueError(f"Set use_faiss=False to mine hard negatives with {model.similarity_fn_name} similarity.")
+        if similarity_fn_name in ("euclidean", "manhattan"):
+            raise ValueError(f"Set use_faiss=False to mine hard negatives with {similarity_fn_name} similarity.")
         try:
             import faiss
         except ImportError as exc:
@@ -466,12 +474,22 @@ def mine_hard_negatives(
         os.makedirs(cache_folder, exist_ok=True)
 
         model_name = model.model_card_data.base_model or ""
+        query_key = (
+            (model_name, query_prompt, query_prompt_name, queries)
+            if normalize_embeddings
+            else (model_name, query_prompt, query_prompt_name, queries, False)
+        )
+        corpus_key = (
+            (model_name, corpus_prompt, corpus_prompt_name, corpus)
+            if normalize_embeddings
+            else (model_name, corpus_prompt, corpus_prompt_name, corpus, False)
+        )
         query_hash = hashlib.sha256(
-            repr((model_name, query_prompt, query_prompt_name, queries)).encode(),
+            repr(query_key).encode(),
             usedforsecurity=False,
         ).hexdigest()
         corpus_hash = hashlib.sha256(
-            repr((model_name, corpus_prompt, corpus_prompt_name, corpus)).encode(),
+            repr(corpus_key).encode(),
             usedforsecurity=False,
         ).hexdigest()
 
@@ -502,7 +520,7 @@ def mine_hard_negatives(
                     corpus,
                     pool=pool,
                     batch_size=batch_size,
-                    normalize_embeddings=True,
+                    normalize_embeddings=normalize_embeddings,
                     convert_to_numpy=True,
                     show_progress_bar=True,
                     prompt_name=corpus_prompt_name,
@@ -513,7 +531,7 @@ def mine_hard_negatives(
                     queries,
                     pool=pool,
                     batch_size=batch_size,
-                    normalize_embeddings=True,
+                    normalize_embeddings=normalize_embeddings,
                     convert_to_numpy=True,
                     show_progress_bar=True,
                     prompt_name=query_prompt_name,
