@@ -232,6 +232,15 @@ def test_evaluator_name_matches_score_function(test_data, mock_model):
         assert results["sequential_score"] == results[retrieval.primary_metric]
 
 
+def test_repeated_cutoffs_preserve_scores_and_headers(test_data, mock_model):
+    baseline = InformationRetrievalEvaluator(*test_data, accuracy_at_k=[3, 1], mrr_at_k=[1])
+    repeated = InformationRetrievalEvaluator(*test_data, accuracy_at_k=[3, 1, 3], mrr_at_k=[1, 1])
+
+    assert repeated(mock_model) == baseline(mock_model)
+    assert repeated.accuracy_at_k == [3, 1]
+    assert repeated.csv_headers == baseline.csv_headers
+
+
 def test_metrics(test_data, mock_model, tmp_path: Path):
     queries, corpus, relevant_docs = test_data
 
