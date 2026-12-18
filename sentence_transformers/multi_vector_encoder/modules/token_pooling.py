@@ -36,20 +36,17 @@ def _unbind_padded(embeddings: Tensor, attention_mask: Tensor | None, padding_si
     if attention_mask is not None:
         return _unpad_token_embeddings({"token_embeddings": embeddings, "attention_mask": attention_mask})
 
-    if padding_side not in ("left", "right"):
-        raise ValueError(f"padding_side must be 'left' or 'right', got {padding_side!r}.")
+    if embeddings.numel() == 0:
+        return [emb[:0] for emb in embeddings]
 
-    result: list[Tensor] = []
-    for emb in embeddings:
-        real = (emb.abs().sum(dim=-1) > 0).nonzero(as_tuple=True)[0]
-        if real.numel() == 0:
-            result.append(emb[:0])
-        elif padding_side == "right":
-            result.append(emb[: int(real[-1]) + 1])
-        else:  # "left"
-            result.append(emb[int(real[0]) :])
-
-    return result
+    low, high = embeddings.aminmax(dim=-1)
+    real = (low < 0) | (high > 0)
+    if padding_side == "right":
+        real = real.flip(1)
+    padding = (~real).cumprod(dim=1).sum(dim=1).tolist()
+    if padding_side == "left":
+        return [emb[n:] for emb, n in zip(embeddings, padding, strict=True)]
+    return [emb[: len(emb) - n] for emb, n in zip(embeddings, padding, strict=True)]
 
 
 def _pad_to_3d(embeddings: list[Tensor], padding_side: str) -> Tensor:
