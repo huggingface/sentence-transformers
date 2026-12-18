@@ -70,6 +70,28 @@ def test_semantic_search_input_formats(query_format: str, corpus_format: str) ->
         assert [hit["score"] for hit in hits] == pytest.approx([hit["score"] for hit in expected_hits])
 
 
+@pytest.mark.parametrize("corpus_format", ["tensor", "numpy", "sparse"])
+def test_semantic_search_single_1d_corpus_chunked(corpus_format: str) -> None:
+    rng = np.random.default_rng(0)
+    queries = torch.from_numpy(rng.standard_normal((3, 16)).astype(np.float32))
+    corpus_2d = torch.from_numpy(rng.standard_normal((1, 16)).astype(np.float32))
+
+    if corpus_format == "tensor":
+        corpus_1d = corpus_2d[0]
+    elif corpus_format == "numpy":
+        corpus_1d = corpus_2d[0].numpy()
+    else:
+        corpus_1d = corpus_2d[0].to_sparse()
+
+    expected = semantic_search(queries, corpus_2d, corpus_chunk_size=4, top_k=2)
+    actual = semantic_search(queries, corpus_1d, corpus_chunk_size=4, top_k=2)
+
+    assert len(actual) == len(expected)
+    for hits, expected_hits in zip(actual, expected):
+        assert [hit["corpus_id"] for hit in hits] == [hit["corpus_id"] for hit in expected_hits]
+        assert [hit["score"] for hit in hits] == pytest.approx([hit["score"] for hit in expected_hits], abs=1e-6)
+
+
 @pytest.mark.parametrize("corpus", [torch.empty(0), np.array([]), []])
 def test_semantic_search_empty_corpus(corpus) -> None:
     assert semantic_search(torch.ones(2, 16), corpus) == [[], []]
