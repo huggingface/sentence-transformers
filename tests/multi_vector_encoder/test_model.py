@@ -1957,6 +1957,25 @@ def test_xtr_scores_chunk_budget_matches_single_matmul() -> None:
         assert torch.allclose(unchunked, chunked, atol=1e-6), f"budget={budget}"
 
 
+@pytest.mark.parametrize("chunk_elements", [None, 1])
+@pytest.mark.parametrize(
+    "query_dtype, document_dtype",
+    [(torch.bfloat16, torch.float32), (torch.float32, torch.bfloat16)],
+)
+def test_xtr_scores_accepts_mixed_float_dtypes(query_dtype, document_dtype, chunk_elements) -> None:
+    """Queries and documents may have different float dtypes, as in maxsim; scores are float32."""
+    from sentence_transformers.multi_vector_encoder.scoring import xtr_scores
+
+    generator = torch.Generator().manual_seed(11)
+    queries = torch.randn(2, 3, 8, generator=generator).to(query_dtype)
+    documents = torch.randn(2, 2, 4, 8, generator=generator).to(document_dtype)
+    expected = xtr_scores(queries.float(), documents.float(), top_k=6)
+    actual = xtr_scores(queries, documents, top_k=6, chunk_elements=chunk_elements)
+    assert actual.dtype == torch.float32
+    assert actual.shape == (2, 4)
+    torch.testing.assert_close(actual, expected)
+
+
 def test_colbert_scorers_match_the_maxsim_keyword_surface() -> None:
     """Every colbert scorer takes and forwards chunk_elements and length_normalize, so one kwargs
     dict works across the family and the default training path can bound its own memory."""

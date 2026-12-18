@@ -59,11 +59,12 @@ def xtr_scores(
         queries_embeddings = queries_embeddings.float()
     if not documents_embeddings.is_floating_point():
         documents_embeddings = documents_embeddings.float()
+    dtype = torch.promote_types(queries_embeddings.dtype, documents_embeddings.dtype)
     Qb, Qt, H = queries_embeddings.shape
     D, N, Dt, _ = documents_embeddings.shape
     Db = D * N
     docs_flat = documents_embeddings.reshape(Db, Dt, H)
-    Q_flat = queries_embeddings.reshape(Qb * Qt, H)
+    Q_flat = queries_embeddings.reshape(Qb * Qt, H).to(dtype)
     if documents_mask is not None:
         docs_mask_flat = documents_mask.reshape(Db, Dt)
     else:
@@ -75,7 +76,7 @@ def xtr_scores(
         queries_mask = _zero_row_mask(queries_embeddings).bool()
 
     if chunk_elements is None:
-        D_flat = docs_flat.reshape(Db * Dt, H).T
+        D_flat = docs_flat.reshape(Db * Dt, H).T.to(dtype)
         scores = (Q_flat @ D_flat).view(Qb, Qt, Db, Dt)
         scores.masked_fill_(
             ~docs_mask_flat.bool().unsqueeze(0).unsqueeze(0),
@@ -87,7 +88,7 @@ def xtr_scores(
         score_chunks = []
         for d_start, d_end in _chunk_ranges([Dt] * Db, Qb * Qt + H, chunk_elements):
             db = d_end - d_start
-            chunk_D_flat = docs_flat[d_start:d_end].reshape(db * Dt, H).T
+            chunk_D_flat = docs_flat[d_start:d_end].reshape(db * Dt, H).T.to(dtype)
             chunk_scores = (Q_flat @ chunk_D_flat).view(Qb, Qt, db, Dt)
             chunk_mask = docs_mask_flat[d_start:d_end]
             chunk_scores.masked_fill_(
