@@ -136,7 +136,7 @@ def test_ParaphraseMiningEvaluator_uses_model_similarity(similarity_fn_name: str
 def test_duplicates_dict_accepts_plain_dict(add_transitive_closure: bool) -> None:
     model = SentenceTransformer(modules=[BoW(["red", "blue"])], device="cpu")
     texts = {"a": "red", "b": "red", "c": "blue", "d": "red blue"}
-    duplicates = {"a": {"b": True, "d": False}, "b": {"a": True}}
+    duplicates = {"a": {"a": True, "b": True, "d": False}, "b": {"a": True}}
     evaluator = ParaphraseMiningEvaluator(
         texts,
         duplicates_list=[("b", "c")],
@@ -154,7 +154,7 @@ def test_duplicates_dict_accepts_plain_dict(add_transitive_closure: bool) -> Non
         write_csv=False,
     )(model)
     assert metrics == pytest.approx(expected)
-    assert duplicates == {"a": {"b": True, "d": False}, "b": {"a": True}}
+    assert duplicates == {"a": {"a": True, "b": True, "d": False}, "b": {"a": True}}
 
 
 def test_model_can_be_pickled_for_workers_after_paraphrase_evaluation() -> None:
