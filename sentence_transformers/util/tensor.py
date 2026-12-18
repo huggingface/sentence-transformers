@@ -292,7 +292,12 @@ def _unpad_token_embeddings(features: dict[str, Any]) -> list[Tensor]:
     embeddings = features["token_embeddings"]
     mask = features.get("attention_mask")
     if mask is not None:
-        return [row[keep] for row, keep in zip(embeddings, mask.bool(), strict=True)]
+        keep = mask.bool()
+        tokens = embeddings[keep]
+        if len(embeddings) == 1:
+            return [tokens]
+        lengths = keep.sum(dim=1).tolist()
+        return list(torch.split_with_sizes_copy(tokens, lengths))
     if "cu_seq_lens_q" in features:
         return list(embeddings.squeeze(0).split(features["cu_seq_lens_q"].diff().tolist()))
     return list(embeddings.unbind())

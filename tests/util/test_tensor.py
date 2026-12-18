@@ -13,12 +13,26 @@ from sentence_transformers.util.tensor import (
     _convert_to_tensor,
     _move_tensors_to_cpu,
     _move_tensors_to_device,
+    _unpad_token_embeddings,
     batch_to_device,
     normalize_embeddings,
     select_max_active_dims,
     to_scipy_coo,
     truncate_embeddings,
 )
+
+
+def test_unpad_token_embeddings_preserves_masked_rows_and_gradients(inference_device: str) -> None:
+    embeddings = torch.arange(36.0, device=inference_device).reshape(3, 4, 3).requires_grad_()
+    mask = torch.tensor([[0, 1, 0, 1], [0, 0, 0, 0], [1, 1, 1, 0]], device=inference_device)
+    rows = _unpad_token_embeddings({"token_embeddings": embeddings, "attention_mask": mask})
+
+    assert len(rows) == 3
+    for i, expected in enumerate(([1, 3], [], [0, 1, 2])):
+        torch.testing.assert_close(rows[i], embeddings[i, expected])
+        assert rows[i].untyped_storage().nbytes() == rows[i].nbytes
+    sum(row.sum() for row in rows).backward()
+    torch.testing.assert_close(embeddings.grad, mask.unsqueeze(-1).expand_as(embeddings).float())
 
 
 def test_batch_to_device_moves_nested_inputs_in_place():
