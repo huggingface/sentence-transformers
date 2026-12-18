@@ -3,6 +3,7 @@ from __future__ import annotations
 import numpy as np
 import pytest
 import torch
+from pytest import FixtureRequest
 
 from sentence_transformers import CrossEncoder
 
@@ -113,11 +114,12 @@ def test_multi_process_chunk_size(reranker_bert_tiny_model: CrossEncoder):
 @pytest.mark.slow
 @pytest.mark.parametrize("convert_to_tensor", [True, False])
 @pytest.mark.parametrize("convert_to_numpy", [True, False])
+@pytest.mark.parametrize("model_fixture", ["reranker_bert_tiny_model", "multiclass_bert_tiny_model"])
 def test_multi_process_with_empty_pairs(
-    reranker_bert_tiny_model: CrossEncoder, convert_to_tensor: bool, convert_to_numpy: bool
+    model_fixture: str, convert_to_tensor: bool, convert_to_numpy: bool, request: FixtureRequest
 ):
     # Test predicting with empty pairs
-    model = reranker_bert_tiny_model
+    model = request.getfixturevalue(model_fixture)
     pairs: list[list[str]] = []
 
     # Predict with empty pairs
@@ -134,9 +136,13 @@ def test_multi_process_with_empty_pairs(
     if convert_to_tensor:
         assert isinstance(scores_standard, torch.Tensor)
         assert scores_standard.numel() == 0
+        assert (scores_multi.shape, scores_multi.dtype) == (scores_standard.shape, scores_standard.dtype)
+        assert scores_standard.shape == ((0,) if model.num_labels == 1 else (0, model.num_labels))
     elif convert_to_numpy:
         assert isinstance(scores_standard, np.ndarray)
         assert scores_standard.size == 0
+        assert (scores_multi.shape, scores_multi.dtype) == (scores_standard.shape, scores_standard.dtype)
+        assert scores_standard.shape == ((0,) if model.num_labels == 1 else (0, model.num_labels))
     else:
         assert isinstance(scores_standard, list)
         assert len(scores_standard) == 0
