@@ -8,7 +8,7 @@ import numpy as np
 import torch
 from transformers.utils import is_torchdynamo_compiling
 
-from sentence_transformers.util.kernels import _configure_kernel, use_kernel_forward_from_hub
+from sentence_transformers.util.kernels import _configure_kernel, _validate_kernel_config, use_kernel_forward_from_hub
 from sentence_transformers.util.similarity import (
     _maxsim,
     _maxsim_pairwise,
@@ -319,10 +319,7 @@ class _MaxSimScorer:
         length_normalize: bool = False,
     ) -> None:
         if kernel_config is not None:
-            from transformers import KernelConfig
-
-            if not isinstance(kernel_config, KernelConfig):
-                raise TypeError("kernel_config must be a transformers.KernelConfig")
+            _validate_kernel_config(kernel_config)
 
         self.kernel_config = deepcopy(kernel_config)
         self.length_normalize = length_normalize
@@ -341,11 +338,12 @@ class _MaxSimScorer:
                 self.kernel_config,
                 device,
                 training=torch.is_grad_enabled(),
-                defaults={
-                    "STMaxSim": ("sentence-transformers/late-interaction-kernels", "MaxSim", 0),
-                    "STMaxSimPairwise": ("sentence-transformers/late-interaction-kernels", "MaxSimPairwise", 0),
+                default_kernel_mapping={
+                    "STMaxSim": {"cuda": ("sentence-transformers/late-interaction-kernels:MaxSim", {"version": 0})},
+                    "STMaxSimPairwise": {
+                        "cuda": ("sentence-transformers/late-interaction-kernels:MaxSimPairwise", {"version": 0})
+                    },
                 },
-                trust_remote_code=["sentence-transformers/late-interaction-kernels"],
             )
             self._operations[key] = operations
 

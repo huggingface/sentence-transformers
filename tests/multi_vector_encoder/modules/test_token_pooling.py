@@ -150,7 +150,7 @@ class TestHierarchicalTokenPooling:
 
     def test_reference_clustering_receives_batches(self, monkeypatch):
         documents = [_normed((length, 8)) for length in [0, 1, 2, 7, 11] * 7]
-        pooler = HierarchicalTokenPooling(2)
+        pooler = HierarchicalTokenPooling(2, use_kernels=False)
         reference = pooler.clustering.forward
         batch_sizes = []
 
@@ -165,7 +165,7 @@ class TestHierarchicalTokenPooling:
     @pytest.mark.parametrize(("mps_available", "expected"), [(True, [23, 690, 310]), (False, [23, 1000])])
     def test_long_documents_reduce_distance_batch_size(self, monkeypatch, mps_available, expected):
         monkeypatch.setattr(torch.backends.mps, "is_available", lambda: mps_available)
-        pooler = HierarchicalTokenPooling(2, normalize_embeddings=False)
+        pooler = HierarchicalTokenPooling(2, normalize_embeddings=False, use_kernels=False)
         documents = [torch.randn(length, 2) for length in [600] * 7 + [20] * 1000 + [600] * 16]
         batch_sizes = []
 
