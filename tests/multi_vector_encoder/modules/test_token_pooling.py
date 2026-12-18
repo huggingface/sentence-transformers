@@ -637,6 +637,15 @@ class TestBaseForwardVariableLength:
 
 
 class TestUnbindAndPadEdge:
+    def test_masked_pool_with_in_place_callback(self) -> None:
+        embeddings = torch.arange(12.0).reshape(3, 4, 1).requires_grad_()
+        mask = torch.tensor([[0, 1, 0, 1], [0, 0, 0, 0], [1, 0, 0, 0]])
+        pooling = LambdaTokenPooling(pool_fn=lambda row: row.mul_(2))
+        out = pooling.pool(embeddings, attention_mask=mask)
+        torch.testing.assert_close(out.squeeze(-1), torch.tensor([[2.0, 6.0], [0.0, 0.0], [16.0, 0.0]]))
+        out.sum().backward()
+        torch.testing.assert_close(embeddings.grad.squeeze(-1), 2 * mask.float())
+
     def test_3d_input_left_padded_with_mask(self) -> None:
         # Left-padded 3D input WITH mask (mask should short-circuit padding_side detection).
         docs = [_normed((6, 4)), _normed((10, 4))]

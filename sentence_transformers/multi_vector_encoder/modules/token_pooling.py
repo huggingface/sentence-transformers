@@ -34,8 +34,7 @@ def _unbind_padded(embeddings: Tensor, attention_mask: Tensor | None, padding_si
     sequence are preserved by the fallback path.
     """
     if attention_mask is not None:
-        mask = attention_mask.bool()
-        return [emb[m] for emb, m in zip(embeddings, mask)]
+        return _unpad_token_embeddings({"token_embeddings": embeddings, "attention_mask": attention_mask})
 
     if padding_side not in ("left", "right"):
         raise ValueError(f"padding_side must be 'left' or 'right', got {padding_side!r}.")
