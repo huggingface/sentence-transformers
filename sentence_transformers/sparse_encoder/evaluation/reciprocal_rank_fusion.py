@@ -17,13 +17,11 @@ logger = logging.getLogger(__name__)
 
 class ReciprocalRankFusionEvaluator(BaseEvaluator):
     """
-    This class evaluates a hybrid search approach using Reciprocal Rank Fusion (RRF).
+    Evaluates dense and sparse rankings and their Reciprocal Rank Fusion (RRF) using MRR@k, NDCG@k, and MAP.
 
-    Given a query and two separate ranked lists of documents from different retrievers (e.g., sparse and dense),
-    it combines them using the RRF formula and computes metrics like MRR@k, NDCG@k, and MAP.
-    Each retriever that returns a document contributes ``weight / (rrf_k + rank)`` to its score,
-    with ranks starting at 1. For example, set ``dense_weight=2.0`` to give a dense hit twice
-    the contribution of a sparse hit at the same rank. Individual retriever metrics are unchanged.
+    Each hit contributes ``weight / (rrf_k + rank)`` to the fused score, with ranks starting at 1.
+    Set ``dense_weight=1.1`` to increase the contribution of dense hits by 10%.
+
     MRR and NDCG average over ties in fused scores.
     MAP and NDCG are normalized using all known positives, including those absent from the retrieved lists.
 
@@ -61,7 +59,6 @@ class ReciprocalRankFusionEvaluator(BaseEvaluator):
         show_progress_bar: bool = False,
         write_csv: bool = True,
         write_predictions: bool = False,
-        *,
         dense_weight: float = 1.0,
         sparse_weight: float = 1.0,
     ):
@@ -336,5 +333,7 @@ class ReciprocalRankFusionEvaluator(BaseEvaluator):
         return {
             "at_k": self.at_k,
             "rrf_k": self.rrf_k,
+            "dense_weight": self.dense_weight,
+            "sparse_weight": self.sparse_weight,
             "write_predictions": self.write_predictions,
         }

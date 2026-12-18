@@ -199,12 +199,16 @@ def test_rrf_ties_preserve_dense_then_sparse_input_order(tmp_path):
 
 
 @pytest.mark.parametrize(("dense_weight", "sparse_weight", "expected"), [(2, 1, 1.0), (1, 2, 0.0), (1, 1, 0.5)])
-def test_rrf_weights_only_affect_fused_ranking(dense_weight, sparse_weight, expected):
+def test_rrf_weights(dense_weight, sparse_weight, expected):
     dense, sparse = _make_samples()
     kwargs = dict(dense_samples=dense[:1], sparse_samples=sparse[:1], at_k=1, write_csv=False)
     baseline = ReciprocalRankFusionEvaluator(**kwargs)()
-    results = ReciprocalRankFusionEvaluator(**kwargs, dense_weight=dense_weight, sparse_weight=sparse_weight)()
+    evaluator = ReciprocalRankFusionEvaluator(**kwargs, dense_weight=dense_weight, sparse_weight=sparse_weight)
+    config = evaluator.get_config_dict()
+    assert config["dense_weight"] == dense_weight
+    assert config["sparse_weight"] == sparse_weight
 
+    results = evaluator()
     assert results["mrr@1"] == pytest.approx(expected)
     if dense_weight == sparse_weight:
         assert results == baseline
@@ -221,16 +225,15 @@ def test_rrf_rejects_invalid_weights(name, value):
         ReciprocalRankFusionEvaluator(dense_samples=dense, sparse_samples=sparse, **{name: value})
 
 
-def test_rrf_weighted_overlap():
+@pytest.mark.parametrize(("dense_weight", "expected"), [(2, 1.0), (3, 0.5), (4, 0.0)])
+def test_rrf_weighted_overlap(dense_weight, expected):
     sample = {"query_id": "q1", "query": "query", "positive": ["shared"]}
     evaluator = ReciprocalRankFusionEvaluator(
         dense_samples=[{**sample, "documents": ["dense", "shared"]}],
         sparse_samples=[{**sample, "documents": ["sparse", "shared"]}],
         rrf_k=2,
-        dense_weight=2.0,
-        sparse_weight=1.0,
+        dense_weight=dense_weight,
         at_k=1,
         write_csv=False,
     )
-    # The shared hit scores 2/4 + 1/4, beating the dense-only hit at 2/3.
-    assert evaluator()["mrr@1"] == pytest.approx(1.0)
+    assert evaluator()["mrr@1"] == pytest.approx(expected)
