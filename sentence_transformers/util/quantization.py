@@ -219,7 +219,9 @@ def semantic_search_usearch(
     keep `top_k`.
 
     Scalar-quantized candidates are dequantized before rescoring. Use the same `ranges` or
-    `calibration_embeddings` that were used to quantize the corpus.
+    `calibration_embeddings` that were used to quantize the corpus. For int8 inner-product
+    search with rescoring, the initial search uses a signed approximation of each query
+    weighted by the corpus quantization steps.
 
     Args:
         query_embeddings: Embeddings of the query sentences. Ideally not
@@ -276,7 +278,7 @@ def semantic_search_usearch(
     Each query yields at most `top_k` results, and fewer when the index holds fewer matches.
     The time taken for the search is a float value.
     """
-    from usearch.index import Index
+    from usearch.index import Index, MetricKind
 
     if corpus_embeddings is not None and corpus_index is not None:
         raise ValueError("Only corpus_embeddings or corpus_index should be used, not both.")
@@ -327,14 +329,18 @@ def semantic_search_usearch(
                     'and pass `corpus_precision="..."` to `semantic_search_usearch`.'
                 )
 
-        if rescore_embeddings is not None and corpus_precision == "int8" and ranges is None:
+        rescore_int8 = rescore_embeddings is not None and corpus_precision == "int8"
+        if rescore_int8 and ranges is None:
             ranges = _get_quantization_ranges(query_embeddings, corpus_precision, calibration_embeddings)
-        query_embeddings = quantize_embeddings(
-            query_embeddings,
-            precision=corpus_precision,
-            ranges=ranges,
-            calibration_embeddings=calibration_embeddings,
-        )
+        if rescore_int8 and corpus_index.metric == MetricKind.IP:
+            query_embeddings = _quantize_usearch_ip_queries(query_embeddings, ranges)
+        else:
+            query_embeddings = quantize_embeddings(
+                query_embeddings,
+                precision=corpus_precision,
+                ranges=ranges,
+                calibration_embeddings=calibration_embeddings,
+            )
     elif rescore:
         logger.warning(
             "Rescoring is enabled but the query embeddings are quantized. Either pass `rescore=False` or don't quantize the query embeddings."
@@ -393,6 +399,22 @@ def semantic_search_usearch(
     if output_index:
         outputs = (*outputs, corpus_index)
     return outputs
+
+
+def _quantize_usearch_ip_queries(queries: np.ndarray, ranges: np.ndarray) -> np.ndarray:
+    # For a stored code c, q @ dequantize(c) ranks candidates by (q * spans) @ c.
+    # The offset and the factor of 1/255 are common to all documents.
+    starts, ends = ranges.astype(np.float32, copy=False)
+    spans = ends - starts
+    # Constant features cannot distinguish in-range documents. If the entire calibration
+    # is constant, use the same unit steps as quantize_embeddings.
+    if not spans.any():
+        spans.fill(1)
+    weighted = queries * spans
+    # The i8 index needs signed bytes. Use one scale per query to preserve its direction.
+    peak = np.abs(weighted).max(axis=-1, keepdims=True)
+    np.divide(weighted, peak, out=weighted, where=peak != 0)
+    return np.rint(weighted * 127).astype(np.int8)
 
 
 def _rescore_candidates(
