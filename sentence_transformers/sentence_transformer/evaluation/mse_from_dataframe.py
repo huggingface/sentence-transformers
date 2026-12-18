@@ -24,10 +24,9 @@ class MSEEvaluatorFromDataFrame(BaseEvaluator):
             [{'en': 'My sentence in English', 'es': 'Oración en español', 'fr': 'Phrase en français'...},
              {'en': 'My second sentence', ...}]
         teacher_model (SentenceTransformer): The teacher model used to compute the sentence embeddings.
-        combinations (List[Tuple[str, str]]): Must be of the format ``[('en', 'es'), ('en', 'fr'), ...]``.
-            First entry in a tuple is the source language. The sentence in the respective language will be fetched from
-            the dataframe and passed to the teacher model. Second entry in a tuple is the target language. Sentence
-            will be fetched from the dataframe and passed to the student model
+        combinations (List[Tuple[str, str]]): One or more (source, target) language pairs, e.g. ``[('en', 'es')]``.
+            The teacher encodes the source and the student encodes the target. Each pair needs at least one row
+            with non-blank text in both languages.
         batch_size (int, optional): The batch size to compute sentence embeddings. Defaults to 8.
         name (str, optional): The name of the evaluator. Defaults to "".
         write_csv (bool, optional): Whether to write the results to a CSV file. Defaults to True.
@@ -46,6 +45,8 @@ class MSEEvaluatorFromDataFrame(BaseEvaluator):
         truncate_dim: int | None = None,
     ):
         super().__init__()
+        if not combinations:
+            raise ValueError("MSEEvaluatorFromDataFrame needs at least one language pair.")
         self.combinations = combinations
         self.name = name
         self.batch_size = batch_size
@@ -71,6 +72,9 @@ class MSEEvaluatorFromDataFrame(BaseEvaluator):
                     all_source_sentences.add(row[src_lang])
                     src_sentences.append(row[src_lang])
                     trg_sentences.append(row[trg_lang])
+
+            if not src_sentences:
+                raise ValueError(f"No non-blank sentence pairs found for {src_lang}-{trg_lang}.")
 
             self.data[(src_lang, trg_lang)] = (src_sentences, trg_sentences)
             self.csv_headers.append(f"{src_lang}-{trg_lang}")

@@ -65,13 +65,23 @@ def test_mse_equal_sentence_counts_preserve_score(evaluator_cls, sentence_count,
     assert float(row[2]) == pytest.approx(-metrics["paired_negative_mse"])
 
 
+@pytest.mark.parametrize(
+    ("combinations", "match"),
+    [([], "at least one language pair"), ([("en", "fr")], "en-fr"), ([("en", "es"), ("en", "fr")], "en-fr")],
+)
+def test_mse_dataframe_rejects_empty_language_pairs(combinations, match):
+    rows = [{"en": "house", "es": "casa", "fr": " "}]
+    with pytest.raises(ValueError, match=match):
+        MSEEvaluatorFromDataFrame(rows, Mock(), combinations)
+
+
 def test_mse_dataframe_preserves_per_language_csv(tmp_path):
     teacher = Mock()
     teacher.encode.return_value = np.array([[0.0]])
     student = Mock()
     student.encode.side_effect = [np.array([[1.0]]), np.array([[2.0]])]
     evaluator = MSEEvaluatorFromDataFrame(
-        [{"en": "source", "es": "target_es", "fr": "target_fr"}],
+        [{"en": "source", "es": "target_es", "fr": "target_fr"}, {"en": "skip", "es": "", "fr": " "}],
         teacher,
         combinations=[("en", "es"), ("en", "fr")],
         name="languages",
