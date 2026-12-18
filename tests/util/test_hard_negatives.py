@@ -13,10 +13,12 @@ from unittest.mock import Mock
 
 import pytest
 import torch
+from tokenizers import Tokenizer, models, pre_tokenizers
 from torch import Tensor
 
 from sentence_transformers import CrossEncoder
 from sentence_transformers.sentence_transformer.model import SentenceTransformer
+from sentence_transformers.sentence_transformer.modules import StaticEmbedding
 from sentence_transformers.util import cos_sim, mine_hard_negatives, pairwise_cos_sim
 
 pytest.importorskip("datasets", exc_type=ModuleNotFoundError)
@@ -2218,3 +2220,124 @@ def test_corpus_input_types(corpus_type: str, monkeypatch: pytest.MonkeyPatch) -
         verbose=False,
     )
     assert result.to_dict() == {"query": ["q"], "positive": ["p"], "negative": ["n_more_similar"]}
+
+
+def _make_static_st_model(vocab_embeddings: dict[str, list[float]], similarity_fn_name: str) -> SentenceTransformer:
+    vocab = {"[UNK]": 0, **{token: idx + 1 for idx, token in enumerate(vocab_embeddings)}}
+    dim = len(next(iter(vocab_embeddings.values())))
+    weights = torch.tensor([[0.0] * dim, *vocab_embeddings.values()], dtype=torch.float32)
+    tokenizer = Tokenizer(models.WordLevel(vocab, unk_token="[UNK]"))
+    tokenizer.pre_tokenizer = pre_tokenizers.Whitespace()
+    return SentenceTransformer(
+        modules=[StaticEmbedding(tokenizer, embedding_weights=weights)],
+        similarity_fn_name=similarity_fn_name,
+        device="cpu",
+    )
+
+
+@pytest.mark.parametrize("use_faiss", [False, True])
+def test_non_cosine_dot_product_preserves_embedding_magnitudes(use_faiss: bool) -> None:
+    if use_faiss:
+        pytest.importorskip("faiss")
+    model = _make_static_st_model(
+        {
+            "q": [1.0, 0.0],
+            "pos": [5.0, 0.0],  # dot=5.0, cos=1.0
+            "high_dot": [4.0, 3.0],  # dot=4.0, cos=0.8
+            "high_cos": [0.9, 0.1],  # dot=0.9, cos=~0.9939
+        },
+        similarity_fn_name="dot",
+    )
+    dataset = Dataset.from_dict({"query": ["q"], "positive": ["pos"]})
+
+    result = mine_hard_negatives(
+        dataset=dataset,
+        model=model,
+        corpus=["pos", "high_dot", "high_cos"],
+        num_negatives=1,
+        min_score=2.0,
+        use_faiss=use_faiss,
+        output_format="triplet",
+        output_scores=True,
+        verbose=False,
+    )
+
+    assert len(result) == 1
+    assert result[0]["negative"] == "high_dot"
+    assert result[0]["scores"] == pytest.approx([5.0, 4.0])
+
+
+@pytest.mark.parametrize("similarity_fn_name", ["euclidean", "manhattan"])
+def test_non_cosine_distance_metrics_preserve_embedding_magnitudes(similarity_fn_name: str) -> None:
+    model = _make_static_st_model(
+        {
+            "q": [1.0, 0.0],
+            "pos": [1.0, 0.0],  # distance=0.0
+            "collinear_far": [100.0, 0.0],  # distance=99.0 (would collapse to 0.0 if L2-normalized)
+            "near_off_axis": [1.0, 0.5],  # distance=0.5
+        },
+        similarity_fn_name=similarity_fn_name,
+    )
+    dataset = Dataset.from_dict({"query": ["q"], "positive": ["pos"]})
+
+    result = mine_hard_negatives(
+        dataset=dataset,
+        model=model,
+        corpus=["pos", "collinear_far", "near_off_axis"],
+        num_negatives=1,
+        use_faiss=False,
+        output_format="triplet",
+        output_scores=True,
+        verbose=False,
+    )
+
+    assert len(result) == 1
+    assert result[0]["negative"] == "near_off_axis"
+    assert result[0]["scores"] == pytest.approx([0.0, -0.5])
+
+
+def test_cache_separates_normalized_and_unnormalized_embeddings(tmp_path: Path) -> None:
+    model = _make_static_st_model(
+        {
+            "q": [1.0, 0.0],
+            "pos": [5.0, 0.0],
+            "high_dot": [4.0, 3.0],
+            "high_cos": [0.9, 0.1],
+        },
+        similarity_fn_name="cosine",
+    )
+    dataset = Dataset.from_dict({"query": ["q"], "positive": ["pos"]})
+    cache_dir = str(tmp_path / "cache")
+
+    result_cos = mine_hard_negatives(
+        dataset=dataset,
+        model=model,
+        corpus=["pos", "high_dot", "high_cos"],
+        num_negatives=1,
+        use_faiss=False,
+        output_format="triplet",
+        output_scores=True,
+        cache_folder=cache_dir,
+        verbose=False,
+    )
+    assert result_cos[0]["negative"] == "high_cos"
+    assert result_cos[0]["scores"] == pytest.approx([1.0, 0.9 / math.hypot(0.9, 0.1)])
+
+    model.similarity_fn_name = "dot"
+    result_dot = mine_hard_negatives(
+        dataset=dataset,
+        model=model,
+        corpus=["pos", "high_dot", "high_cos"],
+        num_negatives=1,
+        use_faiss=False,
+        output_format="triplet",
+        output_scores=True,
+        cache_folder=cache_dir,
+        verbose=False,
+    )
+    assert result_dot[0]["negative"] == "high_dot"
+    assert result_dot[0]["scores"] == pytest.approx([5.0, 4.0])
+
+    cache_files = os.listdir(cache_dir)
+    assert sum(f.startswith("query_embeddings_") for f in cache_files) == 2
+    assert sum(f.startswith("corpus_embeddings_") for f in cache_files) == 2
