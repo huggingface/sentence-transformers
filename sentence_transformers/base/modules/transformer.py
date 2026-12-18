@@ -929,8 +929,7 @@ class Transformer(InputModule):
                 )
 
             if do_lower_case:
-                # NOTE: All Transformers v5 tokenizers are fast tokenizers, but we keep the v4 branch for compatibility
-                if self.tokenizer.is_fast:
+                if hasattr(self.tokenizer, "backend_tokenizer"):
                     normalizer = self.tokenizer.backend_tokenizer.normalizer
                     if not _has_lowercase(normalizer):
                         new_normalizers = [Lowercase()]
