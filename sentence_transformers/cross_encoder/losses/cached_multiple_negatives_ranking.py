@@ -9,14 +9,14 @@ import torch
 import tqdm
 from torch import Tensor, nn
 
-from sentence_transformers.base.losses.gradcache import RandContext, _backward_hook, _validate_mini_batch_num_tokens
-from sentence_transformers.cross_encoder.losses.multiple_negatives_ranking import MultipleNegativesRankingLoss
-from sentence_transformers.cross_encoder.losses.pair_scoring import (
-    concatenate_logits,
-    slice_features,
-    sort_pairs,
-    tokenize_by_token_budget,
+from sentence_transformers.base.losses.gradcache import (
+    RandContext,
+    _backward_hook,
+    _create_minibatch,
+    _validate_mini_batch_num_tokens,
 )
+from sentence_transformers.cross_encoder.losses.multiple_negatives_ranking import MultipleNegativesRankingLoss
+from sentence_transformers.cross_encoder.losses.pair_scoring import concatenate_logits, sort_pairs
 from sentence_transformers.cross_encoder.model import CrossEncoder
 from sentence_transformers.util import batch_to_device
 
@@ -32,8 +32,8 @@ class CachedMultipleNegativesRankingLoss(MultipleNegativesRankingLoss):
         scale: float = 10.0,
         activation_fn: nn.Module | None = nn.Sigmoid(),
         mini_batch_size: int = 32,
-        show_progress_bar: bool = False,
         mini_batch_num_tokens: int | None = None,
+        show_progress_bar: bool = False,
     ) -> None:
         """
         Boosted version of :class:`~sentence_transformers.cross_encoder.losses.MultipleNegativesRankingLoss` that
@@ -71,13 +71,11 @@ class CachedMultipleNegativesRankingLoss(MultipleNegativesRankingLoss):
             activation_fn (:class:`~torch.nn.Module`): Activation function applied to the logits before computing the loss. Defaults to :class:`~torch.nn.Sigmoid`.
             mini_batch_size (int, optional): Mini-batch size for the forward pass. Pairs are grouped by length
                 to reduce padding across mini-batches unless the inputs are flattened. Defaults to 32.
+            mini_batch_num_tokens (int, optional): For text pairs only. If set, replaces ``mini_batch_size``
+                with a token budget per mini-batch, including padding. A pair exceeding the budget is
+                processed alone. All pairs are tokenized together on the CPU, which can increase host
+                memory usage. Left padding is preserved to keep token positions unchanged. Defaults to None.
             show_progress_bar (bool, optional): Whether to show a progress bar during the forward pass. Defaults to False.
-            mini_batch_num_tokens (int, optional): If set, ``mini_batch_size`` is ignored. All pairs are tokenized at
-                once, sorted by token count, and packed into mini-batches of at most this many tokens, including
-                padding (flattened inputs have no padding and keep their order). This bounds the memory usage when the
-                text lengths vary a lot. A pair longer than the budget gets its own mini-batch. Only text pairs are
-                supported, and overrides of :meth:`predict_minibatch` and :meth:`predict_minibatch_iter` are not
-                called. Defaults to None.
 
         .. note::
 
@@ -143,23 +141,35 @@ class CachedMultipleNegativesRankingLoss(MultipleNegativesRankingLoss):
         self.mini_batch_num_tokens = mini_batch_num_tokens
         self.show_progress_bar = show_progress_bar
 
-        self.cross_entropy_loss = nn.CrossEntropyLoss()
+    def _tokenize_pairs(
+        self, pairs: list[tuple[str, str]], prompt: str | None, task: str | None
+    ) -> tuple[dict[str, Any], Tensor, list[tuple[int, int]]]:
+        """Sort pairs by padded width and pack each mini-batch up to the token budget."""
+        features = dict(self.model.preprocess(pairs, prompt=prompt, task=task))
+        mask = features.get("attention_mask")
+        if mask is None or any(isinstance(v, Tensor) and v.shape != mask.shape for v in features.values()):
+            raise ValueError("mini_batch_num_tokens only supports text pairs. Use mini_batch_size instead.")
 
-        if not isinstance(self.model, CrossEncoder):
-            raise ValueError(
-                f"{self.__class__.__name__} expects a model of type CrossEncoder, "
-                f"but got a model of type {type(self.model)}."
-            )
+        widths = mask.sum(dim=1)
+        widths[mask[:, 0] == 0] = mask.size(1)  # GradCache preserves left padding.
+        widths, order = widths.sort(descending=True, stable=True)
+        for key, value in features.items():
+            if isinstance(value, Tensor):
+                features[key] = value[order]
 
-        if self.model.num_labels != 1:
-            raise ValueError(
-                f"{self.__class__.__name__} expects a model with 1 output label, "
-                f"but got a model with {self.model.num_labels} output labels."
-            )
+        widths = widths.tolist()
+        ranges = []
+        begin = 0
+        while begin < len(pairs):
+            size = max(1, self.mini_batch_num_tokens // widths[begin])
+            end = min(begin + size, len(pairs))
+            ranges.append((begin, end))
+            begin = end
+        return features, order.to(self.model.device), ranges
 
     def predict_minibatch(
         self,
-        pairs: list[list[str]],
+        pairs: list[tuple[str, str]] | dict[str, Any],
         with_grad: bool,
         copy_random_state: bool,
         random_state: RandContext | None = None,
@@ -172,20 +182,9 @@ class CachedMultipleNegativesRankingLoss(MultipleNegativesRankingLoss):
         state for devices it sees tensors for. Snapshotting the raw strings caught no device state, so on
         CUDA the backward re-prediction drew different dropout masks than the cached gradients belonged to.
         """
-        features = self.model.preprocess(pairs, prompt=prompt, task=task)
-        return self._predict_features(features, with_grad, copy_random_state, random_state)
-
-    def _predict_features(
-        self,
-        features: dict[str, Any],
-        with_grad: bool,
-        copy_random_state: bool,
-        random_state: RandContext | None = None,
-    ) -> tuple[Tensor, RandContext | None]:
-        """Do forward pass on tokenized pairs. They are moved to the device before the RNG snapshot, see
-        :meth:`predict_minibatch`."""
         grad_context = nullcontext if with_grad else torch.no_grad
         random_state_context = nullcontext() if random_state is None else random_state
+        features = pairs if isinstance(pairs, dict) else self.model.preprocess(pairs, prompt=prompt, task=task)
         features = batch_to_device(features, self.model.device)
         with random_state_context:
             with grad_context():
@@ -195,35 +194,30 @@ class CachedMultipleNegativesRankingLoss(MultipleNegativesRankingLoss):
 
     def predict_minibatch_iter(
         self,
-        pairs: list[list[str]],
+        pairs: list[tuple[str, str]] | dict[str, Any],
         with_grad: bool,
         copy_random_state: bool,
         random_states: list[RandContext] | None = None,
         prompt: str | None = None,
         task: str | None = None,
+        ranges: list[tuple[int, int]] | None = None,
     ) -> Iterator[tuple[Tensor, RandContext | None]]:
-        """Do forward pass on all the minibatches of the input features and yield corresponding embeddings."""
-        for i, b in enumerate(
-            tqdm.trange(
-                0,
-                len(pairs),
-                self.mini_batch_size,
-                desc="Predict mini-batches",
-                disable=not self.show_progress_bar,
-            )
+        """Predict raw or pre-tokenized pairs in mini-batches."""
+        if ranges is None:
+            count = len(pairs["attention_mask"]) if isinstance(pairs, dict) else len(pairs)
+            ranges = [(i, i + self.mini_batch_size) for i in range(0, count, self.mini_batch_size)]
+        for i, (begin, end) in enumerate(
+            tqdm.tqdm(ranges, desc="Predict mini-batches", disable=not self.show_progress_bar)
         ):
-            e = b + self.mini_batch_size
-            mini_batch_pairs = pairs[b:e]
-
-            logits, random_state = self.predict_minibatch(
-                pairs=mini_batch_pairs,
+            batch = _create_minibatch(pairs, begin, end) if isinstance(pairs, dict) else pairs[begin:end]
+            yield self.predict_minibatch(
+                pairs=batch,
                 with_grad=with_grad,
                 copy_random_state=copy_random_state,
                 random_state=None if random_states is None else random_states[i],
                 prompt=prompt,
                 task=task,
             )
-            yield logits, random_state  # logits: (mbsz,)
 
     def embed_minibatch_iter(
         self,
@@ -233,27 +227,14 @@ class CachedMultipleNegativesRankingLoss(MultipleNegativesRankingLoss):
         random_states: list[RandContext] | None = None,
         ranges: list[tuple[int, int]] | None = None,
     ) -> Iterator[tuple[Tensor, RandContext | None]]:
-        """Adapter for the shared backward hook, which iterates per-column features. This loss has one
-        "column": the flat pair list, bundled with the prompt/task it must be tokenized with. With
-        ``mini_batch_num_tokens``, it is the tokenized pairs instead, split by ``ranges``."""
+        """Adapt raw pairs or tokenized features to the shared GradCache backward hook."""
         if ranges is not None:
-            for i, (begin, end) in enumerate(
-                tqdm.tqdm(ranges, desc="Predict mini-batches", disable=not self.show_progress_bar)
-            ):
-                yield self._predict_features(
-                    slice_features(sentence_feature, begin, end),
-                    with_grad=with_grad,
-                    copy_random_state=copy_random_state,
-                    random_state=None if random_states is None else random_states[i],
-                )
-            return
+            sentence_feature = {"pairs": sentence_feature, "ranges": ranges}
         yield from self.predict_minibatch_iter(
-            pairs=sentence_feature["pairs"],
+            **sentence_feature,
             with_grad=with_grad,
             copy_random_state=copy_random_state,
             random_states=random_states,
-            prompt=sentence_feature["prompt"],
-            task=sentence_feature["task"],
         )
 
     def calculate_loss_and_cache_gradients(
@@ -276,9 +257,7 @@ class CachedMultipleNegativesRankingLoss(MultipleNegativesRankingLoss):
             pairs, order = sort_pairs(self.model, pairs, self.mini_batch_size)
             sentence_feature, ranges = {"pairs": pairs, "prompt": prompt, "task": task}, None
         else:
-            sentence_feature, order, ranges = tokenize_by_token_budget(
-                self.model, pairs, self.mini_batch_num_tokens, prompt, task
-            )
+            sentence_feature, order, ranges = self._tokenize_pairs(pairs, prompt, task)
         grad_enabled = torch.is_grad_enabled()
 
         chunks = []

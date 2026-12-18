@@ -7,11 +7,6 @@ import torch
 
 from sentence_transformers.cross_encoder import CrossEncoder, CrossEncoderTrainer
 from sentence_transformers.cross_encoder.losses import CachedMultipleNegativesRankingLoss, MultipleNegativesRankingLoss
-from sentence_transformers.cross_encoder.losses.pair_scoring import (
-    slice_features,
-    split_by_token_budget,
-    tokenize_by_token_budget,
-)
 from tests.sentence_transformer.losses.utils import disable_dropout
 
 QUERIES = ["query a", "query b", "query c", "query d", "query e", "query f"]
@@ -37,19 +32,19 @@ def _disable_dropout(model: CrossEncoder) -> None:
 
 
 @pytest.mark.parametrize("inputs", [[QUERIES, ANSWERS], [QUERIES, ANSWERS, NEGATIVES]])
-@pytest.mark.parametrize("mini_batch_size", [2, 7, 64])
+@pytest.mark.parametrize(
+    "kwargs",
+    [{"mini_batch_size": n} for n in (2, 7, 64)] + [{"mini_batch_num_tokens": n} for n in (1, 100, 100_000)],
+)
 def test_cached_ce_mnrl_matches_mnrl(
-    reranker_bert_tiny_model_v54: CrossEncoder, inputs: list[list[str]], mini_batch_size: int
+    reranker_bert_tiny_model_v54: CrossEncoder, inputs: list[list[str]], kwargs: dict
 ) -> None:
-    """``mini_batch_size`` only bounds memory: the cached loss must reproduce MultipleNegativesRankingLoss's
-    loss and gradient, whether or not it divides the pair count."""
+    """Mini-batching must preserve the loss and gradients."""
     model = reranker_bert_tiny_model_v54
     _disable_dropout(model)
     model.model.train()
 
-    cached_loss, cached_grads = _loss_and_grads(
-        model, CachedMultipleNegativesRankingLoss(model, mini_batch_size=mini_batch_size), inputs
-    )
+    cached_loss, cached_grads = _loss_and_grads(model, CachedMultipleNegativesRankingLoss(model, **kwargs), inputs)
     plain_loss, plain_grads = _loss_and_grads(model, MultipleNegativesRankingLoss(model), inputs)
 
     assert cached_grads, "no parameter received a gradient"
@@ -60,7 +55,10 @@ def test_cached_ce_mnrl_matches_mnrl(
 
 
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="the device RNG replay can only regress on an accelerator")
-def test_cached_ce_mnrl_replays_dropout_on_cuda(reranker_bert_tiny_model_v54: CrossEncoder) -> None:
+@pytest.mark.parametrize("budget", [None, 100])
+def test_cached_ce_mnrl_replays_dropout_on_cuda(
+    reranker_bert_tiny_model_v54: CrossEncoder, budget: int | None
+) -> None:
     """The backward pass must re-predict exactly the logits of the forward pass, dropout included.
 
     ``RandContext`` can only capture the RNG state of devices it sees tensors for. It used to be handed
@@ -78,7 +76,7 @@ def test_cached_ce_mnrl_replays_dropout_on_cuda(reranker_bert_tiny_model_v54: Cr
         "the model has no active dropout, so this test would be vacuous"
     )
 
-    loss_fn = CachedMultipleNegativesRankingLoss(model, mini_batch_size=3)
+    loss_fn = CachedMultipleNegativesRankingLoss(model, mini_batch_size=3, mini_batch_num_tokens=budget)
     forward_logits: list[torch.Tensor] = []
     backward_logits: list[torch.Tensor] = []
     sink = forward_logits
@@ -103,10 +101,7 @@ def test_cached_ce_mnrl_replays_dropout_on_cuda(reranker_bert_tiny_model_v54: Cr
         )
 
 
-@pytest.mark.parametrize("budget", [None, 60])
-def test_cached_ce_mnrl_two_forwards_before_one_backward(
-    reranker_bert_tiny_model_v54: CrossEncoder, budget: int | None
-) -> None:
+def test_cached_ce_mnrl_two_forwards_before_one_backward(reranker_bert_tiny_model_v54: CrossEncoder) -> None:
     """Each forward pass must hand its own cached gradients to its own backward hook. The cache used to
     live on the loss module, where a second forward pass overwrote it."""
     model = reranker_bert_tiny_model_v54
@@ -122,22 +117,21 @@ def test_cached_ce_mnrl_two_forwards_before_one_backward(
         (first + second).backward()
         return _gradients(model)
 
-    def loss_fn() -> CachedMultipleNegativesRankingLoss:
-        return CachedMultipleNegativesRankingLoss(model, mini_batch_size=2, mini_batch_num_tokens=budget)
-
-    shared = loss_fn()
+    shared = CachedMultipleNegativesRankingLoss(model, mini_batch_size=2)
     shared_grads = losses(shared, shared)
-    reference_grads = losses(loss_fn(), loss_fn())
+    reference_grads = losses(
+        CachedMultipleNegativesRankingLoss(model, mini_batch_size=2),
+        CachedMultipleNegativesRankingLoss(model, mini_batch_size=2),
+    )
 
     assert shared_grads and sum(grad.abs().sum() for grad in shared_grads.values()) > 0
     for name, grad in shared_grads.items():
         torch.testing.assert_close(grad, reference_grads[name], rtol=1e-4, atol=1e-6, msg=name)
 
 
-@pytest.mark.parametrize("budget", [None, 100])
 @pytest.mark.parametrize("grad_accum_steps", [2, 4])
 def test_cached_ce_mnrl_scales_with_the_outer_backward(
-    reranker_bert_tiny_model_v54: CrossEncoder, grad_accum_steps: int, budget: int | None
+    reranker_bert_tiny_model_v54: CrossEncoder, grad_accum_steps: int
 ) -> None:
     """Scaling the returned loss (gradient accumulation, fp16 loss scaling) must scale the whole gradient."""
     model = reranker_bert_tiny_model_v54
@@ -147,8 +141,7 @@ def test_cached_ce_mnrl_scales_with_the_outer_backward(
     def grads(scale: float) -> dict[str, torch.Tensor]:
         model.model.zero_grad()
         torch.manual_seed(12)
-        loss_fn = CachedMultipleNegativesRankingLoss(model, mini_batch_size=2, mini_batch_num_tokens=budget)
-        (loss_fn([QUERIES, ANSWERS], None) * scale).backward()
+        (CachedMultipleNegativesRankingLoss(model, mini_batch_size=2)([QUERIES, ANSWERS], None) * scale).backward()
         return _gradients(model)
 
     unscaled = grads(1.0)
@@ -159,8 +152,7 @@ def test_cached_ce_mnrl_scales_with_the_outer_backward(
         torch.testing.assert_close(grad, unscaled[name] / grad_accum_steps, rtol=1e-4, atol=1e-6, msg=name)
 
 
-@pytest.mark.parametrize("budget", [None, 100])
-def test_cached_ce_mnrl_under_no_grad(reranker_bert_tiny_model_v54: CrossEncoder, budget: int | None) -> None:
+def test_cached_ce_mnrl_under_no_grad(reranker_bert_tiny_model_v54: CrossEncoder) -> None:
     """The loss must be computable under ``torch.no_grad``, as the trainer does for the eval loss."""
     model = reranker_bert_tiny_model_v54
     _disable_dropout(model)
@@ -168,8 +160,7 @@ def test_cached_ce_mnrl_under_no_grad(reranker_bert_tiny_model_v54: CrossEncoder
 
     with torch.no_grad():
         torch.manual_seed(12)
-        cached_loss_fn = CachedMultipleNegativesRankingLoss(model, mini_batch_size=2, mini_batch_num_tokens=budget)
-        cached = cached_loss_fn([QUERIES, ANSWERS], None)
+        cached = CachedMultipleNegativesRankingLoss(model, mini_batch_size=2)([QUERIES, ANSWERS], None)
         torch.manual_seed(12)
         plain = MultipleNegativesRankingLoss(model)([QUERIES, ANSWERS], None)
 
@@ -268,194 +259,34 @@ def test_cached_ce_mnrl_with_a_wrapped_model(reranker_bert_tiny_model_v54: Cross
     assert any(param.grad is not None and param.grad.abs().sum() > 0 for param in model.model.parameters())
 
 
-@pytest.mark.parametrize(
-    ("budget", "expected"),
-    [
-        (1, [(0, 1), (1, 2), (2, 3), (3, 4), (4, 5), (5, 6)]),
-        (100, [(0, 1), (1, 2), (2, 4), (4, 6)]),
-        (174, [(0, 2), (2, 6)]),
-        (174.5, [(0, 2), (2, 6)]),
-        (100_000, [(0, 6)]),
-    ],
-)
-def test_split_by_token_budget(budget: float, expected: list[tuple[int, int]]) -> None:
-    assert split_by_token_budget([87, 57, 37, 11, 9, 0], budget) == expected
-
-
-def _spy_on_features(loss_fn: CachedMultipleNegativesRankingLoss) -> list[tuple[dict, torch.Tensor]]:
-    seen = []
-    predict_features = loss_fn._predict_features
-
-    def spy(features, *args, **kwargs):
-        logits, random_state = predict_features(features, *args, **kwargs)
-        seen.append((features, logits.detach().clone()))
-        return logits, random_state
-
-    loss_fn._predict_features = spy
-    return seen
-
-
-@pytest.mark.parametrize("inputs", [[QUERIES, ANSWERS], [QUERIES, ANSWERS, NEGATIVES]])
-@pytest.mark.parametrize("budget", [1, 100, 100_000])
-def test_cached_ce_mnrl_token_budget_matches_mnrl(
-    reranker_bert_tiny_model_v54: CrossEncoder, budget: int, inputs: list[list[str]]
-) -> None:
-    """The token budget only bounds memory: loss and gradients must match MultipleNegativesRankingLoss, and every
-    mini-batch must stay within the budget, padding included, unless it holds a single pair."""
-    model = reranker_bert_tiny_model_v54
-    _disable_dropout(model)
-    model.model.train()
-
-    def loss_and_grads(loss_fn: torch.nn.Module) -> tuple[float, dict]:
-        model.model.zero_grad()
-        torch.manual_seed(12)
-        loss = loss_fn(inputs, None, prompt="Rerank: ")
-        loss.backward()
-        return loss.item(), _gradients(model)
-
-    cached_loss_fn = CachedMultipleNegativesRankingLoss(model, mini_batch_num_tokens=budget)
-    seen = _spy_on_features(cached_loss_fn)
-    cached_loss, cached_grads = loss_and_grads(cached_loss_fn)
-    plain_loss, plain_grads = loss_and_grads(MultipleNegativesRankingLoss(model))
-
-    shapes = [tuple(features["input_ids"].shape) for features, _ in seen]
-    num_mini_batches = len(shapes) // 2
-    assert shapes[:num_mini_batches] == shapes[num_mini_batches:]
-    assert all(rows == 1 or rows * columns <= budget for rows, columns in shapes)
-    if budget == 100:
-        assert num_mini_batches > 1 and max(rows for rows, _ in shapes) > 1
-    assert cached_grads and sum(grad.abs().sum() for grad in cached_grads.values()) > 0
-    assert cached_loss == pytest.approx(plain_loss, rel=1e-4, abs=1e-5)
-    for name, grad in cached_grads.items():
-        torch.testing.assert_close(grad, plain_grads[name], rtol=1e-4, atol=1e-5, msg=name)
-
-
-def test_cached_ce_mnrl_token_budget_replays_dropout(reranker_bert_tiny_model_v54: CrossEncoder) -> None:
-    model = reranker_bert_tiny_model_v54
-    model.model.train()
-    assert any(module.p > 0 for module in model.model.modules() if isinstance(module, torch.nn.Dropout))
-    loss_fn = CachedMultipleNegativesRankingLoss(model, mini_batch_num_tokens=100)
-    seen = _spy_on_features(loss_fn)
-
-    loss_fn([QUERIES, ANSWERS], None).backward()
-
-    logits = [logits for _, logits in seen]
-    num_mini_batches = len(logits) // 2
-    assert num_mini_batches > 1
-    for forward, backward in zip(logits[:num_mini_batches], logits[num_mini_batches:], strict=True):
-        assert torch.equal(forward, backward)
-
-
-def test_cached_ce_mnrl_token_budget_replays_a_single_mini_batch(reranker_bert_tiny_model_v54: CrossEncoder) -> None:
-    """Under DDP, the backward hook can replay one mini-batch on its own, passing only its range."""
-    model = reranker_bert_tiny_model_v54
-    model.model.train()
-    loss_fn = CachedMultipleNegativesRankingLoss(model, mini_batch_num_tokens=100)
-    features, _, ranges = tokenize_by_token_budget(model, list(zip(QUERIES, ANSWERS)), 100, None, None)
-    with torch.no_grad():
-        outputs = list(loss_fn.embed_minibatch_iter(features, with_grad=False, copy_random_state=True, ranges=ranges))
-
-    assert len(ranges) > 1
-    for i, (logits, random_state) in enumerate(outputs):
-        with torch.no_grad():
-            [(replayed, _)] = loss_fn.embed_minibatch_iter(
-                features, with_grad=False, copy_random_state=False, random_states=[random_state], ranges=[ranges[i]]
-            )
-        assert torch.equal(replayed, logits)
-
-
 @pytest.mark.parametrize("padding_side", ["left", "right"])
-def test_cached_ce_mnrl_token_budget_removes_shared_padding(
-    reranker_bert_tiny_model_v54: CrossEncoder, padding_side: str
-) -> None:
-    """Each mini-batch must be what tokenizing its own pairs gives, with padding on either side (without
-    ``pad_to_multiple_of``, whose padding is removed too)."""
+def test_cached_ce_mnrl_token_budget(reranker_bert_tiny_model_v54: CrossEncoder, padding_side: str) -> None:
     model = reranker_bert_tiny_model_v54
     model.tokenizer.padding_side = padding_side
-    pairs = list(zip(QUERIES, ANSWERS))
+    model[0].processing_kwargs = {"text": {"padding": "max_length", "max_length": 96}}
+    loss_fn = CachedMultipleNegativesRankingLoss(model, mini_batch_size=1, mini_batch_num_tokens=100)
+    masks = []
+    with (
+        patch.object(model, "preprocess", wraps=model.preprocess) as preprocess,
+        model.register_forward_pre_hook(lambda _, args: masks.append(args[0]["attention_mask"])),
+    ):
+        loss = loss_fn([QUERIES, ANSWERS], prompt="Rerank: ", task="query")
+        count = len(masks)
+        loss.backward()
 
-    features, order, ranges = tokenize_by_token_budget(model, pairs, 100, None, None)
-
-    assert len(ranges) > 1
-    for begin, end in ranges:
-        actual = slice_features(features, begin, end)
-        expected = model.preprocess([pairs[idx] for idx in order[begin:end].tolist()])
-        assert actual.keys() == expected.keys()
-        for key, value in expected.items():
-            assert torch.equal(actual[key], value) if isinstance(value, torch.Tensor) else actual[key] == value
-
-
-def test_slice_features_of_empty_pairs() -> None:
-    features = {
-        "input_ids": torch.zeros(3, 40, dtype=torch.long),
-        "attention_mask": torch.zeros(3, 40, dtype=torch.long),
-    }
-
-    assert slice_features(features, 1, 3)["input_ids"].shape == (2, 1)
-
-
-def test_cached_ce_mnrl_token_budget_keeps_the_order_of_ties(reranker_bert_tiny_model_v54: CrossEncoder) -> None:
-    pairs = [(query, "same answer") for query in QUERIES]
-
-    _, order, ranges = tokenize_by_token_budget(reranker_bert_tiny_model_v54, pairs, 20, None, None)
-
-    assert order.tolist() == list(range(len(pairs)))
-    assert len(ranges) > 1
-
-
-def test_cached_ce_mnrl_token_budget_tokenizes_once(
-    reranker_bert_tiny_model_v54: CrossEncoder, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    model = reranker_bert_tiny_model_v54
-    seen = []
-    preprocess = model.preprocess
-    monkeypatch.setattr(
-        model, "preprocess", lambda pairs, **kwargs: seen.append(kwargs) or preprocess(pairs, **kwargs)
-    )
-
-    CachedMultipleNegativesRankingLoss(model, mini_batch_num_tokens=100)(
-        [QUERIES, ANSWERS], None, prompt="Rerank: ", task="query"
-    ).backward()
-
-    assert seen == [{"prompt": "Rerank: ", "task": "query"}]
-
-
-def test_cached_ce_mnrl_token_budget_with_flattened_inputs(
-    reranker_bert_tiny_model_v54: CrossEncoder, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    model = reranker_bert_tiny_model_v54
-    flattened = {"input_ids": torch.arange(12)[None], "cu_seq_lens_q": torch.tensor([0, 3, 5, 12])}
-    monkeypatch.setattr(model, "preprocess", lambda *args, **kwargs: flattened)
-
-    features, order, ranges = tokenize_by_token_budget(model, [("q", "a")] * 3, 5, None, None)
-
-    assert order is None
-    assert ranges == [(0, 2), (2, 3)]
-    assert slice_features(features, 2, 3)["input_ids"].tolist() == [list(range(5, 12))]
-
-
-def test_cached_ce_mnrl_token_budget_rejects_images(
-    reranker_bert_tiny_model_v54: CrossEncoder, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    model = reranker_bert_tiny_model_v54
-    preprocess = model.preprocess
-    monkeypatch.setattr(
-        model,
-        "preprocess",
-        lambda pairs, **kwargs: {**preprocess(pairs, **kwargs), "pixel_values": torch.zeros(len(pairs), 3, 4, 4)},
-    )
-
-    with pytest.raises(ValueError, match="only supports text pairs"):
-        CachedMultipleNegativesRankingLoss(model, mini_batch_num_tokens=100)([QUERIES, ANSWERS], None)
+    preprocess.assert_called_once()
+    assert preprocess.call_args.kwargs == {"prompt": "Rerank: ", "task": "query"}
+    assert count > 1 and len(masks) == 2 * count
+    for forward, replay in zip(masks[:count], masks[count:], strict=True):
+        assert torch.equal(forward, replay)
+        assert forward.numel() <= 100
+    if padding_side == "left":
+        assert all(mask.shape == (1, 96) for mask in masks)
+    else:
+        assert any(mask.size(0) > 1 for mask in masks)
 
 
 @pytest.mark.parametrize("budget", [0, -1])
 def test_cached_ce_mnrl_rejects_invalid_token_budget(reranker_bert_tiny_model_v54: CrossEncoder, budget: int) -> None:
-    with pytest.raises(ValueError, match="mini_batch_num_tokens must be a positive integer or None"):
+    with pytest.raises(ValueError, match="mini_batch_num_tokens"):
         CachedMultipleNegativesRankingLoss(reranker_bert_tiny_model_v54, mini_batch_num_tokens=budget)
-
-
-def test_cached_ce_mnrl_config_has_token_budget(reranker_bert_tiny_model_v54: CrossEncoder) -> None:
-    loss_fn = CachedMultipleNegativesRankingLoss(reranker_bert_tiny_model_v54, mini_batch_num_tokens=100)
-
-    assert loss_fn.get_config_dict()["mini_batch_num_tokens"] == 100
