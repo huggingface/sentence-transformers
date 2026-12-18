@@ -104,6 +104,12 @@ class CrossEncoderModelCardData(BaseModelCardData):
         or Text Classification widget that accepts pairs, which is what CrossEncoder
         models require.
         """
+        # As in the base class: with `generate_widget_examples=False`, don't take the prediction example
+        # from the dataset, so the usage snippet uses the default text pairs. Models that can't encode text
+        # still need dataset inputs for a usage snippet that runs.
+        if not self.generate_widget_examples and (not self.model or self.model.supports("text")):
+            return
+
         if isinstance(dataset, DatasetDict):
             dataset = dataset[list(dataset.keys())[0]]
 

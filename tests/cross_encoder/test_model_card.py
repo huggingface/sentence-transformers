@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from unittest.mock import PropertyMock, patch
+
 import pytest
 
 from sentence_transformers.base.model_card import generate_model_card
@@ -186,6 +188,34 @@ def test_model_card_set_transform(dummy_dataset: Dataset, reranker_bert_tiny_mod
     # Pre-transform column names should not appear as column headers
     for substring in ["<code>anchor</code>", "<code>positive</code>", "<code>negative</code>"]:
         assert substring not in model_card
+
+
+@pytest.mark.parametrize("generate_widget_examples", [True, False])
+def test_usage_examples_follow_generate_widget_examples(
+    dummy_dataset: Dataset, reranker_bert_tiny_model: CrossEncoder, generate_widget_examples: bool
+) -> None:
+    model = reranker_bert_tiny_model
+    model.model_card_data.generate_widget_examples = generate_widget_examples
+
+    CrossEncoderTrainer(model, train_dataset=dummy_dataset)
+
+    usage_examples = model.model_card_data.usage_examples
+    assert bool(usage_examples) is generate_widget_examples
+    snippet = model.model_card_data.generate_usage_snippet()
+    assert ("['anchor 1', 'positive 1']," in snippet) is generate_widget_examples
+
+
+def test_usage_examples_kept_for_non_text_model_without_widget_examples(
+    dummy_dataset: Dataset, reranker_bert_tiny_model: CrossEncoder
+) -> None:
+    # A model that can't encode text can't run the default text pairs, so it keeps the dataset examples.
+    model = reranker_bert_tiny_model
+    model.model_card_data.generate_widget_examples = False
+
+    with patch.object(type(model), "modalities", new_callable=PropertyMock, return_value=["image"]):
+        model.model_card_data.set_widget_examples(dummy_dataset)
+
+    assert model.model_card_data.usage_examples == [[f"anchor {i}", f"positive {i}"] for i in range(1, 6)]
 
 
 class TestGenerateUsageSnippetCrossEncoder:
