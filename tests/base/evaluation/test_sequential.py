@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import pickle
+
 import pytest
 
 from sentence_transformers.base.evaluation import BaseEvaluator, SequentialEvaluator
@@ -31,6 +33,12 @@ def test_sequential_evaluator_can_be_reused(container) -> None:
 
     for epoch in range(2):
         assert evaluator(None, epoch=epoch) == {"retrieval": 0.75, "similarity": 0.5, "sequential_score": 0.5}
+
+
+def test_sequential_evaluator_pickle_round_trip() -> None:
+    evaluator = SequentialEvaluator([ScoreEvaluator("retrieval", 0.75), ScoreEvaluator("similarity", 0.5)])
+    restored = pickle.loads(pickle.dumps(evaluator))
+    assert restored(None) == {"retrieval": 0.75, "similarity": 0.5, "sequential_score": 0.5}
 
 
 def test_sequential_evaluator_retains_model_card_metrics() -> None:
