@@ -91,6 +91,12 @@ Sentence Transformers implements two methods to calculate the similarity between
 - :meth:`SentenceTransformer.similarity <sentence_transformers.sentence_transformer.model.SentenceTransformer.similarity>`: Calculates the similarity between all pairs of embeddings.
 - :meth:`SentenceTransformer.similarity_pairwise <sentence_transformers.sentence_transformer.model.SentenceTransformer.similarity_pairwise>`: Calculates the similarity between embeddings in a pairwise fashion.
 
+.. note::
+
+    With Euclidean similarity on dense embeddings, PyTorch may use matrix multiplication when either input has more than 25 rows.
+    Floating-point rounding can then produce small nonzero distances even between identical embeddings. To compare aligned
+    pairs, use ``similarity_pairwise(embeddings1, embeddings2)``, which computes the norm of each pair's difference directly.
+
 ::
 
     from sentence_transformers import SentenceTransformer, SimilarityFunction
