@@ -80,6 +80,34 @@ def test_semantic_search_empty_queries(queries) -> None:
     assert semantic_search(queries, torch.ones(2, 16)) == []
 
 
+@pytest.mark.parametrize(
+    "kwargs",
+    [
+        {"top_k": -1},
+        {"query_chunk_size": 0},
+        {"corpus_chunk_size": -1},
+    ],
+)
+def test_semantic_search_rejects_non_positive_arguments(kwargs) -> None:
+    # A negative corpus_chunk_size used to return empty results for every query.
+    with pytest.raises(ValueError, match="must be at least"):
+        semantic_search(torch.eye(3), torch.eye(3), **kwargs)
+
+
+@pytest.mark.parametrize(
+    "kwargs",
+    [
+        {"top_k": -1},
+        {"max_pairs": -1},
+        {"query_chunk_size": 0},
+        {"corpus_chunk_size": -1},
+    ],
+)
+def test_paraphrase_mining_embeddings_rejects_non_positive_arguments(kwargs) -> None:
+    with pytest.raises(ValueError, match="must be at least"):
+        paraphrase_mining_embeddings(torch.eye(3), **kwargs)
+
+
 @pytest.mark.parametrize("corpus_chunk_size", [1, 7, 1000])
 @pytest.mark.parametrize("query_chunk_size", [1, 4, 100])
 @pytest.mark.parametrize("dtype", [torch.float32, torch.float16])

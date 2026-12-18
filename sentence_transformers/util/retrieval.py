@@ -21,6 +21,12 @@ if TYPE_CHECKING:
     from sentence_transformers.sentence_transformer.model import SentenceTransformer
 
 
+def _validate_at_least(minimum: int, **arguments: int) -> None:
+    for name, value in arguments.items():
+        if value < minimum:
+            raise ValueError(f"{name} must be at least {minimum}, got {value}.")
+
+
 def paraphrase_mining(
     model: SentenceTransformer,
     sentences: list[str],
@@ -112,6 +118,8 @@ def paraphrase_mining_embeddings(
     Returns:
         List[List[Union[float, int]]]: Returns a list of triplets with the format [score, id1, id2]
     """
+    _validate_at_least(1, query_chunk_size=query_chunk_size, corpus_chunk_size=corpus_chunk_size)
+    _validate_at_least(0, max_pairs=max_pairs, top_k=top_k)
 
     # Mine for duplicates
     pairs = []  # Min-heap of (score, i, j) with i < j, capped at max_pairs entries
@@ -194,6 +202,8 @@ def semantic_search(
     Returns:
         List[List[Dict[str, Union[int, float]]]]: A list with one entry for each query. Each entry is a list of dictionaries with the keys 'corpus_id' and 'score', sorted by decreasing cosine similarity scores.
     """
+    _validate_at_least(1, query_chunk_size=query_chunk_size, corpus_chunk_size=corpus_chunk_size)
+    _validate_at_least(0, top_k=top_k)
 
     query_embeddings = _convert_to_tensor(query_embeddings)
     corpus_embeddings = _convert_to_tensor(corpus_embeddings)
