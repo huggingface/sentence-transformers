@@ -196,3 +196,41 @@ def test_rrf_ties_preserve_dense_then_sparse_input_order(tmp_path):
 
     assert prediction["documents"] == [doc for pair in zip(dense_docs, sparse_docs) for doc in pair]
     assert results["mrr@24"] == pytest.approx(0.75)
+
+
+@pytest.mark.parametrize(("dense_weight", "sparse_weight", "expected"), [(2, 1, 1.0), (1, 2, 0.0), (1, 1, 0.5)])
+def test_rrf_weights_only_affect_fused_ranking(dense_weight, sparse_weight, expected):
+    dense, sparse = _make_samples()
+    kwargs = dict(dense_samples=dense[:1], sparse_samples=sparse[:1], at_k=1, write_csv=False)
+    baseline = ReciprocalRankFusionEvaluator(**kwargs)()
+    results = ReciprocalRankFusionEvaluator(**kwargs, dense_weight=dense_weight, sparse_weight=sparse_weight)()
+
+    assert results["mrr@1"] == pytest.approx(expected)
+    if dense_weight == sparse_weight:
+        assert results == baseline
+    for key in baseline:
+        if key.startswith(("dense_", "sparse_")):
+            assert results[key] == baseline[key]
+
+
+@pytest.mark.parametrize("name", ["dense_weight", "sparse_weight"])
+@pytest.mark.parametrize("value", [0.0, -1.0, float("inf"), float("nan")])
+def test_rrf_rejects_invalid_weights(name, value):
+    dense, sparse = _make_samples()
+    with pytest.raises(ValueError, match=name):
+        ReciprocalRankFusionEvaluator(dense_samples=dense, sparse_samples=sparse, **{name: value})
+
+
+def test_rrf_weighted_overlap():
+    sample = {"query_id": "q1", "query": "query", "positive": ["shared"]}
+    evaluator = ReciprocalRankFusionEvaluator(
+        dense_samples=[{**sample, "documents": ["dense", "shared"]}],
+        sparse_samples=[{**sample, "documents": ["sparse", "shared"]}],
+        rrf_k=2,
+        dense_weight=2.0,
+        sparse_weight=1.0,
+        at_k=1,
+        write_csv=False,
+    )
+    # The shared hit scores 2/4 + 1/4, beating the dense-only hit at 2/3.
+    assert evaluator()["mrr@1"] == pytest.approx(1.0)

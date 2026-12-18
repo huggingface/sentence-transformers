@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import logging
+import math
 import os
 
 import numpy as np
@@ -20,6 +21,9 @@ class ReciprocalRankFusionEvaluator(BaseEvaluator):
 
     Given a query and two separate ranked lists of documents from different retrievers (e.g., sparse and dense),
     it combines them using the RRF formula and computes metrics like MRR@k, NDCG@k, and MAP.
+    Each retriever that returns a document contributes ``weight / (rrf_k + rank)`` to its score,
+    with ranks starting at 1. For example, set ``dense_weight=2.0`` to give a dense hit twice
+    the contribution of a sparse hit at the same rank. Individual retriever metrics are unchanged.
     MRR and NDCG average over ties in fused scores.
     MAP and NDCG are normalized using all known positives, including those absent from the retrieved lists.
 
@@ -38,6 +42,8 @@ class ReciprocalRankFusionEvaluator(BaseEvaluator):
         show_progress_bar (bool): Output a progress bar. Defaults to False.
         write_csv (bool): Write results to CSV file. Defaults to True.
         write_predictions (bool): Whether to write the fused predictions to a JSONL file. Defaults to False.
+        dense_weight (float): Finite, positive weight for dense results. Defaults to 1.0.
+        sparse_weight (float): Finite, positive weight for sparse results. Defaults to 1.0.
 
     Example:
         See an example usage `Applications > Retrieve & Rerank <../../../examples/sparse_encoder/applications/retrieve_rerank/README.html>`_
@@ -55,6 +61,9 @@ class ReciprocalRankFusionEvaluator(BaseEvaluator):
         show_progress_bar: bool = False,
         write_csv: bool = True,
         write_predictions: bool = False,
+        *,
+        dense_weight: float = 1.0,
+        sparse_weight: float = 1.0,
     ):
         super().__init__()
         self.dense_samples = dense_samples
@@ -78,6 +87,11 @@ class ReciprocalRankFusionEvaluator(BaseEvaluator):
 
         self.at_k = at_k
         self.rrf_k = rrf_k
+        for weight_name, weight in (("dense_weight", dense_weight), ("sparse_weight", sparse_weight)):
+            if not math.isfinite(weight) or weight <= 0:
+                raise ValueError(f"{weight_name} must be finite and positive.")
+        self.dense_weight = dense_weight
+        self.sparse_weight = sparse_weight
         self.name = name
         self.batch_size = batch_size
         self.show_progress_bar = show_progress_bar
@@ -193,9 +207,9 @@ class ReciprocalRankFusionEvaluator(BaseEvaluator):
             for doc in all_docs:
                 score = 0.0
                 if doc in dense_ranks:
-                    score += 1 / (self.rrf_k + dense_ranks[doc])
+                    score += self.dense_weight / (self.rrf_k + dense_ranks[doc])
                 if doc in sparse_ranks:
-                    score += 1 / (self.rrf_k + sparse_ranks[doc])
+                    score += self.sparse_weight / (self.rrf_k + sparse_ranks[doc])
                 rrf_scores[doc] = score
 
             # Sort documents by RRF scores in descending order
