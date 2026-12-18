@@ -17,6 +17,7 @@ Once you have `installed <../../installation.html>`_ Sentence Transformers, you 
    3. :meth:`SparseEncoder.similarity <sentence_transformers.sparse_encoder.model.SparseEncoder.similarity>`
    4. :meth:`SparseEncoder.sparsity <sentence_transformers.sparse_encoder.model.SparseEncoder.sparsity>`
    5. :doc:`Speeding up Inference <efficiency>`
+   6. :doc:`Kernel acceleration <../../kernels>`
 
    .. tip::
 
@@ -88,6 +89,7 @@ You can inspect or set the available prompts via the ``prompts`` and ``default_p
    :caption: Tasks and Advanced Usage
 
    ../../input_formats
+   ../../kernels
    ../../../examples/sparse_encoder/applications/computing_embeddings/README
    ../../../examples/sparse_encoder/applications/semantic_textual_similarity/README
    ../../../examples/sparse_encoder/applications/semantic_search/README

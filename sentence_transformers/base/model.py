@@ -13,7 +13,7 @@ import tempfile
 import traceback
 from abc import ABC, abstractmethod
 from collections import OrderedDict, UserDict
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from copy import deepcopy
 from functools import cached_property
 from itertools import chain
@@ -57,6 +57,7 @@ from sentence_transformers.util import (
     save_to_hub_args_decorator,
 )
 from sentence_transformers.util.file_io import _resolve_model_revision, _validate_relative_path
+from sentence_transformers.util.kernels import _resolve_use_kernels
 from sentence_transformers.util.misc import ORIGINAL_TRANSFORMER_MODELS
 
 if TYPE_CHECKING:
@@ -68,6 +69,16 @@ logger = transformers_logging.get_logger(__name__)
 
 _BUSY_POOL_INPUTS: WeakSet[Queue] = WeakSet()
 _POOL_INPUTS_LOCK = Lock()
+_KERNEL_PARAMETERS = inspect.signature(PreTrainedModel.set_use_kernels).parameters
+
+
+def _kernel_backbones(module: nn.Module) -> Iterator[PreTrainedModel]:
+    """Stop at each outer backbone, since Transformers kernelizes its entire subtree."""
+    if isinstance(module, PreTrainedModel):
+        yield module
+    else:
+        for child in module.children():
+            yield from _kernel_backbones(child)
 
 
 class BaseModel(nn.Sequential, PeftAdapterMixin, ABC):
@@ -122,7 +133,7 @@ class BaseModel(nn.Sequential, PeftAdapterMixin, ABC):
         model_kwargs: dict[str, Any] | None = None,
         processor_kwargs: dict[str, Any] | None = None,
         config_kwargs: dict[str, Any] | None = None,
-        use_kernels: bool = False,
+        use_kernels: bool | None = None,
         kernel_config: KernelConfig | None = None,
         model_card_data: CardData | None = None,
         backend: Literal["torch", "onnx", "openvino"] = "torch",
@@ -158,8 +169,9 @@ class BaseModel(nn.Sequential, PeftAdapterMixin, ABC):
             token (bool or str, optional): Hugging Face authentication token for higher Hub rate limits and access to
                 private or gated models your account can read. Defaults to None, which uses ``HF_TOKEN`` or
                 credentials saved with ``hf auth login``, if available.
-            use_kernels (bool, optional): Enable the default kernels supported by the model and device.
-                Requires the torch backend and compatible kernel dependencies. Defaults to False.
+            use_kernels (bool, optional): Enable compatible backbone kernels on the torch backend.
+                By default (``None``), kernels are enabled with Transformers 5.25.0 or later when a compatible
+                version of ``kernels`` is installed.
             kernel_config (KernelConfig, optional): Override kernel mappings. Providing a configuration
                 also enables kernels. These settings are runtime-only. Defaults to None.
             model_kwargs (dict[str, Any], optional): Keyword arguments passed to the underlying Hugging Face
@@ -212,7 +224,7 @@ class BaseModel(nn.Sequential, PeftAdapterMixin, ABC):
         self._model_card_vars = {}
         self._model_card_text = None
         self.backend = backend
-        self.use_kernels = use_kernels or kernel_config is not None
+        self.use_kernels = backend == "torch" and _resolve_use_kernels(use_kernels, kernel_config)
         self.kernel_config = deepcopy(kernel_config)
 
         if cache_folder is None:
@@ -220,39 +232,31 @@ class BaseModel(nn.Sequential, PeftAdapterMixin, ABC):
 
         # A `device_map` in `model_kwargs` makes accelerate control placement (not `device`), so we detect it
         # here to skip the `self.to(device)` below that would otherwise pull a `device_map="cuda:1"` model to cuda:0.
-        device_map = None
-        if backend == "torch" and model_name_or_path and model_kwargs:
-            device_map = model_kwargs.get("device_map")
+        model_kwargs = dict(model_kwargs or {})
+        device_map = model_kwargs.get("device_map") if backend == "torch" and model_name_or_path else None
         if device is None and device_map is None:
             device = self.get_device_name()
             logger.info(f"No device provided, using {device}")
         elif device is not None and device_map is not None:
             logger.warning(f"Ignoring `device={device}` because `model_kwargs['device_map']` takes priority.")
 
-        if self.use_kernels:
-            if backend != "torch":
-                raise ValueError("use_kernels and kernel_config require the torch backend")
-            if kernel_config is not None:
-                from transformers import KernelConfig
+        if backend != "torch" and (use_kernels or kernel_config is not None):
+            raise ValueError("use_kernels and kernel_config require the torch backend")
 
-                if not isinstance(kernel_config, KernelConfig):
-                    raise TypeError("kernel_config must be a transformers.KernelConfig")
-
-            model_kwargs = dict(model_kwargs or {})
-            model_kwargs.setdefault("use_kernels", True)
-            if self.kernel_config is not None and model_kwargs["use_kernels"]:
-                model_kwargs.setdefault("kernel_config", self.kernel_config)
-
-        pending_kernel_config = (model_kwargs or {}).get("kernel_config")
-        backbone_use_kernels = (model_kwargs or {}).get("use_kernels", False) or pending_kernel_config is not None
-        if model_name_or_path and pending_kernel_config is not None:
-            model_kwargs = dict(model_kwargs)
-            if device_map is None:
-                # Defer custom kernel selection so Transformers uses the backbone's final device.
-                model_kwargs.update(use_kernels=False, kernel_config=None)
-            else:
-                model_kwargs["kernel_config"] = deepcopy(pending_kernel_config)
-                pending_kernel_config = None
+        # Leave the backbone's own default intact unless the caller overrides it.
+        if backend == "torch":
+            backbone_kernel_config = model_kwargs.pop("kernel_config", self.kernel_config)
+            enabled = model_kwargs.get("use_kernels")
+            if enabled is False:
+                backbone_kernel_config = None
+            elif enabled is None:
+                enabled = use_kernels
+            if enabled is not None or backbone_kernel_config is not None:
+                model_kwargs["use_kernels"] = _resolve_use_kernels(enabled, backbone_kernel_config)
+                if backbone_kernel_config is not None and model_kwargs["use_kernels"]:
+                    model_kwargs["kernel_config"] = deepcopy(backbone_kernel_config)
+            elif model_name_or_path and not transformers.utils.is_kernels_available():
+                model_kwargs["use_kernels"] = False
 
         if device == "hpu" and importlib.util.find_spec("optimum") is not None:
             from optimum.habana.transformers.modeling_utils import adapt_transformers_to_gaudi
@@ -317,6 +321,22 @@ class BaseModel(nn.Sequential, PeftAdapterMixin, ABC):
 
         self._device_map = device_map
         self._modules_placed = False
+
+        # Backbones supplied via modules=[...] bypass from_pretrained, so apply explicit kernel overrides here.
+        if backend == "torch" and not model_name_or_path and model_kwargs.get("use_kernels") is not None:
+            enabled = model_kwargs["use_kernels"]
+            backbone_kernel_config = model_kwargs.get("kernel_config")
+            options = {}
+            if model_kwargs.get("local_files_only", local_files_only) and "local_files_only" in _KERNEL_PARAMETERS:
+                options["local_files_only"] = True
+            # A nested backbone can have kernels enabled independently of its parent.
+            backbones = _kernel_backbones(self) if enabled else self.modules()
+            for backbone in backbones:
+                if not isinstance(backbone, PreTrainedModel):
+                    continue
+                if backbone.use_kernels != enabled or backbone_kernel_config is not None:
+                    backbone.set_use_kernels(enabled, backbone_kernel_config, **options)
+
         if self._placement_is_delegated:
             self._place_modules()
         else:
@@ -330,7 +350,7 @@ class BaseModel(nn.Sequential, PeftAdapterMixin, ABC):
             self.to(device)
         self.is_hpu_graph_enabled = False
 
-        requested_dtype = (model_kwargs or {}).get("dtype") or (model_kwargs or {}).get("torch_dtype")
+        requested_dtype = model_kwargs.get("dtype") or model_kwargs.get("torch_dtype")
         config_dtype = (config_kwargs or {}).get("dtype") or (config_kwargs or {}).get("torch_dtype")
         if (
             model_name_or_path
@@ -355,11 +375,6 @@ class BaseModel(nn.Sequential, PeftAdapterMixin, ABC):
         self.model_card_data.register_model(self)
 
         self._post_init()
-
-        if backbone_use_kernels:
-            for module in self.modules():
-                if isinstance(module, PreTrainedModel):
-                    module.set_use_kernels(True, deepcopy(pending_kernel_config))
 
     @classmethod
     def _load_with_module_classes(
@@ -1811,7 +1826,20 @@ This pull request has been automatically generated to add {self.__class__.__name
             tensor.device.type == "meta" for tensor in chain(self.parameters(), self.buffers())
         ):
             raise RuntimeError("You can't move a model that has some modules offloaded to cpu or disk.")
-        return super()._apply(*args, **kwargs)
+
+        # Map kernelized modules to devices and then refresh their kernels if the device changed.
+        devices = {m: m.device for m in _kernel_backbones(self) if m.use_kernels}
+        result = super()._apply(*args, **kwargs)
+        for backbone, previous in devices.items():
+            device = backbone.device
+            if device == previous or device.type == "meta":
+                continue
+            # Only older Transformers versions need an explicit device_map.
+            if "device_map" in _KERNEL_PARAMETERS:
+                backbone.set_use_kernels(True, device_map={"": device})
+            else:
+                backbone.set_use_kernels(True)
+        return result
 
     def clear_placement_cache(self) -> None:
         """Clear the cached Accelerate hook and repeat auxiliary alignment on the next inference.

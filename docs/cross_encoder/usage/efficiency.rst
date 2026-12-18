@@ -53,6 +53,10 @@ The PyTorch backend is the default backend for Cross Encoders. If you don't spec
    scores = model.predict([(query, passage) for passage in passages])
    print(scores)
 
+With Transformers 5.25.0 or later, reranking uses compatible backbone kernels by default.
+To measure their effect on ``predict`` or ``rank``, compare with ``use_kernels=False`` on the
+same query and passage pairs. See :doc:`Kernel acceleration <../../kernels>` for setup and examples.
+
 If you're using a GPU, then you can use the following options to speed up your inference:
 
 .. tab:: float16 (fp16)
@@ -116,9 +120,9 @@ If you're using a GPU, then you can use the following options to speed up your i
 
    However, we do not currently recommend it for Cross Encoder models: the automatic input unpadding that makes
    Flash Attention shine for Sentence Transformer and Multi-Vector Encoder models only applies to the
-   feature-extraction task, as classification heads are incompatible with flattened inputs. Without unpadding, our
-   benchmarks measured the bare kernel swap at equal speed to fp16 on long texts and 20 to 45% slower on short
-   texts, across all four benchmarked rerankers. Prefer plain fp16 by simply dropping ``attn_implementation``.
+   feature-extraction task, as classification heads are incompatible with flattened inputs. Across eight workloads
+   on three rerankers, the default attention (SDPA) processed a median of 16% more pairs per second than
+   Flash Attention 2 in FP16. Omit ``attn_implementation`` to use the default.
 
 .. tab:: torch.compile
 
@@ -167,7 +171,7 @@ If you're using a GPU, then you can use the following options to speed up your i
    up on representative inputs before benchmarking or serving.
 
 AWS Trainium
-~~~~~~~~~~~~
+^^^^^^^^^^^^
 
 `AWS Trainium <https://aws.amazon.com/ai/machine-learning/trainium/>`_ is a family of machine learning accelerators designed by AWS, available on Amazon EC2 Trn instances. Sentence Transformers runs on Trainium through TorchNeuron, the native PyTorch backend for Neuron devices. In PyTorch, Trainium devices use the device name ``"neuron"``.
 
@@ -560,7 +564,7 @@ See this example for quantizing a model to ``int8`` with `static quantization <h
 Benchmarks
 ----------
 
-The following images show the benchmark results for the different backends on GPUs and CPUs. Each backend runs at its best batch size per model and dataset, and the bars show the median speedup over PyTorch fp32 across those combinations.
+The GPU and CPU charts show the median speedup over PyTorch FP32. For each model and dataset, we compare throughput in the same environment using each backend's best tested batch size.
 
 .. raw:: html
 
@@ -574,7 +578,7 @@ The following images show the benchmark results for the different backends on GP
          <b>Batch sizes: </b>each backend is measured at increasing batch sizes until its throughput declines or memory is exceeded, and the ratios compare peak against peak. Columns still climbing at the largest measured batch size (mainly the Flash Attention ones) are shown conservatively.
       </li>
       <li>
-         <b>Hardware: </b>RTX 3090 GPU, i7-13700K CPU. The GPU results were re-measured in July 2026 under WSL2 (Linux) with torch 2.12 to add the Flash Attention backends. The CPU results are from the original benchmark. Ratios are only comparable within one figure: the Linux re-measurement made the fp32 baseline itself faster for small models, which compresses their speedup ratios relative to the original figures.
+         <b>Hardware: </b>RTX 3090 GPU, i7-13700K CPU. The GPU PyTorch measurements use Transformers 5.25.0 with default kernels, including for FP32.
       </li>
       <li>
          <b>Datasets: </b> 2000 samples for GPU tests, 1000 samples for CPU tests.
@@ -586,7 +590,7 @@ The following images show the benchmark results for the different backends on GP
                <a href="https://huggingface.co/datasets/sentence-transformers/natural-questions">sentence-transformers/natural-questions</a>: <code>query</code> and <code>answer</code> columns as pairs, with 46.99 ± 10.98 and 619.63 ± 345.30 characters on average, respectively.
             </li>
             <li>
-               <a href="https://huggingface.co/datasets/stanfordnlp/imdb">stanfordnlp/imdb</a>: Two variants used from the <code>text</code> column: first 100 characters (100.00 ± 0.00 characters) and each sample repeated 4 times (16804.25 ± 10178.26 characters).
+               <a href="https://huggingface.co/datasets/stanfordnlp/imdb">stanfordnlp/imdb</a>: Each GPU test pair used the first 100 characters of a review and the full review repeated 10 times. The benchmark selected pairs whose second text exceeded 8,000 characters.
             </li>
          </ul>
       </li>
@@ -594,27 +598,27 @@ The following images show the benchmark results for the different backends on GP
          <b>Models: </b>
          <ul>
             <li>
-               <a href="https://huggingface.co/cross-encoder/ms-marco-MiniLM-L6-v2">cross-encoder/ms-marco-MiniLM-L6-v2</a>: 22.7M parameters. Batch sizes of 16, 32, 64, 128 and 256.
+               <a href="https://huggingface.co/cross-encoder/ms-marco-MiniLM-L6-v2">cross-encoder/ms-marco-MiniLM-L6-v2</a>: 22.7M parameters.
             </li>
             <li>
-               <a href="https://huggingface.co/BAAI/bge-reranker-base">BAAI/bge-reranker-base</a>: 278M parameters. Batch sizes of 16, 32, 64, and 128.
+               <a href="https://huggingface.co/BAAI/bge-reranker-base">BAAI/bge-reranker-base</a>: 278M parameters.
             </li>
             <li>
-               <a href="https://huggingface.co/mixedbread-ai/mxbai-rerank-large-v1">mixedbread-ai/mxbai-rerank-large-v1</a>: 435M parameters. Batch sizes of 8, 16, 32, and 64. Also 128 and 256 for GPU tests.
+               <a href="https://huggingface.co/mixedbread-ai/mxbai-rerank-large-v1">mixedbread-ai/mxbai-rerank-large-v1</a>: 435M parameters.
             </li>
             <li>
-               <a href="https://huggingface.co/BAAI/bge-reranker-v2-m3">BAAI/bge-reranker-v2-m3</a>: 568M parameters. Batch sizes of 2, 4. Also 8, 16, and 32 for GPU tests.
+               <a href="https://huggingface.co/BAAI/bge-reranker-v2-m3">BAAI/bge-reranker-v2-m3</a>: 568M parameters.
             </li>
          </ul>
       </li>
    </ul>
-   Quality ratio: The same models and hardware were used. We compare the retrieval quality against that of PyTorch with fp32, i.e. the default backend and precision.
+   Each quality ratio compares the retrieval score with PyTorch FP32 for the same model.
    <ul>
       <li>
          <b>Evaluation: </b>
          <ul>
             <li>
-               <b>Information Retrieval: </b>NDCG@10 based on cosine similarity on the MS MARCO and NQ subsets from the <a href="https://huggingface.co/collections/zeta-alpha-ai/nanobeir-66e1a0af21dfd93e620cd9f6">NanoBEIR</a> collection of datasets, computed via the CrossEncoderNanoBEIREvaluator.
+               <b>Information Retrieval: </b>NDCG@10 after reranking on the MS MARCO and NQ subsets of <a href="https://huggingface.co/collections/zeta-alpha-ai/nanobeir-66e1a0af21dfd93e620cd9f6">NanoBEIR</a>.
             </li>
          </ul>
       </li>
@@ -625,7 +629,7 @@ The following images show the benchmark results for the different backends on GP
          <b>Backends: </b>
          <ul>
             <li>
-               <code>torch-fp32</code>: PyTorch with float32 precision (default).
+               <code>torch-fp32</code>: PyTorch with float32 precision (benchmark baseline).
             </li>
             <li>
                <code>torch-fp16</code>: PyTorch with float16 precision, via <code>model_kwargs={"torch_dtype": "float16"}</code>.
@@ -664,19 +668,21 @@ The following images show the benchmark results for the different backends on GP
       </li>
    </ul>
 
-   Note that the aggressive averaging across models, datasets, and batch sizes prevents some more intricate patterns from being visible. For example, ONNX seems to perform stronger at low batch sizes. However, ONNX and OpenVINO can even perform slightly worse than PyTorch, so we recommend testing the different backends with your specific model and data to find the best one for your use case. The Flash Attention backends are not recommended for Cross Encoders: without input unpadding (feature-extraction only), they measured at or below plain fp16 everywhere. Compared to the original benchmark, the ONNX ratios dropped to roughly break-even (0.9 to 1.1x): exported graphs are static and do not inherit the torch runtime improvements that made the fp32 baseline much faster, so PyTorch with fp16 is now the better GPU default. Half precision still pays off 2 to 3x on the larger rerankers. Note that checkpoints stored in half precision (e.g. mxbai-rerank-large-v1, stored in fp16) load in that dtype by default since transformers v5, so they already run at fp16 speed without any configuration. The benchmark forces true fp32 for its baseline. On CPU, half precision must be avoided altogether: torch-fp16 and torch-bf16 run at roughly 0.17x.
+   Plain FP16 reached 2.85x the throughput of FP32 across the tested rerankers. The FA2 bars cover three of the four models because Transformers rejected FA2 for mxbai-rerank-large-v1. Checkpoints stored in half precision, including that model, load in their saved dtype by default with Transformers v5. The benchmark explicitly requested FP32 for the baseline. On the tested CPU, FP16 and BF16 reached only about 0.17x FP32 throughput.
 
    </details>
    <br>
 
 
-.. image:: ../../img/ce_backends_benchmark_gpu.png
-   :alt: Benchmark for GPUs
-   :width: 45%
+.. container:: benchmark-figures
 
-.. image:: ../../img/ce_backends_benchmark_cpu.png
-   :alt: Benchmark for CPUs
-   :width: 45%
+   .. image:: ../../img/ce_backends_benchmark_gpu.png
+      :alt: Benchmark for GPUs
+      :width: 100%
+
+   .. image:: ../../img/ce_backends_benchmark_cpu.png
+      :alt: Benchmark for CPUs
+      :width: 100%
 
 Recommendations
 ^^^^^^^^^^^^^^^

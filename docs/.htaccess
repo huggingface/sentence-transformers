@@ -83,6 +83,9 @@ Redirect 301 /docs/package_reference/sentence_transformer/SentenceTransformer.ht
 Redirect 301 /docs/package_reference/sparse_encoder/SparseEncoder.html /docs/package_reference/sparse_encoder/model.html
 Redirect 301 /docs/package_reference/cross_encoder/cross_encoder.html /docs/package_reference/cross_encoder/model.html
 
+# Moved kernels from MVE-only to generic for v6.4.0
+Redirect 301 /docs/multi_vector_encoder/usage/kernels.html /docs/kernels.html
+
 # Redirect to index.html when request file does not exist
 # RewriteCond %{REQUEST_FILENAME} !-f
 # RewriteCond %{REQUEST_FILENAME} !-d

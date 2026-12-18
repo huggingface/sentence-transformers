@@ -19,7 +19,7 @@ Once you have `installed <../../installation.html>`_ Sentence Transformers, you 
    5. :meth:`MultiVectorEncoder.similarity <sentence_transformers.multi_vector_encoder.model.MultiVectorEncoder.similarity>`
    6. :meth:`MultiVectorEncoder.similarity_pairwise <sentence_transformers.multi_vector_encoder.model.MultiVectorEncoder.similarity_pairwise>`
    7. :doc:`Speeding up Inference <efficiency>`
-   8. :doc:`Kernel acceleration <kernels>`
+   8. :doc:`Kernel acceleration <../../kernels>`
 
    .. tip::
 
@@ -201,7 +201,7 @@ Multi-vector models can be loaded from any of the following sources, transparent
    :caption: Tasks and Advanced Usage
 
    ../../input_formats
+   ../../kernels
    ../../../examples/multi_vector_encoder/applications/README
    ../../../examples/multi_vector_encoder/evaluation/README
    custom_models
-   kernels
