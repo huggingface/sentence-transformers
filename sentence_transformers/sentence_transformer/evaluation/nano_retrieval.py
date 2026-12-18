@@ -238,12 +238,12 @@ class NanoRetrievalEvaluator(BaseEvaluator):
             self._load_dataset(split, **ir_evaluator_kwargs)
             for split in tqdm(self.splits, desc=f"Loading {self.dataset_name} datasets", leave=False)
         ]
-        # Use the same deduplicated cutoffs for the aggregate as for each split.
-        self.mrr_at_k = self.evaluators[0].mrr_at_k
-        self.ndcg_at_k = self.evaluators[0].ndcg_at_k
-        self.accuracy_at_k = self.evaluators[0].accuracy_at_k
-        self.precision_recall_at_k = self.evaluators[0].precision_recall_at_k
-        self.map_at_k = self.evaluators[0].map_at_k
+        first_evaluator = self.evaluators[0]
+        self.mrr_at_k = first_evaluator.mrr_at_k
+        self.ndcg_at_k = first_evaluator.ndcg_at_k
+        self.accuracy_at_k = first_evaluator.accuracy_at_k
+        self.precision_recall_at_k = first_evaluator.precision_recall_at_k
+        self.map_at_k = first_evaluator.map_at_k
 
         # Follow the aggregate name, so that evaluators differing in e.g. truncate_dim don't share a file
         self.csv_file: str = (

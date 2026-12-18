@@ -232,14 +232,13 @@ def test_evaluator_name_matches_score_function(test_data, mock_model):
         assert results["sequential_score"] == results[retrieval.primary_metric]
 
 
-def test_repeated_cutoffs_count_each_query_once(test_data, mock_model):
-    evaluator = InformationRetrievalEvaluator(*test_data, accuracy_at_k=[3, 1, 3], mrr_at_k=[1, 1])
-    results = evaluator(mock_model)
+def test_repeated_cutoffs_preserve_scores_and_headers(test_data, mock_model):
+    baseline = InformationRetrievalEvaluator(*test_data, accuracy_at_k=[3, 1], mrr_at_k=[1])
+    repeated = InformationRetrievalEvaluator(*test_data, accuracy_at_k=[3, 1, 3], mrr_at_k=[1, 1])
 
-    assert results["cosine_accuracy@3"] == 1.0
-    assert results["cosine_mrr@1"] == 1.0
-    assert evaluator.csv_headers[2:4] == ["cosine-Accuracy@3", "cosine-Accuracy@1"]
-    assert len(evaluator.csv_headers) == len(set(evaluator.csv_headers))
+    assert repeated(mock_model) == baseline(mock_model)
+    assert repeated.accuracy_at_k == [3, 1]
+    assert repeated.csv_headers == baseline.csv_headers
 
 
 def test_metrics(test_data, mock_model, tmp_path: Path):
