@@ -25,6 +25,7 @@ from sentence_transformers.base.modality_types import (
     SingleInput,
     VideoInput,
 )
+from sentence_transformers.util.tensor import _tensor_to_numpy
 
 try:
     from PIL.Image import Image as PILImage
@@ -152,19 +153,22 @@ def _unwrap_audio(
 ) -> Any:
     """Unwrap dict-wrapped audio or an ``AudioDecoder`` into a raw array, collecting ``sampling_rate``.
 
-    Passes through unchanged if ``audio_value`` is already a raw array/tensor/URL/path.
+    Tensors become NumPy arrays; other raw arrays, URLs and paths pass through unchanged.
     """
     if isinstance(audio_value, (list, tuple)):
         return [_unwrap_audio(item, extra_modality_kwargs) for item in audio_value]
     if isinstance(audio_value, dict):
         if "sampling_rate" in audio_value:
             _record_sampling_rate(audio_value["sampling_rate"], extra_modality_kwargs)
-        return audio_value["array"]
-    if AudioDecoder is not None and isinstance(audio_value, AudioDecoder):
+        audio_value = audio_value["array"]
+    elif AudioDecoder is not None and isinstance(audio_value, AudioDecoder):
         samples = audio_value.get_all_samples()
         # AudioDecoder returns (channels, samples): mean over channels to get 1D numpy
         _record_sampling_rate(samples.sample_rate, extra_modality_kwargs)
         return samples.data.mean(dim=0).numpy()
+    # transformers' audio feature extractors batch only NumPy arrays and lists, and its load_audio rejects tensors
+    if isinstance(audio_value, torch.Tensor):
+        return _tensor_to_numpy(audio_value)
     return audio_value
 
 
