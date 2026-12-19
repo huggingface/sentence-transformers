@@ -36,7 +36,7 @@ class MSEEvaluator(BaseEvaluator):
             dimension. Defaults to None.
 
     Raises:
-        ValueError: If source_sentences and target_sentences have different lengths.
+        ValueError: If source_sentences and target_sentences are empty or have different lengths.
 
     Example:
         ::
@@ -88,6 +88,8 @@ class MSEEvaluator(BaseEvaluator):
                 f"source_sentences ({len(source_sentences)}) and target_sentences ({len(target_sentences)}) "
                 "must have the same length."
             )
+        if len(source_sentences) == 0:
+            raise ValueError("MSEEvaluator requires at least one sentence pair.")
         self.truncate_dim = truncate_dim
         self.target_sentences = target_sentences
         self.show_progress_bar = show_progress_bar

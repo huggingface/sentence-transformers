@@ -31,6 +31,15 @@ def test_mse_rejects_unequal_sentence_counts(evaluator_cls, source_count, target
 
 
 @pytest.mark.parametrize("evaluator_cls", [MSEEvaluator, SparseMSEEvaluator])
+def test_mse_rejects_empty_sentence_pairs(evaluator_cls):
+    teacher = Mock()
+    teacher.sparsity.return_value = {}
+    with pytest.raises(ValueError, match="at least one sentence pair"):
+        evaluator_cls(source_sentences=[], target_sentences=[], teacher_model=teacher)
+    teacher.encode.assert_not_called()
+
+
+@pytest.mark.parametrize("evaluator_cls", [MSEEvaluator, SparseMSEEvaluator])
 @pytest.mark.parametrize("sentence_count", [1, 2])
 @pytest.mark.parametrize("offset", [0.0, 1.0])
 def test_mse_equal_sentence_counts_preserve_score(evaluator_cls, sentence_count, offset, tmp_path):
