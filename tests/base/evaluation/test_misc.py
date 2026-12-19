@@ -56,6 +56,14 @@ def make_evaluator(evaluator_class, **kwargs):
     return evaluator_class(sentences1, sentences2, third_inputs, name="test", **kwargs)
 
 
+@pytest.mark.parametrize(CASE_PARAMETERS, ALL_CASES)
+def test_repeated_similarity_names(evaluator_class, model_fixture, main_parameter, names):
+    evaluator = make_evaluator(evaluator_class, similarity_fn_names=[*names, names[0]])
+
+    assert evaluator.similarity_fn_names == names
+    assert evaluator.csv_headers == make_evaluator(evaluator_class, similarity_fn_names=names).csv_headers
+
+
 @pytest.mark.parametrize(CASE_PARAMETERS, MAIN_CASES)
 @pytest.mark.parametrize("selection", ["model", "empty", "missing", "included"])
 def test_main_similarity_selection(evaluator_class, model_fixture, main_parameter, names, selection):

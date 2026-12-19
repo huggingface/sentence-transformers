@@ -127,7 +127,7 @@ class TripletEvaluator(BaseEvaluator):
         self.main_similarity_function = (
             SimilarityFunction(main_similarity_function) if main_similarity_function else None
         )
-        self.similarity_fn_names = similarity_fn_names or []
+        self.similarity_fn_names = list(dict.fromkeys(similarity_fn_names or []))
         if (
             self.main_similarity_function is not None
             and self.main_similarity_function.value not in self.similarity_fn_names
