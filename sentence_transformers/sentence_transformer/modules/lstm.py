@@ -50,7 +50,10 @@ class LSTM(Module):
 
     def forward(self, features: dict[str, torch.Tensor]) -> dict[str, torch.Tensor]:
         token_embeddings = features["token_embeddings"]
-        sentence_lengths = torch.clamp(features["sentence_lengths"], min=1)
+        sentence_lengths = features.get("sentence_lengths")
+        if sentence_lengths is None:
+            sentence_lengths = features["attention_mask"].sum(dim=1)
+        sentence_lengths = torch.clamp(sentence_lengths, min=1)
 
         packed = nn.utils.rnn.pack_padded_sequence(
             token_embeddings, sentence_lengths.cpu(), batch_first=True, enforce_sorted=False
