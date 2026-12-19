@@ -21,6 +21,28 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 
+def _score_function_name(score_function: str | SimilarityFunction) -> str:
+    return score_function.value if isinstance(score_function, SimilarityFunction) else score_function
+
+
+def _resolve_main_score_function(
+    main_score_function: str | SimilarityFunction | None,
+    score_functions: dict[str, Callable[[Tensor, Tensor], Tensor]] | None,
+) -> str | SimilarityFunction | None:
+    if not main_score_function:
+        return None
+    if score_functions is not None:
+        name = _score_function_name(main_score_function)
+        if name not in score_functions:
+            raise ValueError(
+                f"`main_score_function` {name!r} is not in `score_functions`, "
+                f"expected a name in {sorted(score_functions)}."
+            )
+        if name not in SimilarityFunction.possible_values():
+            return name
+    return SimilarityFunction(main_score_function)
+
+
 class InformationRetrievalEvaluator(BaseEvaluator):
     """
     This class evaluates an Information Retrieval (IR) setting.
@@ -182,16 +204,7 @@ class InformationRetrievalEvaluator(BaseEvaluator):
         self.score_functions = score_functions
         self.score_function_names = sorted(list(self.score_functions.keys())) if score_functions else []
         self._score_functions_from_model = score_functions is None
-        self.main_score_function = SimilarityFunction(main_score_function) if main_score_function else None
-        if (
-            score_functions is not None
-            and self.main_score_function is not None
-            and self.main_score_function.value not in score_functions
-        ):
-            raise ValueError(
-                f"`main_score_function` {self.main_score_function.value!r} is not in `score_functions`, "
-                f"expected a name in {sorted(score_functions)}."
-            )
+        self.main_score_function = _resolve_main_score_function(main_score_function, score_functions)
         self.truncate_dim = truncate_dim
 
         if name:
@@ -225,7 +238,8 @@ class InformationRetrievalEvaluator(BaseEvaluator):
 
     def _model_score_functions(self, model: SentenceTransformer) -> dict[str, Callable[[Tensor, Tensor], Tensor]]:
         if self.main_score_function is not None:
-            return {self.main_score_function.value: SimilarityFunction.to_similarity_fn(self.main_score_function)}
+            name = _score_function_name(self.main_score_function)
+            return {name: SimilarityFunction.to_similarity_fn(name)}
         return {model.similarity_fn_name: model.similarity}
 
     def evaluate(
@@ -257,7 +271,8 @@ class InformationRetrievalEvaluator(BaseEvaluator):
                 )[0]
                 self.primary_metric = f"{score_function}_ndcg@{max(self.ndcg_at_k)}"
             else:
-                self.primary_metric = f"{self.main_score_function.value}_ndcg@{max(self.ndcg_at_k)}"
+                name = _score_function_name(self.main_score_function)
+                self.primary_metric = f"{name}_ndcg@{max(self.ndcg_at_k)}"
 
         return {
             f"{score_function}_{metric_name.replace('@k', '@' + str(k))}": value
