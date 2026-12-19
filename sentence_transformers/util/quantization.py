@@ -166,9 +166,17 @@ def semantic_search_faiss(
             zero_embedding = np.zeros(corpus_index.d, dtype=np.float32)
         rescored_scores = np.empty(indices.shape, dtype=np.float64)
         for i, query_indices in enumerate(indices):
-            candidates = np.array(
-                [corpus_index.reconstruct(idx.item()) if idx != -1 else zero_embedding for idx in query_indices]
-            )
+            # Locally built indexes use the original row numbers as IDs.
+            if (
+                isinstance(corpus_embeddings, np.ndarray)
+                and corpus_embeddings.dtype == np.uint8
+                and (query_indices >= 0).all()
+            ):
+                candidates = corpus_embeddings[query_indices]
+            else:
+                candidates = np.array(
+                    [corpus_index.reconstruct(idx.item()) if idx != -1 else zero_embedding for idx in query_indices]
+                )
             rescored_scores[i] = _rescore_candidates(rescore_embeddings[i], candidates, corpus_precision, ranges)
         # Disqualify the padding slots so their placeholder scores cannot outrank real candidates
         rescored_scores[indices == -1] = -np.inf
