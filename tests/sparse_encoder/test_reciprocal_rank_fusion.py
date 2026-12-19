@@ -110,6 +110,37 @@ def test_top_100_with_missing_positives() -> None:
         assert results[f"{prefix}ndcg@10"] == pytest.approx(0.2200917663)
 
 
+@pytest.mark.parametrize("swap_retrievers", [False, True])
+def test_duplicate_documents_keep_the_first_rank(swap_retrievers: bool) -> None:
+    dense = {
+        "query_id": "q",
+        "query": "query",
+        "positive": ["p", "missing"],
+        "documents": ["p", "n", "x", "p"],
+    }
+    sparse = {**dense, "documents": ["p", "n"]}
+    if swap_retrievers:
+        dense, sparse = sparse, dense
+
+    metrics = ReciprocalRankFusionEvaluator([dense], [sparse], at_k=1, write_csv=False)()
+
+    for prefix in ("dense_", "sparse_", ""):
+        assert metrics[f"{prefix}mrr@1"] == 1.0
+        assert metrics[f"{prefix}ndcg@1"] == 1.0
+        assert metrics[f"{prefix}map"] == pytest.approx(0.5)
+
+
+def test_duplicate_documents_do_not_take_rank_positions() -> None:
+    dense = {"query_id": "q", "query": "query", "positive": ["p"], "documents": ["p", "p", "n"]}
+    sparse = {**dense, "documents": ["n", "p"]}
+
+    metrics = ReciprocalRankFusionEvaluator([dense], [sparse], at_k=1, write_csv=False)()
+
+    # The unique documents have ranks (1, 2) and (2, 1), hence equal fused scores.
+    assert metrics["mrr@1"] == pytest.approx(0.5)
+    assert metrics["ndcg@1"] == pytest.approx(0.5)
+
+
 @pytest.mark.parametrize("documents", [[], ["n1"], ["p1"]])
 def test_empty_or_single_document_ranking(documents: list[str]) -> None:
     samples = [{"query_id": "q", "query": "query", "positive": ["p1"], "documents": documents}]
