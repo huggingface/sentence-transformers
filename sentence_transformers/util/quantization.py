@@ -44,8 +44,8 @@ def semantic_search_faiss(
     `calibration_embeddings` that were used to quantize the corpus.
 
     Args:
-        query_embeddings: Embeddings of the query sentences. Ideally not
-            quantized to allow for rescoring.
+        query_embeddings: Embeddings of the query sentences. A 1D embedding is treated as one query.
+            Ideally not quantized to allow for rescoring.
         corpus_embeddings: Embeddings of the corpus sentences. Either
             `corpus_embeddings` or `corpus_index` should be used, not
             both. The embeddings can be quantized to "uint8" or
@@ -105,6 +105,8 @@ def semantic_search_faiss(
         raise ValueError("Either corpus_embeddings or corpus_index should be used.")
     if corpus_precision not in ["float32", "uint8", "ubinary"]:
         raise ValueError('corpus_precision must be "float32", "uint8", or "ubinary" for faiss')
+
+    query_embeddings = np.atleast_2d(query_embeddings)
 
     # If corpus_index is not provided, create a new index
     if corpus_index is None:
@@ -222,8 +224,8 @@ def semantic_search_usearch(
     `calibration_embeddings` that were used to quantize the corpus.
 
     Args:
-        query_embeddings: Embeddings of the query sentences. Ideally not
-            quantized to allow for rescoring.
+        query_embeddings: Embeddings of the query sentences. A 1D embedding is treated as one query.
+            Ideally not quantized to allow for rescoring.
         corpus_embeddings: Embeddings of the corpus sentences. Either
             `corpus_embeddings` or `corpus_index` should be used, not
             both. The embeddings can be quantized to "int8", "ubinary",
@@ -284,6 +286,8 @@ def semantic_search_usearch(
         raise ValueError("Either corpus_embeddings or corpus_index should be used.")
     if corpus_precision not in ["float32", "int8", "ubinary", "binary"]:
         raise ValueError('corpus_precision must be "float32", "int8", "ubinary", or "binary" for usearch')
+
+    query_embeddings = np.atleast_2d(query_embeddings)
 
     # If corpus_index is not provided, create a new index
     if corpus_index is None:
