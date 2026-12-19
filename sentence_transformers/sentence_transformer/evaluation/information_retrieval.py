@@ -21,6 +21,17 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 
+def _prediction_query(value: object) -> object:
+    """Keep the query structure and JSON metadata, but omit in-memory media from the rankings."""
+    if isinstance(value, dict):
+        return {key: _prediction_query(item) for key, item in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_prediction_query(item) for item in value]
+    if isinstance(value, (str, int, float, bool)):
+        return value
+    return None
+
+
 class InformationRetrievalEvaluator(BaseEvaluator):
     """
     This class evaluates an Information Retrieval (IR) setting.
@@ -29,8 +40,8 @@ class InformationRetrievalEvaluator(BaseEvaluator):
     Mean Reciprocal Rank (MRR), Recall@k, and Normalized Discounted Cumulative Gain (NDCG)
 
     Args:
-        queries (Dict[str, str]): A dictionary mapping query IDs to queries.
-        corpus (Dict[str, str]): A dictionary mapping document IDs to documents.
+        queries (Dict[str, SingleInput]): A dictionary mapping query IDs to queries.
+        corpus (Dict[str, SingleInput]): A dictionary mapping document IDs to documents.
         relevant_docs (Dict[str, Set[str]]): A dictionary mapping query IDs to a set of relevant document IDs.
         corpus_chunk_size (int): The size of each chunk of the corpus. Defaults to 50000.
         mrr_at_k (List[int]): A list of integers representing the values of k for MRR calculation. Defaults to [10].
@@ -53,6 +64,7 @@ class InformationRetrievalEvaluator(BaseEvaluator):
         corpus_prompt (str, optional): The prompt to be used when encoding the corpus. Defaults to None.
         corpus_prompt_name (str, optional): The name of the prompt to be used when encoding the corpus. Defaults to None.
         write_predictions (bool): Whether to write the predictions to a JSONL file. Defaults to False.
+            In-memory media in the query are written as ``null``. Query IDs, text, paths, and rankings are preserved.
             This can be useful for downstream evaluation as it can be used as input to the :class:`~sentence_transformers.sparse_encoder.evaluation.ReciprocalRankFusionEvaluator` that accept precomputed predictions.
 
     Example:
@@ -383,7 +395,6 @@ class InformationRetrievalEvaluator(BaseEvaluator):
                 with open(json_path, mode=mode, encoding="utf-8") as fOut:
                     for query_itr in range(len(queries_result_list[name])):
                         query_id = self.queries_ids[query_itr]
-                        query_text = self.queries[query_itr]
                         results = queries_result_list[name][query_itr]
 
                         # Sort results by descending score, breaking ties by ascending corpus_id
@@ -391,7 +402,7 @@ class InformationRetrievalEvaluator(BaseEvaluator):
 
                         prediction = {
                             "query_id": query_id,
-                            "query": query_text,
+                            "query": _prediction_query(self.queries[query_itr]),
                             "results": results,
                         }
 
