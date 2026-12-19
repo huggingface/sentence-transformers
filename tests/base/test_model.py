@@ -1080,7 +1080,7 @@ def test_device_property(stsb_bert_tiny_model: SentenceTransformer) -> None:
     """device property should return a torch.device."""
     dev = stsb_bert_tiny_model.device
     assert isinstance(dev, torch.device)
-    assert dev.type in ("cpu", "cuda")
+    assert dev == next(stsb_bert_tiny_model.parameters()).device
 
 
 @pytest.mark.parametrize(
