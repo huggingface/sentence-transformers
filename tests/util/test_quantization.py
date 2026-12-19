@@ -458,6 +458,108 @@ def test_semantic_search_faiss_returns_top_k_when_corpus_is_large_enough(corpus_
 
 
 @skip_without_faiss
+@pytest.mark.parametrize("precision", ["int8", "uint8"])
+@pytest.mark.parametrize("reuse_index", [False, True])
+def test_faiss_binary_search_scalar_rescoring(tmp_path, precision, reuse_index):
+    """The binary shortlist stays fixed, but scores use the corpus calibration, not signs or raw codes."""
+    corpus = np.array([[4, 0, 2], [0, 1, 2], [-2, -2, 2]], dtype=np.float32)
+    queries = np.array([[1, 3, 2], [-2, 1, -4]], dtype=np.float32)
+    ranges = np.array([[-10, -10, 2], [245, 117.5, 2]], dtype=np.float32)
+    path = tmp_path / "codes.npy"
+    np.save(path, quantize_embeddings(corpus, precision, ranges=ranges))
+    codes = np.load(path, mmap_mode="r")
+    binary = quantize_embeddings(corpus, "ubinary")
+    kwargs = {"corpus_embeddings": binary}
+    if reuse_index:
+        _, _, index = semantic_search_faiss(
+            queries, corpus_embeddings=binary, corpus_precision="ubinary", output_index=True, rescore=False
+        )
+        kwargs = {"corpus_index": index}
+
+    hits, _ = semantic_search_faiss(
+        queries,
+        **kwargs,
+        corpus_precision="ubinary",
+        rescore_corpus_embeddings=codes,
+        top_k=4,
+        **({"calibration_embeddings": ranges} if reuse_index else {"ranges": ranges}),
+    )
+    for row, scores in zip(hits, queries @ corpus.T):
+        assert row == [{"corpus_id": int(i), "score": scores[i]} for i in np.argsort(-scores)]
+
+
+@skip_without_faiss
+def test_faiss_scalar_rescoring_only_reranks_binary_shortlist():
+    # Document 2 has the highest float score but a worse Hamming distance than both other documents.
+    docs = np.array([[1, 2], [2, 2], [100, -1]], dtype=np.float32)
+    ranges = np.array([[-1, -1], [254, 254]], dtype=np.float32)
+    hits, _ = semantic_search_faiss(
+        np.array([[1, 1]], dtype=np.float32),
+        corpus_embeddings=quantize_embeddings(docs, "ubinary"),
+        corpus_precision="ubinary",
+        rescore_corpus_embeddings=quantize_embeddings(docs, "int8", ranges=ranges),
+        ranges=ranges,
+        top_k=1,
+        rescore_multiplier=2,
+    )
+    assert hits == [[{"corpus_id": 1, "score": 4.0}]]
+
+
+@skip_without_faiss
+def test_faiss_scalar_rescoring_empty_binary_index():
+    hits, _ = semantic_search_faiss(
+        QUERIES,
+        corpus_embeddings=_corpus(0, "ubinary"),
+        corpus_precision="ubinary",
+        rescore_corpus_embeddings=_corpus(0, "int8"),
+        calibration_embeddings=CALIBRATION,
+    )
+    assert hits == [[], []]
+
+
+@skip_without_faiss
+def test_faiss_scalar_rescoring_rejects_non_row_ids():
+    import faiss
+
+    index = faiss.IndexBinaryIDMap(faiss.IndexBinaryFlat(16))
+    index.add_with_ids(_corpus(2, "ubinary"), np.array([40, 100], dtype=np.int64))
+    with pytest.raises(ValueError, match="row numbers"):
+        semantic_search_faiss(
+            QUERIES,
+            corpus_index=index,
+            corpus_precision="ubinary",
+            rescore_corpus_embeddings=_corpus(2, "int8"),
+            calibration_embeddings=CALIBRATION,
+        )
+
+
+@skip_without_faiss
+@pytest.mark.parametrize(
+    ("overrides", "message"),
+    [
+        ({"rescore": False}, "rescore=True"),
+        ({"corpus_precision": "uint8"}, "ubinary"),
+        ({"query_embeddings": quantize_embeddings(QUERIES, "ubinary")}, "float"),
+        ({"rescore_corpus_embeddings": QUERIES}, "int8"),
+        ({"rescore_corpus_embeddings": _corpus(3, "int8")}, "shape"),
+        ({"rescore_corpus_embeddings": _corpus(2, "int8")[:, :-1]}, "shape"),
+        ({"ranges": None}, "ranges"),
+        ({"ranges": np.zeros((2, 1))}, "ranges"),
+    ],
+)
+def test_faiss_rejects_incompatible_rescore_corpus(overrides, message):
+    kwargs = dict(
+        query_embeddings=QUERIES,
+        corpus_embeddings=_corpus(2, "ubinary"),
+        corpus_precision="ubinary",
+        rescore_corpus_embeddings=_corpus(2, "int8"),
+        ranges=np.stack([CALIBRATION.min(axis=0), CALIBRATION.max(axis=0)]),
+    )
+    with pytest.raises(ValueError, match=message):
+        semantic_search_faiss(**{**kwargs, **overrides})
+
+
+@skip_without_faiss
 def test_semantic_search_faiss_rescores_non_byte_aligned_embeddings() -> None:
     """Padding bits from ``np.packbits`` must not reach the rescoring."""
     query = np.arange(1, 11, dtype=np.float32)[None, :]

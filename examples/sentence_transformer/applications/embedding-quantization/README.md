@@ -173,7 +173,7 @@ The following demo showcases the retrieval efficiency using `exact` search throu
 The following scripts can be used to experiment with embedding quantization for retrieval & beyond. There are three categories:
 
 - **Recommended Retrieval**:
-  - [semantic_search_recommended.py](semantic_search_recommended.py): This script combines binary search with scalar rescoring, much like the above demo, for cheap, efficient, and performant retrieval.
+  - [semantic_search_recommended.py](semantic_search_recommended.py): This script combines binary FAISS search with scalar rescoring. It passes a memory-mapped `int8` array as `rescore_corpus_embeddings` to `semantic_search_faiss`, along with the calibration `ranges` used to quantize it. Each row must correspond to the same document ID as in the binary index. Only shortlisted documents can be reranked.
 - **Usage**:
   - [semantic_search_faiss.py](semantic_search_faiss.py): This script showcases regular usage of binary or scalar quantization, retrieval, and rescoring using FAISS, by using the <a href="../../../../docs/package_reference/util/quantization.html#sentence_transformers.util.quantization.semantic_search_faiss"><code>semantic_search_faiss</code></a> utility function.
   - [semantic_search_usearch.py](semantic_search_usearch.py): This script showcases regular usage of binary or scalar quantization, retrieval, and rescoring using USearch, by using the <a href="../../../../docs/package_reference/util/quantization.html#sentence_transformers.util.quantization.semantic_search_usearch"><code>semantic_search_usearch</code></a> utility function.
