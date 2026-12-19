@@ -307,6 +307,7 @@ class BaseTrainer(Trainer, ABC):
         # If losses return dictionaries, then we want to be able to accumulate the loss components
         # before merging them into a single loss (required by the base Trainer)
         self.accum_loss_components = {"train": {}, "eval": {}}
+        self._accum_loss_component_steps = {"train": {}, "eval": {}}
         # The metric_key_prefix of the last evaluation loop, under which its loss components are logged
         self._eval_metric_key_prefix = "eval"
 
@@ -546,26 +547,34 @@ class BaseTrainer(Trainer, ABC):
 
     def track_loss_components(self, loss: dict[str, torch.Tensor]) -> None:
         training_type = "train" if self.model.training else "eval"
-        steps = self.accum_loss_components[training_type].get("steps", 0)
+        accum = self.accum_loss_components[training_type]
+        if not hasattr(self, "_accum_loss_component_steps"):
+            self._accum_loss_component_steps = {"train": {}, "eval": {}}
+        component_steps = self._accum_loss_component_steps[training_type]
+
         for key, value in loss.items():
             # Accumulate free of the autograd graph, which would otherwise stay alive (with the
             # gradient caches of the Cached* losses) until log() resets the accumulators.
             value = value.detach()
+            steps = component_steps.get(key, 0)
             # if loss is nan or inf simply add the average of previous logged losses
             if self.args.logging_nan_inf_filter and (torch.isnan(value) or torch.isinf(value)):
-                if key not in self.accum_loss_components[training_type] or not steps:
+                if key not in accum or not steps:
                     value = torch.tensor(0.0, dtype=value.dtype, device=value.device)
                 else:
-                    value = self.accum_loss_components[training_type][key] / steps
+                    value = accum[key] / steps
 
-            if key not in self.accum_loss_components[training_type]:
-                self.accum_loss_components[training_type][key] = value
+            if key not in accum:
+                accum[key] = value
+                component_steps[key] = torch.tensor(0, dtype=torch.long, device=value.device)
             else:
-                self.accum_loss_components[training_type][key] = self.accum_loss_components[training_type][key] + value
+                accum[key] = accum[key] + value
+            component_steps[key] = component_steps[key] + 1
 
-        if "steps" not in self.accum_loss_components[training_type]:
-            self.accum_loss_components[training_type]["steps"] = torch.tensor(0, dtype=int, device=value.device)
-        self.accum_loss_components[training_type]["steps"] += 1
+        if loss:
+            if "steps" not in accum:
+                accum["steps"] = torch.tensor(0, dtype=torch.long, device=value.device)
+            accum["steps"] += 1
 
     def log(self, logs: dict[str, float], start_time: float | None = None) -> None:
         training_type = None
@@ -578,28 +587,31 @@ class BaseTrainer(Trainer, ABC):
             # If we don't copy the logs, we'll include the loss components in the on_evaluate as well,
             # whereas we prefer to have them only in the on_log
             logs = logs.copy()
+            component_steps = getattr(self, "_accum_loss_component_steps", {"train": {}, "eval": {}})[training_type]
+            to_gather = (self.accum_loss_components[training_type], component_steps)
             # Transformers v4/v5 compatibility: v5.2 moves _nested_gather to `transformers.trainer_pt_utils`,
             # see https://github.com/huggingface/transformers/pull/43744
             if hasattr(self, "_nested_gather"):
-                accum_losses = self._nested_gather(self.accum_loss_components[training_type])
+                accum_losses, gathered_steps = self._nested_gather(to_gather)
             else:
                 from transformers.trainer_pt_utils import nested_gather
 
-                accum_losses = nested_gather(
-                    self.accum_loss_components[training_type], parallel_mode=self.args.parallel_mode
-                )
+                accum_losses, gathered_steps = nested_gather(to_gather, parallel_mode=self.args.parallel_mode)
             if "steps" in accum_losses:
-                steps = accum_losses.get("steps").sum().item()
                 self.accum_loss_components[training_type]["steps"] *= 0
 
                 for key, value in accum_losses.items():
                     if key == "steps":
                         continue
-                    log_key = f"{self._eval_metric_key_prefix}_{key}" if training_type == "eval" else key
-                    logs[log_key] = round((value.sum() / steps).item(), 4)
+                    key_steps = (gathered_steps[key] if key in gathered_steps else accum_losses["steps"]).sum().item()
+                    if key_steps > 0:
+                        log_key = f"{self._eval_metric_key_prefix}_{key}" if training_type == "eval" else key
+                        logs[log_key] = round((value.sum() / key_steps).item(), 4)
                     self.accum_loss_components[training_type][key] = torch.tensor(
                         0.0, dtype=value.dtype, device=value.device
                     )
+                    if key in component_steps:
+                        component_steps[key] *= 0
 
         return super().log(logs, start_time=start_time)
 
@@ -667,6 +679,7 @@ class BaseTrainer(Trainer, ABC):
     ) -> EvalLoopOutput:
         # Accumulate the loss components of this evaluation only, e.g. of one dataset in a DatasetDict
         self.accum_loss_components["eval"] = {}
+        self._accum_loss_component_steps["eval"] = {}
         self._eval_metric_key_prefix = metric_key_prefix
         output = super().evaluation_loop(
             dataloader=dataloader,

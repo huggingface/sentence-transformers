@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import contextlib
 import json
+import math
 import os
 from copy import deepcopy
 from datetime import timedelta
@@ -36,8 +37,10 @@ from sentence_transformers.sentence_transformer.losses import (
     DenoisingAutoEncoderLoss,
     EmbedDistillLoss,
     GISTEmbedLoss,
+    GlobalOrthogonalRegularizationLoss,
     MatryoshkaLoss,
     MSELoss,
+    MultipleNegativesRankingLoss,
     SoftmaxLoss,
 )
 from sentence_transformers.sentence_transformer.modules import StaticEmbedding
@@ -514,6 +517,142 @@ def test_track_loss_components_replaces_nonfinite_with_the_running_mean(
     SentenceTransformerTrainer.track_loss_components(trainer, {"base_loss": torch.tensor(nonfinite)})
     assert accum["base_loss"].item() == 0.0
     assert accum["steps"].item() == 1
+
+
+def test_track_loss_components_nonfinite_filter_uses_per_component_steps() -> None:
+    trainer = SimpleNamespace(
+        args=SimpleNamespace(logging_nan_inf_filter=True),
+        model=SimpleNamespace(training=True),
+        accum_loss_components={"train": {}, "eval": {}},
+        state=SimpleNamespace(global_step=0),
+        _globalstep_last_logged=0,
+    )
+    SentenceTransformerTrainer.track_loss_components(trainer, {"shared": torch.tensor(2.0)})
+    SentenceTransformerTrainer.track_loss_components(
+        trainer, {"shared": torch.tensor(4.0), "only_a": torch.tensor(6.0)}
+    )
+    SentenceTransformerTrainer.track_loss_components(
+        trainer, {"shared": torch.tensor(6.0), "only_a": torch.tensor(float("nan"))}
+    )
+
+    accum = trainer.accum_loss_components["train"]
+    assert accum["only_a"].item() == pytest.approx(12.0)
+
+
+def test_log_skips_loss_components_with_zero_steps(loss_training_model: SentenceTransformer, tmp_path: Path) -> None:
+    dataset = Dataset.from_dict(
+        {
+            "anchor": ["hello", "world", "hello world", "world hello"],
+            "positive": ["world", "hello", "world hello", "hello world"],
+        }
+    )
+    trainer = SentenceTransformerTrainer(
+        model=loss_training_model,
+        args=SentenceTransformerTrainingArguments(
+            output_dir=str(tmp_path),
+            num_train_epochs=1,
+            per_device_train_batch_size=2,
+            logging_steps=1,
+            multi_dataset_batch_sampler=MultiDatasetBatchSamplers.ROUND_ROBIN,
+            use_cpu=True,
+            save_strategy="no",
+            report_to=[],
+        ),
+        train_dataset={"gor": dataset, "main": dataset},
+        loss={
+            "gor": GlobalOrthogonalRegularizationLoss(loss_training_model),
+            "main": MultipleNegativesRankingLoss(loss_training_model),
+        },
+    )
+    trainer.train()
+
+    step_logs = [entry for entry in trainer.state.log_history if "loss" in entry]
+    assert len(step_logs) == 4
+    for entry in step_logs:
+        for value in entry.values():
+            if isinstance(value, float):
+                assert not math.isnan(value), f"Unexpected NaN in log entry: {entry}"
+
+    # Round-robin alternates between "gor" (dict loss) and "main" (scalar loss).
+    assert "gor_mean" in step_logs[0] and "gor_second_moment" in step_logs[0]
+    assert "gor_mean" not in step_logs[1] and "gor_second_moment" not in step_logs[1]
+    assert "gor_mean" in step_logs[2] and "gor_second_moment" in step_logs[2]
+    assert "gor_mean" not in step_logs[3] and "gor_second_moment" not in step_logs[3]
+
+
+class _ConstantDictLoss(torch.nn.Module):
+    def __init__(self, model: SentenceTransformer, components: dict[str, float]) -> None:
+        super().__init__()
+        self.model = model
+        self.components = components
+
+    def forward(self, sentence_features, labels=None):
+        anchor = self.model(sentence_features[0])["sentence_embedding"].sum() * 0.0
+        return {name: anchor + value for name, value in self.components.items()}
+
+
+def test_log_averages_heterogeneous_loss_components_by_own_step_counts(
+    loss_training_model: SentenceTransformer, tmp_path: Path
+) -> None:
+    dataset = Dataset.from_dict(
+        {
+            "anchor": ["hello", "world", "hello world", "world hello"],
+            "positive": ["world", "hello", "world hello", "hello world"],
+        }
+    )
+    loss_a = _ConstantDictLoss(loss_training_model, {"shared": 2.0, "only_a": 4.0})
+    loss_b = _ConstantDictLoss(loss_training_model, {"shared": 6.0, "only_b": 8.0})
+
+    # Across a 2-step logging window covering one batch of each dataset, each component should
+    # be divided by its own step count (2 for shared, 1 for only_a / only_b).
+    trainer_window2 = SentenceTransformerTrainer(
+        model=loss_training_model,
+        args=SentenceTransformerTrainingArguments(
+            output_dir=str(tmp_path / "window2"),
+            num_train_epochs=1,
+            per_device_train_batch_size=2,
+            logging_steps=2,
+            multi_dataset_batch_sampler=MultiDatasetBatchSamplers.ROUND_ROBIN,
+            use_cpu=True,
+            save_strategy="no",
+            report_to=[],
+        ),
+        train_dataset={"a": dataset, "b": dataset},
+        loss={"a": loss_a, "b": loss_b},
+    )
+    trainer_window2.train()
+    logs_window2 = [entry for entry in trainer_window2.state.log_history if "loss" in entry]
+    assert len(logs_window2) == 2
+    for entry in logs_window2:
+        assert entry["shared"] == pytest.approx(4.0)
+        assert entry["only_a"] == pytest.approx(4.0)
+        assert entry["only_b"] == pytest.approx(8.0)
+
+    # With logging_steps=1, components that did not run during a step must not be logged as 0.0.
+    trainer_window1 = SentenceTransformerTrainer(
+        model=loss_training_model,
+        args=SentenceTransformerTrainingArguments(
+            output_dir=str(tmp_path / "window1"),
+            num_train_epochs=1,
+            per_device_train_batch_size=2,
+            logging_steps=1,
+            multi_dataset_batch_sampler=MultiDatasetBatchSamplers.ROUND_ROBIN,
+            use_cpu=True,
+            save_strategy="no",
+            report_to=[],
+        ),
+        train_dataset={"a": dataset, "b": dataset},
+        loss={"a": loss_a, "b": loss_b},
+    )
+    trainer_window1.train()
+    logs_window1 = [entry for entry in trainer_window1.state.log_history if "loss" in entry]
+    assert len(logs_window1) == 4
+    assert logs_window1[0]["shared"] == pytest.approx(2.0)
+    assert logs_window1[0]["only_a"] == pytest.approx(4.0)
+    assert "only_b" not in logs_window1[0]
+    assert logs_window1[1]["shared"] == pytest.approx(6.0)
+    assert logs_window1[1]["only_b"] == pytest.approx(8.0)
+    assert "only_a" not in logs_window1[1]
 
 
 def _run_ddp_evaluation_loop(
