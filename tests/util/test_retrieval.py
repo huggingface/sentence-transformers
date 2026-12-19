@@ -266,6 +266,14 @@ def test_community_detection_excludes_zero_float16_embedding():
     assert community_detection(embeddings, threshold=0.9, min_community_size=2) == [[0, 1]]
 
 
+def test_community_detection_float16_below_threshold():
+    # The cosine is about 0.74984, but normalizing in float16 rounds it up to 0.75.
+    embeddings = torch.tensor([[1.0, 0.0], [17.0, 15.0]], dtype=torch.float16)
+
+    assert cos_sim(embeddings, embeddings)[0, 1] < 0.75
+    assert community_detection(embeddings, threshold=0.75, min_community_size=2) == []
+
+
 def test_community_detection_no_communities_high_threshold():
     """Test case where no communities are found due to a high threshold."""
     embeddings = torch.tensor(
