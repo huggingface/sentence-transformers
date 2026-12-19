@@ -1374,8 +1374,15 @@ class SparseEncoder(BaseModel):
         if embeddings_2.ndim == 1:
             intersection = embeddings_1 * embeddings_2
         elif embeddings_2.ndim == 2 and embeddings_2.sparse_dim() == 2 and embeddings_1.sparse_dim() == 1:
-            # Densify only the query to broadcast across the sparse document batch.
-            intersection = embeddings_1.to_dense() * embeddings_2
+            # Look up each document token's query weight instead of broadcasting a dense query, which MPS doesn't support.
+            embeddings_2 = embeddings_2.coalesce()
+            indices = embeddings_2.indices()
+            intersection = torch.sparse_coo_tensor(
+                indices,
+                embeddings_2.values() * embeddings_1.to_dense()[indices[1]],
+                size=embeddings_2.size(),
+                is_coalesced=True,
+            )
         elif embeddings_2.ndim == 2:
             # Hybrid COO tensors store a dense block per index.
             intersection = torch.stack([embeddings_1 * embedding for embedding in embeddings_2])
