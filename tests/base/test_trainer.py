@@ -18,15 +18,17 @@ from tokenizers import Tokenizer
 from tokenizers.models import WordLevel
 from tokenizers.pre_tokenizers import Whitespace
 from transformers import TrainerCallback
+from transformers.utils import is_peft_available
 
 from sentence_transformers import (
+    CrossEncoder,
     CrossEncoderTrainer,
     CrossEncoderTrainingArguments,
     SentenceTransformer,
     SentenceTransformerTrainer,
     SentenceTransformerTrainingArguments,
 )
-from sentence_transformers.base.modules import Normalize, Router
+from sentence_transformers.base.modules import Dense, Normalize, Router, Transformer
 from sentence_transformers.base.training_args import MultiDatasetBatchSamplers
 from sentence_transformers.sentence_transformer.losses import (
     CachedGISTEmbedLoss,
@@ -459,6 +461,232 @@ def test_load_from_checkpoint_preserves_compiled_model(
     assert torch.equal(weights, original)
     assert trainer.model is training_model
     assert next(trainer.model.parameters()) is weights
+
+
+@pytest.mark.skipif(not is_peft_available(), reason="PEFT must be available to test loading PEFT checkpoints.")
+@pytest.mark.parametrize(
+    "setup",
+    [
+        "named",
+        "multi_adapter",
+        "peft_model_default",
+        "peft_model_named",
+        "ia3_named",
+        "named_compiled",
+        "with_dense",
+        "router",
+    ],
+)
+def test_load_from_checkpoint_peft_adapters(
+    stsb_bert_tiny_model: SentenceTransformer,
+    static_embedding: StaticEmbedding,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    setup: str,
+) -> None:
+    from peft import IA3Config, LoraConfig, get_peft_model
+
+    model = stsb_bert_tiny_model.to("cpu")
+    lora_config = LoraConfig(r=4, lora_alpha=8, target_modules=["query", "value"], init_lora_weights=False)
+    ia3_config = IA3Config(target_modules=["query", "value"], feedforward_modules=[])
+
+    if setup in ("named", "named_compiled"):
+        model.add_adapter(lora_config, adapter_name="retrieval")
+    elif setup == "multi_adapter":
+        model.add_adapter(lora_config, adapter_name="default")
+        model.add_adapter(lora_config, adapter_name="other")
+        model.set_adapter("default")
+    elif setup == "peft_model_default":
+        model[0].model = get_peft_model(model[0].model, lora_config)
+    elif setup == "peft_model_named":
+        model[0].model = get_peft_model(model[0].model, lora_config, adapter_name="retrieval")
+    elif setup == "ia3_named":
+        model.add_adapter(ia3_config, adapter_name="ia3_adapter")
+    elif setup == "with_dense":
+        dense = Dense(model.get_embedding_dimension(), 64)
+        model = SentenceTransformer(modules=[model[0], model[1], dense], device="cpu")
+        model.model_card_data.generate_widget_examples = False
+        model.add_adapter(lora_config, adapter_name="retrieval")
+    elif setup == "router":
+        model.add_adapter(lora_config, adapter_name="retrieval")
+        router = Router({"query": [model[0], model[1]], "document": [static_embedding]})
+        model = SentenceTransformer(modules=[router], device="cpu")
+        model.model_card_data.generate_widget_examples = False
+
+    training_model = torch.compile(model, backend="eager") if setup == "named_compiled" else model
+    args = SentenceTransformerTrainingArguments(
+        output_dir=str(tmp_path / "out"),
+        use_cpu=True,
+        report_to=[],
+        router_mapping={"text": "query"} if setup == "router" else None,
+    )
+    trainer = SentenceTransformerTrainer(model=training_model, args=args)
+
+    checkpoint_folder = tmp_path / "checkpoint-1"
+    trainer._save(output_dir=str(checkpoint_folder))
+
+    param_refs = {name: param for name, param in model.named_parameters()}
+    saved_values = {name: param.detach().clone() for name, param in param_refs.items()}
+    saved_requires_grad = {name: param.requires_grad for name, param in param_refs.items()}
+    mutated_names = [name for name, param in param_refs.items() if param.requires_grad]
+    assert mutated_names
+
+    with torch.no_grad():
+        for name in mutated_names:
+            param_refs[name].add_(1.0)
+    assert all(not torch.equal(param_refs[name], saved_values[name]) for name in mutated_names)
+
+    monkeypatch.setattr(
+        Transformer,
+        "_load_model",
+        Mock(side_effect=AssertionError("Base model must not be reloaded for PEFT checkpoints.")),
+    )
+    trainer._load_from_checkpoint(str(checkpoint_folder))
+
+    assert trainer.model is training_model
+    for name, param in model.named_parameters():
+        assert param is param_refs[name]
+        assert param.requires_grad == saved_requires_grad[name]
+    for name in mutated_names:
+        assert torch.equal(param_refs[name], saved_values[name]), f"Parameter {name} was not restored"
+
+
+@pytest.mark.skipif(not is_peft_available(), reason="PEFT must be available to test loading PEFT checkpoints.")
+def test_load_best_model_and_resume_with_named_peft_adapter(
+    stsb_bert_tiny_model: SentenceTransformer,
+    tmp_path: Path,
+    caplog: pytest.LogCaptureFixture,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from peft import LoraConfig, load_peft_weights
+
+    model = stsb_bert_tiny_model.to("cpu")
+    lora_config = LoraConfig(r=4, lora_alpha=8, target_modules=["query", "value"], init_lora_weights=False)
+    model.add_adapter(lora_config, adapter_name="retrieval")
+
+    dataset = Dataset.from_dict(
+        {
+            "sentence1": ["hello world", "foo bar", "cat dog", "alpha beta"],
+            "sentence2": ["hi earth", "baz qux", "pet animal", "gamma delta"],
+            "label": [0.9, 0.1, 0.8, 0.2],
+        }
+    )
+
+    output_dir = tmp_path / "out"
+    args = SentenceTransformerTrainingArguments(
+        output_dir=str(output_dir),
+        max_steps=4,
+        per_device_train_batch_size=2,
+        per_device_eval_batch_size=2,
+        eval_strategy="steps",
+        eval_steps=2,
+        save_strategy="steps",
+        save_steps=2,
+        load_best_model_at_end=True,
+        metric_for_best_model="eval_loss",
+        greater_is_better=False,
+        logging_steps=1,
+        report_to=[],
+        use_cpu=True,
+    )
+    trainer = SentenceTransformerTrainer(
+        model=model,
+        args=args,
+        train_dataset=dataset,
+        eval_dataset=dataset,
+        loss=CosineSimilarityLoss(model),
+    )
+
+    original_eval_loop = trainer.evaluation_loop
+
+    def controlled_eval_loop(*eval_args, **eval_kwargs):
+        output = original_eval_loop(*eval_args, **eval_kwargs)
+        prefix = eval_kwargs.get("metric_key_prefix", "eval")
+        output.metrics[f"{prefix}_loss"] = 0.1 if trainer.state.global_step == 2 else 0.9
+        return output
+
+    monkeypatch.setattr(trainer, "evaluation_loop", controlled_eval_loop)
+
+    with caplog.at_level("WARNING"):
+        trainer.train()
+
+    assert "Could not load the best model" not in caplog.text
+    assert trainer.state.best_global_step == 2
+    best_checkpoint = trainer.state.best_model_checkpoint
+    assert best_checkpoint is not None
+    assert Path(best_checkpoint).name == "checkpoint-2"
+
+    saved_best_adapter = load_peft_weights(best_checkpoint, device="cpu")
+    saved_last_adapter = load_peft_weights(str(output_dir / "checkpoint-4"), device="cpu")
+    model_state = model[0].model.state_dict()
+    any_diff_from_last = False
+    for saved_key, saved_tensor in saved_best_adapter.items():
+        model_key = saved_key.removeprefix("base_model.model.").replace(".lora_A.", ".lora_A.retrieval.")
+        model_key = model_key.replace(".lora_B.", ".lora_B.retrieval.")
+        assert torch.equal(model_state[model_key], saved_tensor)
+        if not torch.equal(saved_tensor, saved_last_adapter[saved_key]):
+            any_diff_from_last = True
+    assert any_diff_from_last, "Expected step 2 and step 4 adapter weights to differ"
+
+    resume_args = SentenceTransformerTrainingArguments(
+        output_dir=str(output_dir),
+        max_steps=6,
+        per_device_train_batch_size=2,
+        save_strategy="no",
+        logging_steps=1,
+        report_to=[],
+        use_cpu=True,
+    )
+    resume_trainer = SentenceTransformerTrainer(
+        model=model,
+        args=resume_args,
+        train_dataset=dataset,
+        loss=CosineSimilarityLoss(model),
+    )
+    resume_trainer.train(resume_from_checkpoint=best_checkpoint)
+    assert resume_trainer.state.global_step == 6
+
+
+@pytest.mark.skipif(not is_peft_available(), reason="PEFT must be available to test loading PEFT checkpoints.")
+def test_load_from_checkpoint_cross_encoder_peft_modules_to_save(
+    reranker_bert_tiny_model: CrossEncoder, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from peft import LoraConfig
+
+    model = reranker_bert_tiny_model.to("cpu")
+    lora_config = LoraConfig(
+        r=4,
+        lora_alpha=8,
+        target_modules=["query", "value"],
+        modules_to_save=["classifier"],
+        init_lora_weights=False,
+    )
+    model.add_adapter(lora_config, adapter_name="reranker")
+
+    args = CrossEncoderTrainingArguments(output_dir=str(tmp_path / "out"), use_cpu=True, report_to=[])
+    trainer = CrossEncoderTrainer(model=model, args=args)
+
+    checkpoint_folder = tmp_path / "checkpoint-1"
+    trainer._save(output_dir=str(checkpoint_folder))
+
+    param_refs = {name: param for name, param in model.named_parameters() if param.requires_grad}
+    assert any("lora_" in name for name in param_refs)
+    assert any("classifier.modules_to_save.reranker" in name for name in param_refs)
+    saved_values = {name: param.detach().clone() for name, param in param_refs.items()}
+
+    with torch.no_grad():
+        for param in param_refs.values():
+            param.add_(1.0)
+
+    monkeypatch.setattr(
+        Transformer,
+        "_load_model",
+        Mock(side_effect=AssertionError("Base model must not be reloaded for PEFT checkpoints.")),
+    )
+    trainer._load_from_checkpoint(str(checkpoint_folder))
+
+    for name, param in param_refs.items():
+        assert torch.equal(param, saved_values[name]), f"Parameter {name} was not restored"
 
 
 def test_track_loss_components_detaches_the_accumulated_values() -> None:
