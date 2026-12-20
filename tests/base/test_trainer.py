@@ -516,9 +516,7 @@ def test_track_loss_components_replaces_nonfinite_with_the_running_mean(
     assert accum["steps"].item() == 1
 
 
-def _run_ddp_evaluation_loop(
-    rank: int, world_size: int, init_method: str, tmp_dir: str, sharded_backend: str | None = None
-) -> None:
+def _run_ddp(rank: int, world_size: int, init_method: str, worker, *args) -> None:
     os.environ["RANK"] = str(rank)
     os.environ["WORLD_SIZE"] = str(world_size)
     os.environ["LOCAL_RANK"] = str(rank)
@@ -531,15 +529,13 @@ def _run_ddp_evaluation_loop(
         timeout=timedelta(seconds=30),
     )
     try:
-        _run_ddp_evaluation_loop_in_group(rank, world_size, tmp_dir, sharded_backend)
+        worker(rank, world_size, *args)
     finally:
         if dist.is_initialized():
             dist.destroy_process_group()
 
 
-def _run_ddp_evaluation_loop_in_group(
-    rank: int, world_size: int, tmp_dir: str, sharded_backend: str | None = None
-) -> None:
+def _run_ddp_evaluation_loop(rank: int, world_size: int, tmp_dir: str, sharded_backend: str | None = None) -> None:
     from datasets import Dataset
 
     from sentence_transformers.base.evaluation import BaseEvaluator
@@ -600,7 +596,9 @@ def test_evaluator_runs_once_and_broadcasts_under_ddp(tmp_path: Path) -> None:
     """Share evaluator inference across ranks and broadcast the full-dataset metrics."""
     world_size = 2
     init_method = (tmp_path / "store").as_uri()
-    mp.spawn(_run_ddp_evaluation_loop, args=(world_size, init_method, str(tmp_path)), nprocs=world_size, join=True)
+    mp.spawn(
+        _run_ddp, args=(world_size, init_method, _run_ddp_evaluation_loop, str(tmp_path)), nprocs=world_size, join=True
+    )
 
     called = sorted(p.name for p in tmp_path.glob("called_rank_*"))
     assert called == ["called_rank_0"], "only world rank 0 should call the evaluator"
@@ -617,8 +615,8 @@ def test_sharded_evaluator_participates_on_all_ranks(tmp_path: Path, sharded_bac
     """Exercise backend routing with a collective evaluator on two CPU ranks."""
     init_method = (tmp_path / "store").as_uri()
     mp.spawn(
-        _run_ddp_evaluation_loop,
-        args=(2, init_method, str(tmp_path), sharded_backend),
+        _run_ddp,
+        args=(2, init_method, _run_ddp_evaluation_loop, str(tmp_path), sharded_backend),
         nprocs=2,
         join=True,
     )
@@ -629,6 +627,51 @@ def test_sharded_evaluator_participates_on_all_ranks(tmp_path: Path, sharded_bac
     csv_files = list(tmp_path.glob("out_*/eval/*_results.csv"))
     assert len(csv_files) == 1
     assert len(csv_files[0].read_text().splitlines()) == 2
+
+
+def _run_loss_components(rank: int, world_size: int, tmp_dir: str) -> None:
+    class ComponentLoss(torch.nn.Module):
+        def __init__(self, model, weights):
+            super().__init__()
+            self.model = model
+            self.weights = weights
+
+        def forward(self, features, labels):
+            embedding = self.model(features[0])["sentence_embedding"]
+            return {key: embedding.mean() * weight for key, weight in self.weights.items()}
+
+    tokenizer = Tokenizer(WordLevel({"[UNK]": 0, "hello": 1}, unk_token="[UNK]"))
+    model = SentenceTransformer(modules=[StaticEmbedding(tokenizer, embedding_weights=torch.ones(2, 4))], device="cpu")
+    model.model_card_data.generate_widget_examples = False
+    dataset = Dataset.from_dict({"sentence": ["hello", "hello"]})
+    trainer = SentenceTransformerTrainer(
+        model=model,
+        train_dataset=DatasetDict(first=dataset, second=dataset),
+        loss={
+            "first": ComponentLoss(model, {"alignment": 1, "regularizer": 6}),
+            "second": ComponentLoss(model, {"regularizer": 8, "alignment": 3}),
+        },
+        args=SentenceTransformerTrainingArguments(
+            output_dir=tmp_dir,
+            use_cpu=True,
+            per_device_train_batch_size=2,
+            multi_dataset_batch_sampler=MultiDatasetBatchSamplers.ROUND_ROBIN,
+            max_steps=1,
+            logging_steps=1,
+            save_strategy="no",
+            report_to=[],
+        ),
+    )
+    trainer.train()
+    logs = next(record for record in trainer.state.log_history if "alignment" in record)
+    assert logs["alignment"] == 2.0
+    assert logs["regularizer"] == 7.0
+
+
+def test_ddp_loss_components_are_matched_by_name(tmp_path: Path) -> None:
+    """Each rank sees a different task with the same components in reverse insertion order."""
+    init_method = (tmp_path / "store").as_uri()
+    mp.spawn(_run_ddp, args=(2, init_method, _run_loss_components, str(tmp_path)), nprocs=2, join=True)
 
 
 @pytest.fixture
