@@ -6,15 +6,16 @@ import warnings
 import numpy as np
 import pytest
 import torch
+from sentence_transformers.util.similarity import cos_sim, dot_score, euclidean_sim, manhattan_sim, maxsim
 from transformers.feature_extraction_utils import BatchFeature
 
-from sentence_transformers.util.similarity import cos_sim, dot_score, euclidean_sim, manhattan_sim, maxsim
 from sentence_transformers.util.tensor import (
     _convert_to_tensor,
     _move_tensors_to_cpu,
     _move_tensors_to_device,
     _unpad_token_embeddings,
     batch_to_device,
+    compute_count_vector,
     normalize_embeddings,
     select_max_active_dims,
     to_scipy_coo,
@@ -312,3 +313,32 @@ def test_truncate_embeddings(embeddings: np.ndarray | torch.Tensor) -> None:
     for dim in (0, -1):
         with pytest.raises(ValueError, match="truncate_dim"):
             truncate_embeddings(embeddings, dim)
+
+
+def test_compute_count_vector_ignores_explicit_zeros_in_sparse_tensors() -> None:
+    """Explicit zero entries (including cancelled uncoalesced duplicates) in sparse COO tensors must not be counted."""
+    # 1D sparse tensor with an explicit zero at index 1 and a non-zero at index 3
+    sparse_1d = torch.sparse_coo_tensor([[1, 3]], [0.0, 2.5], size=(5,))
+    expected_1d = torch.tensor([0, 0, 0, 1, 0], dtype=torch.int32)
+    assert torch.equal(compute_count_vector(sparse_1d), expected_1d)
+    assert torch.equal(compute_count_vector(sparse_1d), compute_count_vector(sparse_1d.to_dense()))
+
+    # 1D sparse tensor with only explicit zeros
+    sparse_1d_zeros = torch.sparse_coo_tensor([[0, 2]], [0.0, 0.0], size=(4,))
+    assert torch.equal(compute_count_vector(sparse_1d_zeros), torch.zeros(4, dtype=torch.int32))
+
+    # 2D sparse tensor with an explicit zero and duplicate indices whose values cancel to 0.0 on coalesce()
+    sparse_2d = torch.sparse_coo_tensor(
+        [[0, 0, 0, 1, 1], [1, 1, 2, 2, 3]],
+        [1.0, -1.0, 3.0, 0.0, 4.0],
+        size=(2, 5),
+    )
+    expected_2d = torch.tensor([0, 0, 1, 1, 0], dtype=torch.int32)
+    assert torch.equal(compute_count_vector(sparse_2d), expected_2d)
+    assert torch.equal(compute_count_vector(sparse_2d), compute_count_vector(sparse_2d.to_dense()))
+
+
+@pytest.mark.parametrize("tensor", [torch.tensor(1.0), torch.zeros(2, 3, 4)])
+def test_compute_count_vector_rejects_invalid_dimensions(tensor: torch.Tensor) -> None:
+    with pytest.raises(ValueError, match="Expected 1D or 2D tensor"):
+        compute_count_vector(tensor)

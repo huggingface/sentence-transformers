@@ -419,6 +419,9 @@ def compute_count_vector(embeddings: torch.Tensor) -> torch.Tensor:
     Returns:
         Count vector of shape (vocab_size,)
     """
+    if embeddings.dim() not in (1, 2):
+        raise ValueError(f"Expected 1D or 2D tensor, got {embeddings.dim()}D")
+
     if not embeddings.is_sparse:
         embeddings = embeddings.to_sparse()
 
@@ -426,18 +429,17 @@ def compute_count_vector(embeddings: torch.Tensor) -> torch.Tensor:
     embeddings = embeddings.coalesce()
 
     count_vector = torch.zeros(embeddings.size(-1), device=embeddings.device, dtype=torch.int32)
+    nonzero_mask = embeddings.values() != 0
+    indices = embeddings.indices()[:, nonzero_mask]
+    if indices.numel() == 0:
+        return count_vector
+
     if embeddings.dim() == 1:
         # Single embedding case
-        count_vector[embeddings.indices().squeeze()] = 1
+        count_vector[indices[0]] = 1
         return count_vector
-    elif embeddings.dim() == 2:
-        # Batch case
-        if embeddings.values().numel() > 0:
-            indices = embeddings.indices()
-            # Count how many samples have non-zero values in each dimension
-            unique_dims, counts = torch.unique(indices[1], return_counts=True)
-            count_vector[unique_dims] = counts.int()
 
-        return count_vector
-    else:
-        raise ValueError(f"Expected 1D or 2D tensor, got {embeddings.dim()}D")
+    # Batch case: count how many samples have non-zero values in each dimension
+    unique_dims, counts = torch.unique(indices[1], return_counts=True)
+    count_vector[unique_dims] = counts.int()
+    return count_vector
