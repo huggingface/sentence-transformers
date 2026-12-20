@@ -1,12 +1,13 @@
 from __future__ import annotations
 
 from collections.abc import Callable
+from copy import deepcopy
 
 import numpy as np
 import pytest
 import torch
 
-from sentence_transformers import SentenceTransformer
+from sentence_transformers import SentenceTransformer, util
 from sentence_transformers.util.retrieval import (
     community_detection,
     paraphrase_mining,
@@ -98,6 +99,92 @@ def test_semantic_search_cos_sim_matches_generic_score_function(
         query_embeddings, corpus_embeddings, score_function=lambda a, b: cos_sim(a, b), **kwargs
     )
     assert results == expected
+
+
+def test_reciprocal_rank_fusion_semantic_search() -> None:
+    queries = torch.eye(2)
+    dense = semantic_search(queries, torch.tensor([[1.0, 0.0], [0.7, 0.7], [0.0, 1.0]]), top_k=2)
+    sparse = semantic_search(
+        queries.to_sparse(),
+        torch.tensor([[0.0, 9.0], [2.0, 2.0], [9.0, 0.0]]).to_sparse(),
+        top_k=2,
+        score_function=dot_score,
+    )
+    original = deepcopy([dense, sparse])
+
+    # The consensus document is second in both lists. Truncating the inputs to top_k would lose it.
+    assert util.reciprocal_rank_fusion([dense, sparse], rrf_k=2, top_k=1) == [
+        [{"corpus_id": 1, "score": 0.5}],
+        [{"corpus_id": 1, "score": 0.5}],
+    ]
+    assert [dense, sparse] == original
+
+
+def test_reciprocal_rank_fusion_multiple_retrievers() -> None:
+    first = [[{"corpus_id": "a", "score": 100}, {"corpus_id": "b", "score": 99}], []]
+    second = [[{"corpus_id": "c", "score": -1}], [{"corpus_id": "a"}]]
+    third = [[{"corpus_id": "b"}], []]
+    result = util.reciprocal_rank_fusion([first, second, third], weights=[1, 2, 3], rrf_k=0)
+    assert result == [
+        [{"corpus_id": "b", "score": 3.5}, {"corpus_id": "c", "score": 2.0}, {"corpus_id": "a", "score": 1.0}],
+        [{"corpus_id": "a", "score": 2.0}],
+    ]
+
+
+@pytest.mark.parametrize("top_k", [None, 0, 1, 2, 3, 10])
+def test_reciprocal_rank_fusion_ties_and_duplicates(top_k: int | None) -> None:
+    first = [[{"corpus_id": 8}, {"corpus_id": 8}, {"corpus_id": 3}], []]
+    second = [[{"corpus_id": "8"}, {"corpus_id": 2}], []]
+    expected = [
+        {"corpus_id": 8, "score": 1 / 61},
+        {"corpus_id": "8", "score": 1 / 61},
+        {"corpus_id": 3, "score": 1 / 62},
+        {"corpus_id": 2, "score": 1 / 62},
+    ]
+    assert util.reciprocal_rank_fusion([first, second], top_k=top_k) == [expected[:top_k], []]
+
+
+def test_reciprocal_rank_fusion_permuted_ranks_tie() -> None:
+    # Each document has ranks 1, 2 and 3. Naive accumulation can put "b" ahead of "a".
+    rankings = [[[{"corpus_id": doc} for doc in order]] for order in ("abc", "cab", "bca")]
+    hits = util.reciprocal_rank_fusion(rankings, rrf_k=2)[0]
+    assert [hit["corpus_id"] for hit in hits] == ["a", "b", "c"]
+    assert hits[0]["score"] == hits[1]["score"] == hits[2]["score"]
+
+
+def test_reciprocal_rank_fusion_empty_queries() -> None:
+    assert util.reciprocal_rank_fusion([[], []]) == []
+
+
+@pytest.mark.parametrize(
+    ("rankings", "message"),
+    [
+        ([], "at least one"),
+        ([[], [[]]], "same number of queries"),
+        ([[[{"score": 1}]]], "corpus_id"),
+        ([[[{"corpus_id": None}]]], "corpus_id"),
+        ([[[{"corpus_id": True}]]], "corpus_id"),
+        ([[{"corpus_id": 1}]], "batch"),
+    ],
+)
+def test_reciprocal_rank_fusion_invalid_rankings(rankings, message: str) -> None:
+    with pytest.raises(ValueError, match=message):
+        util.reciprocal_rank_fusion(rankings)
+
+
+@pytest.mark.parametrize("weight", [0.0, -1.0, float("inf"), float("nan")])
+def test_reciprocal_rank_fusion_invalid_weight(weight: float) -> None:
+    with pytest.raises(ValueError, match="finite and positive"):
+        util.reciprocal_rank_fusion([[], []], weights=[1.0, weight])
+
+
+@pytest.mark.parametrize(
+    ("kwargs", "message"),
+    [({"weights": [1]}, "one weight"), ({"top_k": -1}, "top_k"), ({"rrf_k": -1}, "rrf_k")],
+)
+def test_reciprocal_rank_fusion_invalid_parameters(kwargs, message: str) -> None:
+    with pytest.raises(ValueError, match=message):
+        util.reciprocal_rank_fusion([[], []], **kwargs)
 
 
 @pytest.mark.slow

@@ -11,6 +11,7 @@ from tqdm import tqdm
 
 from sentence_transformers.base.evaluation.evaluator import BaseEvaluator
 from sentence_transformers.util.metrics import _binary_ndcg, _reciprocal_rank
+from sentence_transformers.util.retrieval import _rrf_scores
 
 logger = logging.getLogger(__name__)
 
@@ -196,18 +197,7 @@ class ReciprocalRankFusionEvaluator(BaseEvaluator):
             dense_ranks = {doc: rank for rank, doc in enumerate(dense_docs, start=1)}
             sparse_ranks = {doc: rank for rank, doc in enumerate(sparse_docs, start=1)}
 
-            # Combine all unique documents, dense first, then sparse.
-            all_docs = dict.fromkeys([*dense_ranks, *sparse_ranks])
-
-            # Calculate RRF scores
-            rrf_scores = {}
-            for doc in all_docs:
-                score = 0.0
-                if doc in dense_ranks:
-                    score += self.dense_weight / (self.rrf_k + dense_ranks[doc])
-                if doc in sparse_ranks:
-                    score += self.sparse_weight / (self.rrf_k + sparse_ranks[doc])
-                rrf_scores[doc] = score
+            rrf_scores = _rrf_scores((dense_ranks, sparse_ranks), (self.dense_weight, self.sparse_weight), self.rrf_k)
 
             # Sort documents by RRF scores in descending order
             fused_docs = sorted(rrf_scores.keys(), key=lambda doc: rrf_scores[doc], reverse=True)

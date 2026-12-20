@@ -32,6 +32,7 @@ from .retrieval import (
     information_retrieval,
     paraphrase_mining,
     paraphrase_mining_embeddings,
+    reciprocal_rank_fusion,
     semantic_search,
 )
 from .similarity import (
@@ -108,6 +109,7 @@ __all__ = [
     "information_retrieval",
     "paraphrase_mining",
     "paraphrase_mining_embeddings",
+    "reciprocal_rank_fusion",
     "semantic_search",
     # From quantization.py
     "quantize_embeddings",

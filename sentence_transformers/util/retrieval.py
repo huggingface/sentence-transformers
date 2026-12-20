@@ -2,10 +2,12 @@ from __future__ import annotations
 
 import heapq
 import logging
-from collections.abc import Callable
+import math
+from collections import defaultdict
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from itertools import islice
 from operator import itemgetter
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, TypeVar
 
 import numpy as np
 import torch
@@ -266,6 +268,96 @@ def semantic_search(
             for score, corpus_id in sorted(query_results, key=itemgetter(0), reverse=True)
         ]
     return queries_result_list
+
+
+_DocumentId = TypeVar("_DocumentId", bound=int | str)
+
+
+def _rrf_scores(
+    rank_maps: Iterable[Mapping[_DocumentId, int]], weights: Sequence[float], rrf_k: int
+) -> dict[_DocumentId, float]:
+    """Accumulate one-based rank contributions in first-seen document order."""
+    contributions: dict[_DocumentId, list[float]] = defaultdict(list)
+    for ranks, weight in zip(rank_maps, weights, strict=True):
+        for doc_id, rank in ranks.items():
+            contributions[doc_id].append(weight / (rrf_k + rank))
+    # The same ranks in different orders should tie even with three or more retrievers.
+    return {doc_id: math.fsum(terms) for doc_id, terms in contributions.items()}
+
+
+def _rank_hits(hits: Sequence[Mapping[str, int | float | str]]) -> dict[int | str, int]:
+    """Assign consecutive ranks to distinct corpus IDs in retrieval order."""
+    ranks: dict[int | str, int] = {}
+    for hit in hits:
+        if not isinstance(hit, Mapping):
+            raise ValueError("Expected a batch of ranked hit dictionaries per retriever.")
+        doc_id = hit.get("corpus_id")
+        if not isinstance(doc_id, (int, str)) or isinstance(doc_id, bool):
+            raise ValueError("Each hit must have an integer or string corpus_id.")
+        ranks.setdefault(doc_id, len(ranks) + 1)
+    return ranks
+
+
+def reciprocal_rank_fusion(
+    rankings: Sequence[Sequence[Sequence[Mapping[str, int | float | str]]]],
+    *,
+    weights: Sequence[float] | None = None,
+    rrf_k: int = 60,
+    top_k: int | None = None,
+) -> list[list[dict[str, int | float | str]]]:
+    """Fuse batches of ranked search results using weighted Reciprocal Rank Fusion (RRF).
+
+    Each retriever contributes ``weight / (rrf_k + rank)`` for a document it returned.
+    Ranks start at 1 and follow the order of the hits. Raw scores are ignored, so
+    retrievers with different score scales can be combined.
+
+    Args:
+        rankings: One batch of :func:`semantic_search` results per retriever, with the same queries
+            in the same order. Each hit needs a ``corpus_id`` (integer or string) identifying the
+            same document across retrievers. Use an empty list for a query with no hits.
+            Repeated IDs within a ranking are removed before assigning ranks, keeping the first occurrence.
+        weights: One finite, positive weight per retriever, in the same order as ``rankings``.
+            Defaults to equal weights of 1.0.
+        rrf_k: Non-negative rank constant. Larger values reduce the advantage of higher ranks.
+        top_k: Maximum number of hits to return per query after fusion. Defaults to all unique hits.
+
+    Returns:
+        One list of hits per query, each with ``corpus_id`` and fused ``score``, sorted by decreasing
+        score. Ties follow first occurrence across retrievers, then within each ranking.
+
+    Example:
+        >>> from sentence_transformers.util import reciprocal_rank_fusion
+        >>> dense = [[{"corpus_id": 0}, {"corpus_id": 1}]]
+        >>> sparse = [[{"corpus_id": 2}, {"corpus_id": 1}]]
+        >>> reciprocal_rank_fusion([dense, sparse], rrf_k=2, top_k=1)
+        [[{'corpus_id': 1, 'score': 0.5}]]
+    """
+    if not rankings:
+        raise ValueError("Provide at least one batch of rankings.")
+    if any(len(batch) != len(rankings[0]) for batch in rankings):
+        raise ValueError("All retrievers must have the same number of queries.")
+    if weights is None:
+        weights = [1.0] * len(rankings)
+    if len(weights) != len(rankings):
+        raise ValueError("Provide one weight per retriever.")
+    if any(not math.isfinite(weight) or weight <= 0 for weight in weights):
+        raise ValueError("All weights must be finite and positive.")
+    if not isinstance(rrf_k, int) or rrf_k < 0:
+        raise ValueError("rrf_k must be a non-negative integer.")
+    if top_k is not None and (not isinstance(top_k, int) or top_k < 0):
+        raise ValueError("top_k must be a non-negative integer or None.")
+
+    results = []
+    for query_rankings in zip(*rankings, strict=True):
+        rank_maps = (_rank_hits(hits) for hits in query_rankings)
+        scores = _rrf_scores(rank_maps, weights, rrf_k)
+        # Truncate only after every retriever has contributed, including hits below top_k.
+        if top_k is None:
+            ranked_ids = sorted(scores, key=scores.__getitem__, reverse=True)
+        else:
+            ranked_ids = heapq.nlargest(top_k, scores, key=scores.__getitem__)
+        results.append([{"corpus_id": doc_id, "score": scores[doc_id]} for doc_id in ranked_ids])
+    return results
 
 
 def community_detection(

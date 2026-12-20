@@ -113,6 +113,36 @@ Score: 0.1516 - Sentence: Deep learning is part of a broader family of machine l
 </details>
 <br>
 
+## Hybrid search with Reciprocal Rank Fusion
+
+For a new query, a dense retriever may find paraphrases while a sparse retriever finds an exact term.
+You can merge their ranked hits with `util.reciprocal_rank_fusion` even when their raw scores use different scales.
+Pass the batches in the same query order and use the same corpus IDs for every retriever.
+
+Continuing the manual search example above, `results` contains the sparse hits. Search the same corpus with a dense model and return the top three fused hits per query.
+
+```python
+from sentence_transformers import SentenceTransformer, util
+
+dense_model = SentenceTransformer("sentence-transformers/all-MiniLM-L6-v2")
+dense_results = util.semantic_search(
+    dense_model.encode_query(queries, convert_to_tensor=True),
+    dense_model.encode_document(corpus, convert_to_tensor=True),
+    top_k=5,
+)
+hybrid_results = util.reciprocal_rank_fusion([dense_results, results], top_k=3)
+for query, hits in zip(queries, hybrid_results):
+    print(query)
+    for hit in hits:
+        print(hit["score"], corpus[hit["corpus_id"]])
+```
+
+Retrieve enough candidates from each source before applying the final cutoff.
+A document ranked fourth by both retrievers can still reach the top three after fusion.
+By default, each retriever contributes equally. Pass `weights=[1.0, 1.5]` to give the sparse ranking
+50% more weight, or append another batch and its weight to include a third retriever.
+For evaluation with relevance labels, see [Retrieve & Re-Rank](../retrieve_rerank/README.md).
+
 ## Vector Database Search
 
 Alternatively, some vector databases and search engines can be used to perform semantic search with sparse encoders. These systems are designed to efficiently handle large-scale vector data and provide fast retrieval of relevant documents. They can leverage the sparsity of the embeddings to optimize storage and search operations.
