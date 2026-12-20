@@ -94,7 +94,8 @@ def test_sparse_static_embedding_save_load(
     assert isinstance(model[0].sub_modules.query[0], SparseStaticEmbedding), "SparseStaticEmbedding component missing"
 
     # Let's randomize the weights to ensure that we can check if they are maintained after saving and loading
-    model[0].sub_modules.query[0].weight == torch.rand_like(model[0].sub_modules.query[0].weight)
+    with torch.no_grad():
+        model[0].sub_modules.query[0].weight.uniform_()
 
     # Define test inputs
     test_inputs = ["This is a simple test.", "Another example text for testing."]
