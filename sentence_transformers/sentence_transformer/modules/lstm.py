@@ -51,8 +51,14 @@ class LSTM(Module):
     def forward(self, features: dict[str, torch.Tensor]) -> dict[str, torch.Tensor]:
         token_embeddings = features["token_embeddings"]
         sentence_lengths = features.get("sentence_lengths")
+        order = None
         if sentence_lengths is None:
-            sentence_lengths = features["attention_mask"].sum(dim=1)
+            mask = features["attention_mask"]
+            sentence_lengths = mask.sum(dim=1)
+            # Packing reads a prefix of each row. Move left padding behind the tokens, preserving their order.
+            if (mask[:, 0] == 0).any():
+                order = mask.long().argsort(dim=1, descending=True, stable=True).unsqueeze(-1)
+                token_embeddings = token_embeddings.gather(1, order.expand_as(token_embeddings))
         sentence_lengths = torch.clamp(sentence_lengths, min=1)
 
         packed = nn.utils.rnn.pack_padded_sequence(
@@ -64,6 +70,9 @@ class LSTM(Module):
             batch_first=True,
             total_length=token_embeddings.size(1),
         )[0]
+        if order is not None:
+            # Pooling still uses the original attention mask.
+            unpack = torch.zeros_like(unpack).scatter_(1, order.expand_as(unpack), unpack)
         features.update({"token_embeddings": unpack})
         return features
 
