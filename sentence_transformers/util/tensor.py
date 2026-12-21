@@ -402,10 +402,11 @@ def to_scipy_coo(x: Tensor) -> coo_matrix:
 
     Returns:
         scipy.sparse.coo_matrix: A SciPy COO matrix with the same shape, indices and values as the input tensor.
+        Floating-point values with fewer than 32 bits are promoted to float32.
     """
     x = x.coalesce()
     indices = x.indices().cpu().numpy()
-    values = _tensor_to_numpy(x.values())
+    values = _convert_to_float_tensor(x.values().cpu()).numpy()
     return coo_matrix((values, (indices[0], indices[1])), shape=x.shape)
 
 
