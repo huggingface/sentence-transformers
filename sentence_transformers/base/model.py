@@ -10,6 +10,7 @@ import queue
 import shutil
 import sys
 import tempfile
+import time
 import traceback
 from abc import ABC, abstractmethod
 from collections import OrderedDict, UserDict
@@ -68,6 +69,8 @@ logger = transformers_logging.get_logger(__name__)
 
 _BUSY_POOL_INPUTS: WeakSet[Queue] = WeakSet()
 _POOL_INPUTS_LOCK = Lock()
+# How long stop_multi_process_pool waits for workers to exit on their own before terminating them
+_POOL_SHUTDOWN_TIMEOUT = 5.0
 
 
 class BaseModel(nn.Sequential, PeftAdapterMixin, ABC):
@@ -1953,7 +1956,8 @@ This pull request has been automatically generated to add {self.__class__.__name
                             os.environ["NEURON_RT_VISIBLE_CORES"] = visible_cores
                 processes.append(p)
         except BaseException:
-            self.stop_multi_process_pool(pool)
+            # Workers that were just spawned have not created anything to clean up yet, so don't wait for them
+            self._shut_down_multi_process_pool(pool, timeout=0)
             raise
 
         return pool
@@ -1996,22 +2000,44 @@ This pull request has been automatically generated to add {self.__class__.__name
         """
         Stops all processes started with start_multi_process_pool.
 
+        Idle workers exit on their own. Workers that are still busy after a few seconds, e.g. with chunks
+        left over from an interrupted call, are terminated.
+
         Args:
             pool (Dict[str, object]): A dictionary containing the input queue, output queue, and process list.
 
         Returns:
             None
         """
-        for p in pool["processes"]:
-            p.terminate()
+        BaseModel._shut_down_multi_process_pool(pool, timeout=_POOL_SHUTDOWN_TIMEOUT)
 
-        for p in pool["processes"]:
-            p.join()
-            p.close()
+    @staticmethod
+    def _shut_down_multi_process_pool(
+        pool: dict[Literal["input", "output", "processes"], Any], timeout: float
+    ) -> None:
+        """Ask the workers to exit, wait up to ``timeout`` seconds, then terminate any that are left."""
+        processes = pool["processes"]
+        try:
+            # A terminated worker skips its exit handlers, so the semaphores it created (e.g. tqdm's lock) stay
+            # registered, and the resource tracker reports them as leaked when the program exits.
+            if timeout > 0:
+                for _ in processes:
+                    pool["input"].put(None)
+                # Poll rather than join: join waits for the worker's sentinel pipe to close, and a process the
+                # worker started (e.g. torch_shm_manager) can keep it open after the worker has exited.
+                deadline = time.monotonic() + timeout
+                while any(p.is_alive() for p in processes) and time.monotonic() < deadline:
+                    time.sleep(0.01)
+        finally:
+            for p in processes:
+                if p.is_alive():
+                    p.terminate()
+                    p.join()
+                p.close()
 
-        pool["input"].cancel_join_thread()
-        pool["input"].close()
-        pool["output"].close()
+            pool["input"].cancel_join_thread()
+            pool["input"].close()
+            pool["output"].close()
 
     def _inference(self, inputs: list, **kwargs) -> Any:
         """Run local inference on normalized inputs with resolved arguments."""
@@ -2086,10 +2112,13 @@ This pull request has been automatically generated to add {self.__class__.__name
     ) -> None:
         """Run inference on queued chunks in a worker process.
 
-        Workers are terminated externally via ``stop_multi_process_pool``.
+        Workers exit when ``stop_multi_process_pool`` sends them ``None``.
         """
         while True:
-            chunk_id, inputs, kwargs = input_queue.get()
+            item = input_queue.get()
+            if item is None:
+                return
+            chunk_id, inputs, kwargs = item
             try:
                 outputs = model._inference(inputs, device=target_device, **kwargs)
                 outputs = _move_tensors_to_cpu(outputs)
