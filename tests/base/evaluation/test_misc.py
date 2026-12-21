@@ -100,7 +100,8 @@ def test_evaluator_reuse(
     evaluator_class, model_fixture, main_parameter, names, explicit_similarity, request, tmp_path
 ):
     model = request.getfixturevalue(model_fixture)
-    evaluator = make_evaluator(evaluator_class, similarity_fn_names=names[:1] if explicit_similarity else None)
+    requested_names = [names[0], names[0]] if explicit_similarity else None
+    evaluator = make_evaluator(evaluator_class, similarity_fn_names=requested_names)
 
     for name in names:
         model.similarity_fn_name = name
