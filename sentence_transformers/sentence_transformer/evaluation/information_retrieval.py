@@ -446,8 +446,10 @@ class InformationRetrievalEvaluator(BaseEvaluator):
         recall_at_k = {k: [] for k in self.precision_recall_at_k}
         MRR = {k: 0 for k in self.mrr_at_k}
         ndcg = {k: [] for k in self.ndcg_at_k}
-        ideal_dcg = {}
         AveP_at_k = {k: [] for k in self.map_at_k}
+
+        max_ndcg_k = max(self.ndcg_at_k, default=0)
+        ideal_dcg = {}
 
         # Compute scores on results
         for query_itr in range(len(queries_result_list)):
@@ -482,16 +484,13 @@ class InformationRetrievalEvaluator(BaseEvaluator):
                         break
 
             # NDCG@k
+            predicted_relevance = [hit["corpus_id"] in query_relevant_docs for hit in top_hits[:max_ndcg_k]]
             for k_val in self.ndcg_at_k:
-                predicted_relevance = [
-                    1 if top_hit["corpus_id"] in query_relevant_docs else 0 for top_hit in top_hits[0:k_val]
-                ]
-                # With binary relevance, the ideal DCG depends only on the number of positives up to k.
                 num_ideal_hits = min(len(query_relevant_docs), k_val)
                 if num_ideal_hits not in ideal_dcg:
-                    ideal_dcg[num_ideal_hits] = self.compute_dcg_at_k([1] * num_ideal_hits, k_val)
-                ndcg_value = self.compute_dcg_at_k(predicted_relevance, k_val) / ideal_dcg[num_ideal_hits]
-                ndcg[k_val].append(ndcg_value)
+                    ideal_dcg[num_ideal_hits] = self.compute_dcg_at_k([1] * num_ideal_hits, num_ideal_hits)
+                dcg = self.compute_dcg_at_k(predicted_relevance, k_val)
+                ndcg[k_val].append(dcg / ideal_dcg[num_ideal_hits])
 
             # MAP@k
             for k_val in self.map_at_k:
@@ -554,9 +553,9 @@ class InformationRetrievalEvaluator(BaseEvaluator):
 
     @staticmethod
     def compute_dcg_at_k(relevances, k):
-        dcg = 0
+        dcg = np.float64(0)
         for i in range(min(len(relevances), k)):
-            if relevances[i] != 0:
+            if relevances[i]:
                 dcg += relevances[i] / np.log2(i + 2)  # +2 as we start our idx at 0
         return dcg
 

@@ -236,13 +236,12 @@ def test_evaluator_name_matches_score_function(test_data, mock_model):
 def test_ndcg_with_different_numbers_of_relevant_documents(mock_model):
     evaluator = InformationRetrievalEvaluator(
         queries={"q1": "car", "q2": "car", "q3": "car"},
-        corpus={"a": "car", "b": "vehicle", "c": "fruit"},
+        corpus={"a": "car", "b": "car vehicle", "c": "fruit"},
         relevant_docs={"q1": {"b"}, "q2": {"a", "b", "c"}, "q3": {"c"}},
-        ndcg_at_k=[1, 2],
+        ndcg_at_k=[2, 1],
     )
     scores = evaluator(mock_model)
 
-    # All queries rank a first and break the tie between b and c by document ID.
     assert scores["cosine_ndcg@1"] == pytest.approx(1 / 3)
     assert scores["cosine_ndcg@2"] == pytest.approx((1 / math.log2(3) + 1) / 3)
 
