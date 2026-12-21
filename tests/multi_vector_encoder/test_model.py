@@ -1947,6 +1947,18 @@ def test_xtr_scores_chunk_budget_matches_single_matmul() -> None:
         assert torch.allclose(unchunked, chunked, atol=1e-6), f"budget={budget}"
 
 
+@pytest.mark.parametrize("chunk_elements", [None, 1])
+def test_xtr_scores_mixed_bfloat16_and_numpy(chunk_elements: int | None) -> None:
+    from sentence_transformers.multi_vector_encoder.scoring import xtr_scores
+
+    embeddings = torch.tensor([[[0.6, 0.8]], [[0.8, 0.6]]], dtype=torch.bfloat16)
+    array = embeddings.float().numpy()
+    expected = xtr_scores(array, array[:, None])
+
+    torch.testing.assert_close(xtr_scores(embeddings, array[:, None], chunk_elements=chunk_elements), expected)
+    torch.testing.assert_close(xtr_scores(array, embeddings[:, None], chunk_elements=chunk_elements), expected)
+
+
 def test_colbert_scorers_match_the_maxsim_keyword_surface() -> None:
     """Every colbert scorer takes and forwards chunk_elements and length_normalize, so one kwargs
     dict works across the family and the default training path can bound its own memory."""
