@@ -39,7 +39,7 @@ Common failures in sentence-transformers training, with root causes and fixes. O
 
 1. **Re-run dataset inspector** with `--loss <your-loss>`. Most likely cause: column order wrong, label column not detected, or loss expects a different shape.
 2. For retrieval: **your negatives are too easy**. Mine hard negatives (`scripts/mine_hard_negatives.py`).
-3. Check `metric_for_best_model`. If the key doesn't match what the evaluator writes, the trainer silently uses the final checkpoint (not the best).
+3. Check `greater_is_better`. Setting it to `True` for `eval_loss` selects the checkpoint with the highest loss. If `metric_for_best_model` names a missing metric, the trainer raises a `KeyError` listing the available metrics.
 4. Confirm `BatchSamplers.NO_DUPLICATES` is set for MNRL-style losses. Without it, the in-batch negative signal is corrupted.
 5. Base model is wrong for the task (e.g. decoder-only LLM for short-text STS). Try a different base.
 6. Learning rate too low. Default `2e-5` works for encoders. LoRA wants `1e-4+`. Static embeddings want about `2e-1` (much higher than transformers).
