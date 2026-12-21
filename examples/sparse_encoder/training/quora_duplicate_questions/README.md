@@ -16,7 +16,7 @@ For the complete example, see **[training_splade_quora.py](training_splade_quora
 :class:`~sentence_transformers.sparse_encoder.losses.SparseMultipleNegativesRankingLoss` is especially suitable for Information Retrieval / Semantic Search with sparse encoders. A nice advantage is that it only requires positive pairs, i.e., we only need examples of duplicate questions.
 ```
 
-Using the loss is easy and does not require tuning of any hyperparameters:
+This example uses the same regularization weights as `training_splade_quora.py`:
 
 ```python
 from datasets import load_dataset
@@ -30,15 +30,15 @@ dataset_dict = full_dataset.train_test_split(test_size=1_000, seed=12)
 train_dataset = dataset_dict["train"]
 eval_dataset = dataset_dict["test"]
 # => Dataset({
-#     features: ['anchor', 'positive', 'negative],
+#     features: ['anchor', 'positive', 'negative'],
 #     num_rows: 99000
 # })
 
 loss = SpladeLoss(
     model=model,
     loss=SparseMultipleNegativesRankingLoss(model=model),
-    query_regularizer_weight=query_regularizer_weight,  # Weight for query loss
-    document_regularizer_weight=document_regularizer_weight,  # Weight for document loss
+    query_regularizer_weight=5e-5,
+    document_regularizer_weight=3e-5,
 )
 ```
 
