@@ -101,23 +101,6 @@ class TestPoolShapeInvariants:
         with pytest.raises(ValueError, match="Tensor input must be 3D"):
             pooling.pool(_normed((5, 8)))  # 2D bare tensor rejected
 
-    def test_3d_unbind_preserves_middle_zero_row(self) -> None:
-        # A real token with an all-zero embedding must not be clipped off the end of its sequence.
-        # (Regression guard for the vectorized fallback path that uses row-is-real detection.)
-        emb = torch.stack(
-            [
-                torch.tensor([1.0, 0.0]),
-                torch.tensor([0.0, 0.0]),  # zero-valued but "real"
-                torch.tensor([0.5, 0.5]),
-                torch.tensor([0.0, 0.0]),  # padding
-            ]
-        )
-        padded = emb.unsqueeze(0)  # (1, 4, 2)
-        # Round-trip through LambdaTokenPooling with an identity func, no attention_mask.
-        out = LambdaTokenPooling(pool_fn=lambda x: x).pool(padded, padding_side="right")
-        # Expected: real rows [0..2] preserved (including middle zero). Trailing pad row dropped.
-        assert out.shape == (1, 3, 2)
-
 
 class TestHierarchicalTokenPooling:
     @pytest.mark.parametrize("normalize_embeddings", [False, True])
@@ -637,6 +620,31 @@ class TestBaseForwardVariableLength:
 
 
 class TestUnbindAndPadEdge:
+    def test_masked_pool_with_in_place_callback(self) -> None:
+        embeddings = torch.arange(12.0).reshape(3, 4, 1).requires_grad_()
+        mask = torch.tensor([[0, 1, 0, 1], [0, 0, 0, 0], [1, 0, 0, 0]])
+        pooling = LambdaTokenPooling(pool_fn=lambda row: row.mul_(2))
+        out = pooling.pool(embeddings, attention_mask=mask)
+        torch.testing.assert_close(out.squeeze(-1), torch.tensor([[2.0, 6.0], [0.0, 0.0], [16.0, 0.0]]))
+        out.sum().backward()
+        torch.testing.assert_close(embeddings.grad.squeeze(-1), 2 * mask.float())
+
+    @pytest.mark.parametrize("side", ["left", "right"])
+    def test_inferred_padding_preserves_interior_zeros(self, side: str) -> None:
+        embeddings = torch.tensor([[2.0, 0.0, -2.0, 0.0], [0.0, 0.0, 0.0, 0.0]]).unsqueeze(-1)
+        if side == "left":
+            embeddings = embeddings.flip(1)
+        pooling = LambdaTokenPooling(pool_fn=lambda row: row + 1)
+        out = pooling.pool(embeddings, padding_side=side)
+        expected = torch.tensor([[3.0, 1.0, -1.0], [0.0, 0.0, 0.0]])
+        torch.testing.assert_close(out.squeeze(-1), expected.flip(1) if side == "left" else expected)
+
+    @pytest.mark.parametrize("side", ["left", "right"])
+    def test_zero_length_sequences(self, side: str) -> None:
+        embeddings = torch.empty(2, 0, 4)
+        pooling = LambdaTokenPooling(pool_fn=lambda row: row)
+        assert pooling.pool(embeddings, padding_side=side).shape == embeddings.shape
+
     def test_3d_input_left_padded_with_mask(self) -> None:
         # Left-padded 3D input WITH mask (mask should short-circuit padding_side detection).
         docs = [_normed((6, 4)), _normed((10, 4))]
@@ -669,29 +677,11 @@ class TestUnbindAndPadEdge:
             pooling.pool(padded, padding_side="middle")
 
     def test_3d_bad_padding_side_raises_even_with_mask(self) -> None:
-        # `_unbind_padded` short-circuits its own padding_side validation when a mask is passed,
-        # so the pool() entry point must own the validation.
         padded = torch.randn(2, 6, 4)
         mask = torch.ones(2, 6, dtype=torch.bool)
         pooling = HierarchicalTokenPooling(pool_factor=2)
         with pytest.raises(ValueError, match="padding_side must be"):
             pooling.pool(padded, attention_mask=mask, padding_side="middle")
-
-    def test_left_pad_middle_zero_preserved_no_mask(self) -> None:
-        # Symmetric to test_3d_unbind_preserves_middle_zero_row but for left padding: the leading
-        # zero row is padding (must drop). The middle zero row is a real all-zero embedding (must keep).
-        emb = torch.stack(
-            [
-                torch.tensor([0.0, 0.0]),  # padding at the left
-                torch.tensor([1.0, 0.0]),
-                torch.tensor([0.0, 0.0]),  # zero-valued but "real"
-                torch.tensor([0.5, 0.5]),
-            ]
-        )
-        padded = emb.unsqueeze(0)  # (1, 4, 2)
-        out = LambdaTokenPooling(pool_fn=lambda x: x).pool(padded, padding_side="left")
-        # Expected: 3 real rows kept, left-padded so leading position stays zero.
-        assert out.shape == (1, 3, 2)
 
 
 def test_hierarchical_output_normalization_includes_protected_tokens(tmp_path):
