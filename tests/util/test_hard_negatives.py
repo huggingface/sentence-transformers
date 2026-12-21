@@ -2162,28 +2162,30 @@ def test_anchor_exclusion_preserves_candidate_window(
 
 def test_cross_encoder_batches_candidates_across_queries() -> None:
     model = ControlledNegativeScoreModel()
-    queries = ["q1", "q2", "q3"]
+    queries = [str(i) for i in range(1400)]
     model.embeddings.update(dict.fromkeys(queries, model.embeddings["q"]))
-    best_negative = {"q1": "n_far", "q2": "n_more_similar", "q3": "n_far"}
-    cross_encoder = Mock()
-    cross_encoder.predict.side_effect = lambda pairs, **kwargs: torch.tensor(
-        [float(doc == best_negative[query]) for query, doc in pairs]
-    )
+    candidate_queries_per_call = []
+
+    def predict(pairs, *, batch_size, **kwargs):
+        assert batch_size == 8
+        candidate_queries_per_call.append(len({query for query, doc in pairs if doc != "p"}))
+        return torch.tensor([float(query) if doc == "n_far" else -1.0 for query, doc in pairs])
+
     result = mine_hard_negatives(
-        dataset=Dataset.from_dict({"query": queries, "positive": ["p"] * 3}),
+        dataset=Dataset.from_dict({"query": queries, "positive": ["p"] * len(queries)}),
         model=model,
-        cross_encoder=cross_encoder,
+        cross_encoder=SimpleNamespace(predict=predict),
         corpus=["p", "n_more_similar", "n_far"],
         range_max=1,
         num_negatives=1,
         batch_size=8,
+        output_scores=True,
         verbose=False,
     )
 
-    # predict() can now sort all nine pairs by length before splitting them into inference batches.
-    assert [len(call.args[0]) for call in cross_encoder.predict.call_args_list] == [9, 3]
-    assert cross_encoder.predict.call_args_list[0].kwargs["batch_size"] == 8
-    assert result["negative"] == [best_negative[query] for query in queries]
+    assert 1 < max(candidate_queries_per_call) < len(queries)
+    assert result["negative"] == ["n_far"] * len(queries)
+    assert result["scores"] == [[-1.0, float(query)] for query in queries]
 
 
 @pytest.mark.parametrize("output_scores", [False, True])

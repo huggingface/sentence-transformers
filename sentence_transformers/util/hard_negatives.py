@@ -8,8 +8,7 @@ from typing import TYPE_CHECKING, Literal
 
 import numpy as np
 import torch
-from tqdm import trange
-from tqdm.autonotebook import tqdm
+from tqdm.autonotebook import trange
 
 from .environment import is_datasets_available
 from .misc import _to_list
@@ -623,13 +622,13 @@ def mine_hard_negatives(
         else:
             pool = None
         try:
-            # Give predict() several batches to sort by length without building all query-candidate pairs at once.
+            # Let predict() sort pairs by length across queries without materializing all pairs at once.
             queries_per_chunk = max(1, 4096 // candidate_count)
-            for start in tqdm(range(0, n_queries, queries_per_chunk), desc="Rescoring with CrossEncoder"):
-                end = start + queries_per_chunk
+            for start in trange(0, n_queries, queries_per_chunk, desc="Rescoring with CrossEncoder"):
+                row_slice = slice(start, start + queries_per_chunk)
                 pairs = [
                     (query, corpus[doc_idx])
-                    for query, row in zip(queries[start:end], indices[start:end].tolist())
+                    for query, row in zip(queries[row_slice], indices[row_slice].tolist())
                     for doc_idx in row
                 ]
                 pred_scores = cross_encoder.predict(
@@ -638,7 +637,7 @@ def mine_hard_negatives(
                     convert_to_tensor=True,
                     pool=pool,
                 ).to(device)
-                scores[start:end] = pred_scores.reshape(-1, candidate_count)
+                scores[row_slice] = pred_scores.reshape(-1, candidate_count)
             positive_scores = cross_encoder.predict(
                 list(zip(all_queries, positives)),
                 batch_size=batch_size,
