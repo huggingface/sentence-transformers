@@ -5,6 +5,8 @@ import warnings
 import numpy as np
 import pytest
 import torch
+from tokenizers import Tokenizer, models, pre_tokenizers, processors
+from transformers import PreTrainedTokenizerFast
 
 import sentence_transformers.sentence_transformer.modules.word_embeddings as word_embeddings_module
 from sentence_transformers import SentenceTransformer
@@ -146,6 +148,84 @@ def test_word_embeddings_respects_max_seq_length(prompt, expected_ids, expected_
         model.encode(texts, prompt=prompt, convert_to_tensor=True),
         torch.tensor(expected_embeddings),
     )
+
+
+@pytest.mark.parametrize("tokenizer_cls", [WhitespaceTokenizer, PhraseTokenizer])
+@pytest.mark.parametrize("include_prompt", [False, True])
+@pytest.mark.parametrize("prompt", [None, "", "prefix ", "unknown prefix the ", "unknown the "])
+def test_word_embeddings_prompt_exclusion(tokenizer_cls, include_prompt, prompt):
+    """Prompt exclusion uses known, non-stopword tokens and leaves unprompted encoding unchanged."""
+    if tokenizer_cls is PhraseTokenizer:
+        pytest.importorskip("nltk", exc_type=ImportError)
+
+    words = WordEmbeddings(
+        tokenizer=tokenizer_cls(vocab=["PADDING_TOKEN", "prefix", "alpha", "beta"], stop_words=["the"]),
+        embedding_weights=torch.tensor([[0.0, 0.0], [9.0, 9.0], [1.0, 0.0], [0.0, 2.0]]),
+    )
+    model = SentenceTransformer(modules=[words, Pooling(2, "mean", include_prompt=include_prompt)], device="cpu")
+    texts = ["alpha beta", "beta", ""]
+    has_prompt_token = prompt is not None and "prefix" in prompt
+    expected = torch.tensor([[0.5, 1.0], [0.0, 2.0], [0.0, 0.0]])
+    if include_prompt and has_prompt_token:
+        expected = torch.tensor([[10.0 / 3, 11.0 / 3], [4.5, 5.5], [9.0, 9.0]])
+
+    features = model.preprocess(texts, prompt=prompt)
+    embeddings = model.encode(texts, prompt=prompt, batch_size=2, convert_to_tensor=True)
+
+    if prompt:
+        assert features["prompt_length"] == int(has_prompt_token)
+    else:
+        assert "prompt_length" not in features
+    torch.testing.assert_close(embeddings, expected)
+
+
+@pytest.mark.parametrize("max_seq_length", [1, 3])
+def test_word_embeddings_prompt_exclusion_respects_truncation(max_seq_length):
+    """A truncated prompt is fully excluded, and excluded tokens do not restore truncated text."""
+    words = WordEmbeddings(
+        tokenizer=WhitespaceTokenizer(vocab=["PADDING_TOKEN", "prefix", "alpha", "beta"], stop_words=[]),
+        embedding_weights=torch.tensor([[0.0, 0.0], [9.0, 9.0], [1.0, 0.0], [0.0, 2.0]]),
+        max_seq_length=max_seq_length,
+    )
+    model = SentenceTransformer(modules=[words, Pooling(2, "mean", include_prompt=False)], device="cpu")
+    expected = torch.zeros(3, 2) if max_seq_length == 1 else torch.tensor([[1.0, 0.0], [0.0, 2.0], [0.0, 0.0]])
+
+    embeddings = model.encode(["alpha beta", "beta", ""], prompt="prefix prefix ", convert_to_tensor=True)
+
+    torch.testing.assert_close(embeddings, expected)
+
+
+@pytest.mark.parametrize("max_seq_length", [1, 3, 4])
+def test_word_embeddings_hf_prompt_exclusion(max_seq_length):
+    """Wrapped HF tokenizers exclude leading prompt tokens while retaining the text's trailing separator."""
+    vocab = {"[PAD]": 0, "[CLS]": 1, "[SEP]": 2, "[UNK]": 3, "prefix": 4, "alpha": 5, "beta": 6}
+    tokenizer = Tokenizer(models.WordLevel(vocab=vocab, unk_token="[UNK]"))
+    tokenizer.pre_tokenizer = pre_tokenizers.Whitespace()
+    tokenizer.post_processor = processors.TemplateProcessing(
+        single="[CLS] $A [SEP]", special_tokens=[("[CLS]", 1), ("[SEP]", 2)]
+    )
+    tokenizer = PreTrainedTokenizerFast(
+        tokenizer_object=tokenizer, pad_token="[PAD]", cls_token="[CLS]", sep_token="[SEP]", unk_token="[UNK]"
+    )
+    words = WordEmbeddings(
+        tokenizer=tokenizer,
+        embedding_weights=torch.tensor(
+            [[0.0, 0.0], [7.0, 7.0], [2.0, 3.0], [0.0, 0.0], [9.0, 9.0], [1.0, 0.0], [0.0, 2.0]]
+        ),
+        max_seq_length=max_seq_length,
+    )
+    model = SentenceTransformer(modules=[words, Pooling(2, "mean", include_prompt=False)], device="cpu")
+    expected = {
+        1: [[0.0, 0.0], [0.0, 0.0]],
+        3: [[1.0, 0.0], [0.0, 2.0]],
+        4: [[1.5, 1.5], [1.0, 2.5]],
+    }
+
+    features = model.preprocess(["alpha", "beta"], prompt="prefix ")
+    embeddings = model.encode(["alpha", "beta"], prompt="prefix ", convert_to_tensor=True)
+
+    assert features["prompt_length"] == min(2, max_seq_length)
+    torch.testing.assert_close(embeddings, torch.tensor(expected[max_seq_length]))
 
 
 def test_hf_tokenizer_preprocess_returns_token_id_lists(stsb_bert_tiny_model: SentenceTransformer):

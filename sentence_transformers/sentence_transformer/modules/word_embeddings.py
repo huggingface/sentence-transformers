@@ -87,6 +87,16 @@ class WordEmbeddings(InputModule):
             "attention_mask": torch.tensor(attention_masks, dtype=torch.long),
             "sentence_lengths": torch.tensor(sentence_lengths, dtype=torch.long),
         }
+        if prompt:
+            prompt_tokens = self.tokenizer.tokenize(prompt, **kwargs)
+            if (
+                isinstance(self.tokenizer, TransformersTokenizerWrapper)
+                and prompt_tokens
+                and prompt_tokens[-1] in self.tokenizer.tokenizer.all_special_ids
+            ):
+                # A trailing special token closes the text, so it is not part of the prompt.
+                prompt_tokens = prompt_tokens[:-1]
+            output["prompt_length"] = min(len(prompt_tokens), self.max_seq_length)
 
         return output
 
