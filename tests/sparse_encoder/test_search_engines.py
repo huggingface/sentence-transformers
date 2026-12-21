@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import sys
 import types
+from unittest.mock import Mock
 
 import pytest
 import torch
@@ -28,10 +29,22 @@ class StubSeismicIndex:
 def stub_seismic_module(monkeypatch):
     """Seismic is not a test dependency, so stand in for the import that the function performs."""
     module = types.ModuleType("seismic")
-    module.SeismicDataset = object
-    module.SeismicIndex = StubSeismicIndex
+    module.SeismicDataset = Mock()
+    module.SeismicIndex = Mock()
     module.get_seismic_string = lambda: "U30"
     monkeypatch.setitem(sys.modules, "seismic", module)
+    return module
+
+
+def test_seismic_single_embeddings(stub_seismic_module) -> None:
+    stub_seismic_module.SeismicIndex.build_from_dataset.return_value = StubSeismicIndex([[("0", 0.5, "0")]])
+
+    results = semantic_search_seismic([("cat", 1.0)], [("cat", 0.5), ("dog", 0.25)])[0]
+
+    add_document = stub_seismic_module.SeismicDataset.return_value.add_document
+    add_document.assert_called_once()
+    assert add_document.call_args.args[1].tolist() == ["cat", "dog"]
+    assert results == [[{"corpus_id": 0, "score": 0.5}]]
 
 
 def test_seismic_query_without_matches(stub_seismic_module) -> None:
@@ -143,15 +156,15 @@ def stub_qdrant_module(monkeypatch):
 
 
 @pytest.mark.parametrize("dtype", [torch.float32, torch.bfloat16])
-def test_qdrant_single_query_embedding(stub_qdrant_module, dtype: torch.dtype) -> None:
-    """Encoding a single query gives a 1-dimensional tensor, whose size(0) is the vocabulary."""
-    query = torch.sparse_coo_tensor([[3, 8]], [0.5, 0.25], (VOCAB_SIZE,), dtype=dtype).coalesce()
-    client = StubQdrantClient()
+def test_qdrant_single_embeddings(stub_qdrant_module, dtype: torch.dtype) -> None:
+    query = torch.tensor([0.5, 0.0, 0.25], dtype=dtype).to_sparse()
+    document = torch.tensor([0.0, 0.0, 0.75], dtype=dtype).to_sparse()
 
-    results, _ = semantic_search_qdrant(query, corpus_index=(client, "collection"), top_k=1)
+    results, _, (client, _) = semantic_search_qdrant(query, document, output_index=True)
 
     assert results == [[{"corpus_id": 0, "score": 1.0}]]
-    assert client.searched == [([3, 8], [0.5, 0.25])]
+    assert client.searched == [([0, 2], [0.5, 0.25])]
+    assert client.uploaded == [(0, [2], [0.75])]
 
 
 @pytest.mark.parametrize("dtype", [torch.float32, torch.bfloat16])
@@ -167,42 +180,18 @@ def test_qdrant_batch_of_queries(stub_qdrant_module, dtype: torch.dtype) -> None
     assert client.batch_sizes == [2, 1]
 
 
-def test_qdrant_empty_batch(stub_qdrant_module) -> None:
-    client = StubQdrantClient()
-    query = torch.empty(0, VOCAB_SIZE).to_sparse()
-    results, _ = semantic_search_qdrant(query, corpus_index=(client, "collection"))
+@pytest.mark.parametrize("shape", [(0,), (0, VOCAB_SIZE)])
+def test_qdrant_empty_batch(stub_qdrant_module, shape) -> None:
+    empty = torch.empty(shape).to_sparse()
+    results, _, (client, _) = semantic_search_qdrant(empty, empty, output_index=True)
     assert results == []
     assert client.batch_sizes == []
+    assert client.uploaded == []
 
 
 def test_qdrant_invalid_query_batch_size(stub_qdrant_module) -> None:
     with pytest.raises(ValueError, match="query_batch_size"):
         semantic_search_qdrant(torch.empty(0, VOCAB_SIZE).to_sparse(), query_batch_size=0)
-
-
-def test_qdrant_single_corpus_embedding(stub_qdrant_module) -> None:
-    document = torch.sparse_coo_tensor([[3, 8]], [0.5, 0.25], (VOCAB_SIZE,))
-
-    _, _, (client, _) = semantic_search_qdrant(document, corpus_embeddings=document, output_index=True)
-
-    assert client.uploaded == [(0, [3, 8], [0.5, 0.25])]
-
-
-def test_qdrant_empty_corpus_has_no_documents(stub_qdrant_module) -> None:
-    query = torch.ones(VOCAB_SIZE).to_sparse()
-    corpus = torch.empty(0).to_sparse()
-
-    _, _, (client, _) = semantic_search_qdrant(query, corpus_embeddings=corpus, output_index=True)
-
-    assert client.uploaded == []
-
-
-def test_qdrant_rejects_stacked_corpus_batches(stub_qdrant_module) -> None:
-    query = torch.ones(VOCAB_SIZE).to_sparse()
-    corpus = torch.ones(2, 1, VOCAB_SIZE).to_sparse()
-
-    with pytest.raises(ValueError, match="Corpus embeddings must be a 1D or 2D sparse tensor"):
-        semantic_search_qdrant(query, corpus_embeddings=corpus)
 
 
 @pytest.mark.parametrize("dtype", [torch.float32, torch.bfloat16])
@@ -217,13 +206,15 @@ def test_qdrant_uploads_sparse_values(stub_qdrant_module, dtype: torch.dtype) ->
     assert results == [[{"corpus_id": 0, "score": 1.0}]]
 
 
-def test_qdrant_rejects_3d_query_embeddings(stub_qdrant_module) -> None:
+def test_qdrant_rejects_3d_embeddings(stub_qdrant_module) -> None:
     """A 3D tensor, like two stacked batches, must fail loudly rather than search with row ids as token ids."""
     batch = torch.sparse_coo_tensor(torch.tensor([[0, 1], [3, 8]]), torch.tensor([0.5, 0.25]), (2, VOCAB_SIZE))
-    query = torch.stack([batch, batch])
+    stacked = torch.stack([batch, batch])
 
-    with pytest.raises(ValueError, match="must be a 1D or 2D sparse tensor"):
-        semantic_search_qdrant(query, corpus_index=(StubQdrantClient(), "collection"), top_k=1)
+    with pytest.raises(ValueError, match="Query embeddings must be a 1D or 2D sparse tensor"):
+        semantic_search_qdrant(stacked, batch)
+    with pytest.raises(ValueError, match="Corpus embeddings must be a 1D or 2D sparse tensor"):
+        semantic_search_qdrant(batch, stacked)
 
 
 def test_qdrant_single_query_searches_same_vector_as_batch_of_one(stub_qdrant_module) -> None:
@@ -276,6 +267,7 @@ class StubSearchClient:
         self.hosts = hosts
         self.init_kwargs = kwargs
         self.indices = StubSearchIndices()
+        self.uploaded = []
 
     def search(self, *args, **kwargs):
         return {"hits": {"hits": [{"_id": "0", "_score": 1.0}]}}
@@ -287,10 +279,18 @@ def stub_search_clients(monkeypatch):
         module = types.ModuleType(module_name)
         setattr(module, client_name, StubSearchClient)
         helpers = types.ModuleType(f"{module_name}.helpers")
-        helpers.bulk = lambda client, actions: None
+        helpers.bulk = lambda client, actions: client.uploaded.extend(actions)
         module.helpers = helpers
         monkeypatch.setitem(sys.modules, module_name, module)
         monkeypatch.setitem(sys.modules, f"{module_name}.helpers", helpers)
+
+
+@pytest.mark.parametrize("search", [semantic_search_elasticsearch, semantic_search_opensearch])
+def test_search_single_decoded_embeddings(stub_search_clients, search) -> None:
+    results, _, (client, _) = search([("cat", 1.0)], [("cat", 0.5), ("dog", 0.25)], output_index=True)
+
+    assert [doc["_source"]["tokens"] for doc in client.uploaded] == [{"cat": 0.5, "dog": 0.25}]
+    assert results == [[{"corpus_id": 0, "score": 1.0}]]
 
 
 @pytest.mark.parametrize(

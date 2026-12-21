@@ -265,6 +265,25 @@ def _corpus(n_docs: int, precision: str, seed: int = 0) -> np.ndarray:
     return quantize_embeddings(embeddings, precision=precision, calibration_embeddings=CALIBRATION)
 
 
+@pytest.mark.parametrize(
+    "search",
+    [
+        pytest.param(semantic_search_faiss, marks=skip_without_faiss),
+        pytest.param(semantic_search_usearch, marks=skip_without_usearch),
+    ],
+)
+@pytest.mark.parametrize("precision", ["float32", "ubinary"])
+def test_semantic_search_single_embeddings(search, precision: str) -> None:
+    corpus = _corpus(1, precision)
+    kwargs = {"corpus_precision": precision, "rescore": precision == "ubinary"}
+    expected, _, index = search(QUERIES[:1], corpus, output_index=True, **kwargs)
+    actual, _ = search(QUERIES[0], corpus[0], **kwargs)
+    reused, _ = search(QUERIES[0], corpus_index=index, **kwargs)
+
+    assert actual == reused == expected
+    assert len(actual) == 1 and len(actual[0]) == 1
+
+
 @skip_without_faiss
 @pytest.mark.parametrize("corpus_precision", ["int8", "binary", "float16"])
 def test_semantic_search_faiss_rejects_unsupported_precision(corpus_precision: str) -> None:
