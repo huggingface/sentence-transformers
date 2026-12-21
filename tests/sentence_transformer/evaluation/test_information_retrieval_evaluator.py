@@ -288,6 +288,34 @@ def test_metrics(test_data, mock_model, tmp_path: Path):
         assert results[key] == pytest.approx(expected_value, abs=1e-9)
 
 
+def test_export_predictions_with_in_memory_media(mock_model, tmp_path: Path):
+    image = torch.zeros(3, 16, 16)
+    queries = {
+        "text": "car",
+        "image": image,
+        "mixed": {"text": "car", "image": image},
+        "path": {"text": "car", "image": "car.png"},
+    }
+    mock_model.encode_query = lambda inputs, **kwargs: mock_model.encode(["car"] * len(inputs))
+    evaluator = InformationRetrievalEvaluator(
+        queries=queries,
+        corpus={"d0": "fruit", "d1": "car"},
+        relevant_docs={query_id: {"d1"} for query_id in queries},
+        write_predictions=True,
+        write_csv=False,
+    )
+    assert evaluator(mock_model, output_path=str(tmp_path)) == evaluator(mock_model)
+
+    with (tmp_path / "Information-Retrieval_evaluation_predictions_cosine.jsonl").open() as predictions:
+        rows = {row["query_id"]: row for row in map(json.loads, predictions)}
+    assert rows["text"]["query"] == "car"
+    assert rows["image"]["query"] is None
+    assert rows["mixed"]["query"] is None
+    assert rows["path"]["query"] == queries["path"]
+    assert all(row["results"][0]["corpus_id"] == "d1" for row in rows.values())
+    assert queries["mixed"]["image"] is image
+
+
 @pytest.mark.parametrize("corpus_chunk_size", [1, 2, 3, 4, 6])
 def test_ranking_follows_score_then_corpus_id(mock_model, tmp_path: Path, corpus_chunk_size: int):
     corpus = {"d5": "car vehicle", "d3": "car", "d1": "car", "d0": "pokemon", "d4": "fruit vegetable", "d2": "fruit"}

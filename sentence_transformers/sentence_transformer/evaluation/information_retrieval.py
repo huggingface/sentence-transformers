@@ -29,8 +29,8 @@ class InformationRetrievalEvaluator(BaseEvaluator):
     Mean Reciprocal Rank (MRR), Recall@k, and Normalized Discounted Cumulative Gain (NDCG)
 
     Args:
-        queries (Dict[str, str]): A dictionary mapping query IDs to queries.
-        corpus (Dict[str, str]): A dictionary mapping document IDs to documents.
+        queries (Dict[str, SingleInput]): A dictionary mapping query IDs to queries.
+        corpus (Dict[str, SingleInput]): A dictionary mapping document IDs to documents.
         relevant_docs (Dict[str, Set[str]]): A dictionary mapping query IDs to a set of relevant document IDs.
         corpus_chunk_size (int): The size of each chunk of the corpus. Defaults to 50000.
         mrr_at_k (List[int]): A list of integers representing the values of k for MRR calculation. Defaults to [10].
@@ -53,7 +53,10 @@ class InformationRetrievalEvaluator(BaseEvaluator):
         corpus_prompt (str, optional): The prompt to be used when encoding the corpus. Defaults to None.
         corpus_prompt_name (str, optional): The name of the prompt to be used when encoding the corpus. Defaults to None.
         write_predictions (bool): Whether to write the predictions to a JSONL file. Defaults to False.
-            This can be useful for downstream evaluation as it can be used as input to the :class:`~sentence_transformers.sparse_encoder.evaluation.ReciprocalRankFusionEvaluator` that accept precomputed predictions.
+            If the query cannot be serialized to JSON, the entire ``query`` field is ``null``.
+            Use ``query_id`` to look up the original query.
+            The rankings can be used for downstream evaluation with
+            :class:`~sentence_transformers.sparse_encoder.evaluation.ReciprocalRankFusionEvaluator`.
 
     Example:
         ::
@@ -375,27 +378,18 @@ class InformationRetrievalEvaluator(BaseEvaluator):
 
         if self.write_predictions and output_path is not None:
             os.makedirs(output_path, exist_ok=True)
-            for name in queries_result_list:
+            for name, rankings in queries_result_list.items():
                 base_filename = self.predictions_file.replace(".jsonl", f"_{name}.jsonl")
                 json_path = os.path.join(output_path, base_filename)
-                mode = "w"  # Always create a new file for each score function
-
-                with open(json_path, mode=mode, encoding="utf-8") as fOut:
-                    for query_itr in range(len(queries_result_list[name])):
-                        query_id = self.queries_ids[query_itr]
-                        query_text = self.queries[query_itr]
-                        results = queries_result_list[name][query_itr]
-
-                        # Sort results by descending score, breaking ties by ascending corpus_id
-                        results = sorted(results, key=lambda x: (-x["score"], x["corpus_id"]))
-
-                        prediction = {
-                            "query_id": query_id,
-                            "query": query_text,
-                            "results": results,
-                        }
-
-                        fOut.write(json.dumps(prediction) + "\n")
+                with open(json_path, "w", encoding="utf-8") as fOut:
+                    for query_id, query, results in zip(self.queries_ids, self.queries, rankings, strict=True):
+                        prediction = {"query_id": query_id, "query": query, "results": results}
+                        try:
+                            line = json.dumps(prediction)
+                        except TypeError:
+                            prediction["query"] = None
+                            line = json.dumps(prediction)
+                        fOut.write(line + "\n")
 
         logger.info(f"Queries: {len(self.queries)}")
         logger.info(f"Corpus: {len(self.corpus)}\n")
