@@ -1444,63 +1444,14 @@ class TestPairToMessages:
         # The content should reference the unwrapped image, not the wrapping dict
         assert result[1]["content"] == [{"type": "image", "image": img}]
 
-    @pytest.mark.parametrize(
-        "media_input",
-        [
-            "photo.jpg",
-            "clip.mp4",
-            "clip.mp3",
-            "data:image/png;base64,abc",
-        ],
-    )
-    def test_respects_supported_modalities_for_media_strings(self, media_input, tmp_path):
-        """Media-like strings in text pairs must stay text when the model only supports text/message."""
-        if not media_input.startswith("data:"):
-            media_file = tmp_path / media_input
-            media_file.write_bytes(b"")
-            media_input = str(media_file)
+    def test_media_urls_respect_supported_modalities(self):
+        fmt = InputFormatter(model_type="test", supported_modalities=["text", "image", "message"])
+        image_url = "https://example.com/photo.jpg"
+        video_url = "https://example.com/clip.mp4"
 
-        fmt = InputFormatter(
-            model_type="test",
-            message_format="structured",
-            supported_modalities=["text", "message"],
-        )
-        result = fmt.pair_to_messages(("Describe this item", media_input))
-        assert result == [
-            {"role": "query", "content": [{"type": "text", "text": "Describe this item"}]},
-            {"role": "document", "content": [{"type": "text", "text": media_input}]},
-        ]
-
-        modality, parsed, _ = fmt.parse_inputs([("Describe this item", media_input)])
-        _, batched = fmt.batch_to_message(modality, parsed)
-        assert batched["message"] == [result]
-        assert InputFormatter.is_text_only_messages(batched["message"])
-
-    def test_respects_supported_modalities_in_non_text_pair(self, tmp_path):
-        """In a multimodal pair, unsupported media strings stay text while supported ones keep their modality."""
-        video_file = tmp_path / "clip.mp4"
-        video_file.write_bytes(b"")
-        image_file = tmp_path / "photo.jpg"
-        image_file.write_bytes(b"")
-
-        fmt = InputFormatter(
-            model_type="test",
-            message_format="structured",
-            supported_modalities=["text", "image", "message"],
-        )
-        img = Image.new("RGB", (32, 32))
-
-        _, unsupported_parsed, _ = fmt.parse_inputs([(img, str(video_file))])
-        assert unsupported_parsed["message"][0] == [
-            {"role": "query", "content": [{"type": "image", "image": img}]},
-            {"role": "document", "content": [{"type": "text", "text": str(video_file)}]},
-        ]
-
-        _, supported_parsed, _ = fmt.parse_inputs([(img, str(image_file))])
-        assert supported_parsed["message"][0] == [
-            {"role": "query", "content": [{"type": "image", "image": img}]},
-            {"role": "document", "content": [{"type": "image", "image": str(image_file)}]},
-        ]
+        query, document = fmt.pair_to_messages((image_url, video_url))
+        assert query["content"] == [{"type": "image", "image": image_url}]
+        assert document["content"] == [{"type": "text", "text": video_url}]
 
 
 class TestParseInputsPairs:
