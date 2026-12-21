@@ -1444,6 +1444,15 @@ class TestPairToMessages:
         # The content should reference the unwrapped image, not the wrapping dict
         assert result[1]["content"] == [{"type": "image", "image": img}]
 
+    def test_media_urls_respect_supported_modalities(self):
+        fmt = InputFormatter(model_type="test", supported_modalities=["text", "image", "message"])
+        image_url = "https://example.com/photo.jpg"
+        video_url = "https://example.com/clip.mp4"
+
+        query, document = fmt.pair_to_messages((image_url, video_url))
+        assert query["content"] == [{"type": "image", "image": image_url}]
+        assert document["content"] == [{"type": "text", "text": video_url}]
+
 
 class TestParseInputsPairs:
     def test_text_pairs_stay_as_text(self):
