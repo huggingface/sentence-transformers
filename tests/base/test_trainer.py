@@ -39,8 +39,10 @@ from sentence_transformers.sentence_transformer.losses import (
     DenoisingAutoEncoderLoss,
     EmbedDistillLoss,
     GISTEmbedLoss,
+    GlobalOrthogonalRegularizationLoss,
     MatryoshkaLoss,
     MSELoss,
+    MultipleNegativesRankingLoss,
     SoftmaxLoss,
 )
 from sentence_transformers.sentence_transformer.modules import StaticEmbedding
@@ -547,6 +549,31 @@ def test_track_loss_components_replaces_nonfinite_with_the_running_mean(
     SentenceTransformerTrainer.track_loss_components(trainer, {"base_loss": torch.tensor(nonfinite)})
     assert accum["base_loss"].item() == 0.0
     assert accum["steps"].item() == 1
+
+
+def test_log_skips_loss_components_with_zero_steps(loss_training_model: SentenceTransformer, tmp_path: Path) -> None:
+    dataset = Dataset.from_dict({"anchor": ["hello", "world"], "positive": ["world", "hello"]})
+    trainer = SentenceTransformerTrainer(
+        model=loss_training_model,
+        args=SentenceTransformerTrainingArguments(
+            output_dir=str(tmp_path),
+            num_train_epochs=1,
+            per_device_train_batch_size=2,
+            logging_steps=1,
+            multi_dataset_batch_sampler=MultiDatasetBatchSamplers.ROUND_ROBIN,
+            use_cpu=True,
+            save_strategy="no",
+            report_to=[],
+        ),
+        train_dataset={"gor": dataset, "mnrl": dataset},
+        loss={"gor": GlobalOrthogonalRegularizationLoss, "mnrl": MultipleNegativesRankingLoss},
+    )
+    trainer.train()
+
+    gor_log, mnrl_log = (entry for entry in trainer.state.log_history if "loss" in entry)
+    for key in ("gor_mean", "gor_second_moment"):
+        assert key in gor_log
+        assert key not in mnrl_log
 
 
 def _run_ddp_evaluation_loop(

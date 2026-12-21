@@ -593,8 +593,7 @@ class BaseTrainer(Trainer, ABC):
                 accum_losses = nested_gather(
                     self.accum_loss_components[training_type], parallel_mode=self.args.parallel_mode
                 )
-            if "steps" in accum_losses:
-                steps = accum_losses.get("steps").sum().item()
+            if "steps" in accum_losses and (steps := accum_losses["steps"].sum().item()):
                 self.accum_loss_components[training_type]["steps"] *= 0
 
                 for key, value in accum_losses.items():
