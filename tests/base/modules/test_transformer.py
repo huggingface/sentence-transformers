@@ -789,6 +789,55 @@ class TestPreprocess:
         )
         assert features["num_images_per_sample"].tolist() == [1, 0, 2]
 
+    def test_system_prompt_probe_only_runs_for_converted_plain_text(self, bert_tiny_transformer, monkeypatch):
+        """The system-prompt probe must run only when plain-text inputs are converted to messages with a prompt."""
+        pil_image = pytest.importorskip("PIL.Image")
+        img = pil_image.new("RGB", (8, 8))
+
+        model = bert_tiny_transformer
+        monkeypatch.setattr(
+            model,
+            "modality_config",
+            {**model.modality_config, "message": {"method": "forward", "method_output_name": "last_hidden_state"}},
+        )
+        monkeypatch.setattr(
+            model,
+            "_call_processor",
+            lambda *args, **kwargs: {"input_ids": torch.tensor([[1, 2]]), "attention_mask": torch.tensor([[1, 1]])},
+        )
+        monkeypatch.setattr(model.input_formatter, "pair_roles_failure", lambda *args, **kwargs: None)
+        probe = MagicMock(return_value=None)
+        monkeypatch.setattr(model.input_formatter, "system_prompt_failure", probe)
+
+        for non_plain_text_batch in (
+            [img],
+            [{"text": "hi", "image": img}],
+            [("q", "d")],
+            [[{"role": "user", "content": "hi"}]],
+        ):
+            model.preprocess(non_plain_text_batch, prompt="Retrieve: ")
+        probe.assert_not_called()
+
+        # Plain text without a prompt does not prepend a system message either
+        model.preprocess(["hi"])
+        probe.assert_not_called()
+
+        # Plain text converted to message format with a prompt triggers the probe once
+        model.preprocess(["hi"], prompt="Retrieve: ")
+        probe.assert_called_once_with({})
+
+        # Tokenize-only and ST-only kwargs are stripped before probing
+        assert Transformer._chat_template_probe_kwargs(
+            {
+                "chat_template": "with_system",
+                "add_generation_prompt": True,
+                "max_length": 32,
+                "restore_suffix": False,
+                "sanitize_control_tokens": True,
+                "return_assistant_tokens_mask": True,
+            }
+        ) == {"chat_template": "with_system", "add_generation_prompt": True}
+
 
 class TestForward:
     def test_missing_method_error(self, bert_tiny_transformer):

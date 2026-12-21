@@ -3,7 +3,7 @@ from __future__ import annotations
 import numpy as np
 import pytest
 import torch
-from jinja2 import Environment
+from jinja2 import Environment, TemplateError
 from PIL import Image
 from transformers.video_utils import make_batched_videos
 
@@ -1585,16 +1585,23 @@ class TestIsTextOnlyMessages:
 
 
 class FakeProcessor:
-    """Minimal stand-in exposing the two attributes the pair-role probe touches."""
+    """Minimal stand-in exposing the two attributes the chat-template probes touch."""
 
     def __init__(self, chat_template):
         self.chat_template = chat_template
 
     def apply_chat_template(self, messages, tokenize=False, chat_template=None, **kwargs):
-        template = self.chat_template
-        if isinstance(template, dict):
-            template = template[chat_template or "default"]
-        return Environment().from_string(template).render(messages=messages, **kwargs)
+        if isinstance(chat_template, str) and ("{%" in chat_template or "{{" in chat_template):
+            template = chat_template
+        else:
+            template = self.chat_template
+            if isinstance(template, dict):
+                template = template[chat_template or "default"]
+
+        def raise_exception(message):
+            raise TemplateError(message)
+
+        return Environment().from_string(template).render(messages=messages, raise_exception=raise_exception, **kwargs)
 
 
 class TestPairRolesFailure:
@@ -1706,6 +1713,152 @@ class TestPairRolesFailure:
 
         assert InputFormatter("bert").pair_roles_failure() == "the model has no chat template"
         assert InputFormatter("bert", processor=FakeProcessor(RERANKER_TEMPLATE)).pair_roles_failure() is None
+
+
+SYSTEM_AND_USER_TEMPLATE = (
+    "{% for message in messages %}"
+    "{% if message['role'] == 'system' %}<|system|>\n{{ message['content'] }}\n"
+    "{% elif message['role'] == 'user' %}<|user|>\n{{ message['content'] }}\n{% endif %}"
+    "{% endfor %}"
+)
+USER_AND_ASSISTANT_TEMPLATE = (
+    "{% for message in messages %}"
+    "{% if message['role'] == 'user' %}<|user|>\n{{ message['content'] }}\n"
+    "{% elif message['role'] == 'assistant' %}<|assistant|>\n{{ message['content'] }}\n{% endif %}"
+    "{% endfor %}"
+)
+SYSTEM_REJECTING_TEMPLATE = (
+    "{% if messages[0]['role'] == 'system' %}{{ raise_exception('System role not supported') }}{% endif %}"
+    "{% for message in messages %}{{ message['role'] }}: {{ message['content'] }}\n{% endfor %}"
+)
+
+
+class TestSystemPromptFailure:
+    @pytest.mark.parametrize(
+        ("template", "supported"),
+        [
+            (SYSTEM_AND_USER_TEMPLATE, True),
+            # Never mentions the role yet passes it through, as ChatML templates do
+            ("{% for m in messages %}{{ m.role }}: {{ m.content }}{% endfor %}", True),
+            # Addresses messages positionally rather than by role name
+            ("S: {{ messages[0].content }}\nU: {{ messages[1].content }}", True),
+            ("{% for m in messages %}{{ m.content }}\n{% endfor %}", True),
+            # Mentions the system role, but drops its content
+            (
+                "{% for m in messages %}{% if m.role == 'user' %}{{ m.content }}"
+                "{% elif m.role == 'system' %}{% endif %}{% endfor %}",
+                False,
+            ),
+            # GritLM-style template: handles user/assistant and silently ignores system
+            (USER_AND_ASSISTANT_TEMPLATE, False),
+            (GENERIC_INSTRUCT_TEMPLATE, False),
+            # Gemma 2-style template: explicitly raises on a system message
+            (SYSTEM_REJECTING_TEMPLATE, False),
+            # Anything unrenderable is treated as unable to carry a system prompt
+            ("{% for m in messages %}{{ m.content }}", False),
+            ("{{ nope.missing.attribute }}", False),
+            (None, False),
+        ],
+    )
+    def test_detection(self, template, supported):
+        assert (InputFormatter("bert", processor=FakeProcessor(template)).system_prompt_failure() is None) is supported
+
+    @pytest.mark.parametrize(
+        "filter_expression",
+        ["| upper", "| capitalize", "| truncate(10)", "| wordwrap(4)", "| replace('a', 'z')", "| trim", "[:8]"],
+    )
+    def test_transformed_content_still_counts_as_rendered(self, filter_expression):
+        """A template may reshape what it renders, and the system prompt still reaches the model."""
+        template = "{% for m in messages %}{{ m.content " + filter_expression + " }}\n{% endfor %}"
+        assert InputFormatter("bert", processor=FakeProcessor(template)).system_prompt_failure() is None
+
+    def test_probe_covers_structured_message_format(self):
+        """Structured-format processors probe through typed content items rather than plain strings."""
+        pass_through = "{% for m in messages %}{{ m.content[0].text }}\n{% endfor %}"
+        formatter = InputFormatter("bert", processor=FakeProcessor(pass_through))
+        assert formatter.message_format == "structured"
+        assert formatter.system_prompt_failure() is None
+
+        user_only = "{% for m in messages %}{% if m.role == 'user' %}{{ m.content[0].text }}{% endif %}{% endfor %}"
+        formatter = InputFormatter("bert", processor=FakeProcessor(user_only))
+        assert formatter.message_format == "structured"
+        assert formatter.system_prompt_failure() is not None
+
+    def test_probe_uses_the_render_kwargs(self):
+        """Kwargs can select a named template, so the probe must measure the selected one and isolate cache entries."""
+        processor = FakeProcessor({"default": USER_AND_ASSISTANT_TEMPLATE, "with_system": SYSTEM_AND_USER_TEMPLATE})
+        formatter = InputFormatter("bert", message_format="flat", processor=processor)
+        assert formatter.system_prompt_failure() is not None
+        assert formatter.system_prompt_failure({"chat_template": "with_system"}) is None
+        # Verdicts for different kwargs must not serve each other from the cache
+        assert formatter.system_prompt_failure() is not None
+
+    def test_probe_supports_per_call_inline_template(self):
+        """Per-call inline chat_template strings must be probed even when processor.chat_template is None."""
+        formatter = InputFormatter("bert", message_format="flat", processor=FakeProcessor(None))
+        assert formatter.system_prompt_failure() == "the model has no chat template"
+        assert formatter.system_prompt_failure({"chat_template": SYSTEM_AND_USER_TEMPLATE}) is None
+        assert "does not reach the rendered prompt" in formatter.system_prompt_failure(
+            {"chat_template": USER_AND_ASSISTANT_TEMPLATE}
+        )
+        # Without a processor at all, an inline template still cannot be rendered
+        assert (
+            InputFormatter("bert").system_prompt_failure({"chat_template": SYSTEM_AND_USER_TEMPLATE})
+            == "the model has no chat template"
+        )
+
+    def test_probe_reruns_after_template_or_format_change(self):
+        """Replacing a template, mutating a named-template dict in place, or changing message_format invalidates the cache."""
+        processor = FakeProcessor(USER_AND_ASSISTANT_TEMPLATE)
+        formatter = InputFormatter("bert", processor=processor)
+        assert formatter.system_prompt_failure() is not None
+        processor.chat_template = SYSTEM_AND_USER_TEMPLATE
+        assert formatter.system_prompt_failure() is None
+
+        named_processor = FakeProcessor({"default": USER_AND_ASSISTANT_TEMPLATE})
+        named_formatter = InputFormatter("bert", message_format="flat", processor=named_processor)
+        assert named_formatter.system_prompt_failure() is not None
+        named_processor.chat_template["default"] = SYSTEM_AND_USER_TEMPLATE
+        assert named_formatter.system_prompt_failure() is None
+
+        structured_template = "{% for m in messages %}{{ m.content[0].text }}\n{% endfor %}"
+        format_formatter = InputFormatter("bert", message_format="flat", processor=FakeProcessor(structured_template))
+        assert format_formatter.system_prompt_failure() is not None
+        format_formatter.message_format = "structured"
+        assert format_formatter.system_prompt_failure() is None
+
+    def test_failure_distinguishes_dropped_raised_and_missing_template(self):
+        dropped = InputFormatter("bert", processor=FakeProcessor(USER_AND_ASSISTANT_TEMPLATE))
+        assert "does not reach the rendered prompt" in dropped.system_prompt_failure()
+
+        raised = InputFormatter("bert", processor=FakeProcessor(SYSTEM_REJECTING_TEMPLATE))
+        failure = raised.system_prompt_failure()
+        assert "it raised TemplateError" in failure
+        assert "System role not supported" in failure
+
+        assert InputFormatter("bert").system_prompt_failure() == "the model has no chat template"
+        assert InputFormatter("bert", processor=FakeProcessor(None)).system_prompt_failure() == (
+            "the model has no chat template"
+        )
+        assert (
+            InputFormatter("bert", processor=FakeProcessor(SYSTEM_AND_USER_TEMPLATE)).system_prompt_failure() is None
+        )
+
+    def test_probe_caches_repeated_calls(self):
+        """Repeated calls with an unchanged template and kwargs hit the cache without re-rendering."""
+        calls = 0
+
+        class CountingProcessor(FakeProcessor):
+            def apply_chat_template(self, messages, tokenize=False, chat_template=None, **kwargs):
+                nonlocal calls
+                calls += 1
+                return super().apply_chat_template(messages, tokenize=tokenize, chat_template=chat_template, **kwargs)
+
+        formatter = InputFormatter("bert", processor=CountingProcessor(SYSTEM_AND_USER_TEMPLATE))
+        assert formatter.system_prompt_failure() is None
+        assert calls == 2
+        assert formatter.system_prompt_failure() is None
+        assert calls == 2
 
 
 class TestHasPairRoles:
