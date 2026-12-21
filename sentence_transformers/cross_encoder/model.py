@@ -353,6 +353,10 @@ class CrossEncoder(BaseModel, FitMixin):
                 true_token_id=true_token_id,
                 false_token_id=false_token_id,
             )
+            logger.warning(
+                "Using LogitScore with 'yes'/'no' tokens for the new CrossEncoder model. "
+                "Check that these tokens and the input prompts match the checkpoint's reranking task."
+            )
             return [transformer_model, post_processing], {}
 
         # Otherwise, assume sequence-classification
@@ -364,6 +368,10 @@ class CrossEncoder(BaseModel, FitMixin):
             processor_kwargs=processor_kwargs,
             config_kwargs=config_kwargs,
             backend=self.backend,
+        )
+        logger.warning(
+            "Using sequence classification for the new CrossEncoder model. A checkpoint without a trained "
+            "classification head needs fine-tuning before predict() or rank() can return meaningful scores."
         )
         return [transformer_model], {}
 

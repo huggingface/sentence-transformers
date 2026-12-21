@@ -1069,13 +1069,16 @@ class SparseEncoder(BaseModel):
                 config_kwargs=config_kwargs,
                 backend=self.backend,
             )
-            logger.info("Detected MLM architecture, using SpladePooling")
+            logger.warning(
+                "Detected MLM architecture, using SpladePooling with max pooling for the new SparseEncoder."
+            )
             pooling_model = SpladePooling(pooling_strategy="max")
             modules = [transformer_model, pooling_model]
 
         else:
-            logger.info(
-                "No MLM architecture detected, using default Transformer + mean Pooling + SparseAutoEncoder (CSR)"
+            logger.warning(
+                "No MLM architecture detected, using default Transformer + mean Pooling + SparseAutoEncoder (CSR). "
+                "The SparseAutoEncoder is randomly initialized and must be trained before use."
             )
             transformer_model = Transformer(
                 model_name_or_path,
@@ -1141,7 +1144,10 @@ class SparseEncoder(BaseModel):
         processor_kwargs = {**shared_kwargs, **(processor_kwargs or {})}
         config_kwargs = {**shared_kwargs, **(config_kwargs or {})}
 
-        logger.info("SentenceTransformer model found, appending SparseAutoEncoder on top to form a CSR model")
+        logger.warning(
+            "SentenceTransformer model found, appending SparseAutoEncoder on top to form a CSR model. "
+            "The SparseAutoEncoder is randomly initialized and must be trained before use."
+        )
         modules, self.module_kwargs = self._load_config_modules(
             model_name_or_path,
             token=token,

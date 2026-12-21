@@ -1428,7 +1428,7 @@ class MultiVectorEncoder(BaseModel):
                     module_input_name="token_embeddings",
                 )
             )
-            logger.info(
+            logger.warning(
                 f"No ColBERT checkpoint detected: added a randomly-initialised projection of "
                 f"({hidden_size}, 128). Training is required before this model is useful. "
                 "To customise the projection (e.g. a different output dim), pass `modules=...` instead."
@@ -1610,7 +1610,7 @@ class MultiVectorEncoder(BaseModel):
                     module_input_name="token_embeddings",
                 )
             )
-            logger.info(
+            logger.warning(
                 f"Appended a randomly-initialised projection ({hidden_size}, 128) to a SentenceTransformer "
                 "checkpoint. Training is required before this model is useful. To customise the projection "
                 "(e.g. a different output dim), pass `modules=...` instead."
