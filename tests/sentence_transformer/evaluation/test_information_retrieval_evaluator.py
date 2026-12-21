@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import math
 from pathlib import Path
 
 import pytest
@@ -230,6 +231,19 @@ def test_evaluator_name_matches_score_function(test_data, mock_model):
         results = evaluator(mock_model, epoch=epoch)
         assert retrieval.primary_metric == "cosine_cosine_ndcg@10"
         assert results["sequential_score"] == results[retrieval.primary_metric]
+
+
+def test_ndcg_with_different_numbers_of_relevant_documents(mock_model):
+    evaluator = InformationRetrievalEvaluator(
+        queries={"q1": "car", "q2": "car", "q3": "car"},
+        corpus={"a": "car", "b": "car vehicle", "c": "fruit"},
+        relevant_docs={"q1": {"b"}, "q2": {"a", "b", "c"}, "q3": {"c"}},
+        ndcg_at_k=[2, 1],
+    )
+    scores = evaluator(mock_model)
+
+    assert scores["cosine_ndcg@1"] == pytest.approx(1 / 3)
+    assert scores["cosine_ndcg@2"] == pytest.approx((1 / math.log2(3) + 1) / 3)
 
 
 def test_repeated_cutoffs_preserve_scores_and_headers(test_data, mock_model):
