@@ -30,7 +30,9 @@ AI assistance is welcome. These expectations apply to all contributors, whether 
 
 Maintainer review time is limited. By default, you can have up to two non-draft PRs open at a time. If you've had at least three PRs merged into Sentence Transformers, you're automatically exempt. If you need more than two PRs reviewed in parallel, you can [request an exemption](https://github.com/huggingface/sentence-transformers/issues/4488#need-an-exemption).
 
-We may close submissions that are unverified, duplicative, out of scope, or disproportionately costly to review. Repeated low-effort submissions may result in restrictions on further contributions.
+We weigh the practical benefit of a contribution against its implementation complexity and long-term maintenance cost. A change that we'd happily accept in a few lines may be out of scope if it requires substantial additional logic. We may close a PR even when we agree with the underlying idea.
+
+We may also close submissions that are unverified, duplicative, out of scope, or disproportionately costly to review. Repeated low-effort submissions may result in restrictions on further contributions.
 
 You may use your own PR description format as long as it explains what prompted the change, what it does, and how you verified it.
 
