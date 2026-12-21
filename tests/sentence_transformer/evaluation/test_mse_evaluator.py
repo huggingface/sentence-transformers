@@ -12,17 +12,11 @@ from sentence_transformers.sparse_encoder.evaluation import SparseMSEEvaluator
 
 
 @pytest.mark.parametrize("evaluator_cls", [MSEEvaluator, SparseMSEEvaluator])
-@pytest.mark.parametrize(("source_count", "target_count"), [(1, 2), (2, 1), (2, 3)])
+@pytest.mark.parametrize(("source_count", "target_count"), [(0, 1), (1, 0), (1, 2), (2, 1), (2, 3)])
 def test_mse_rejects_unequal_sentence_counts(evaluator_cls, source_count, target_count):
     teacher = Mock()
-    teacher.sparsity.return_value = {"active_dims": 1.0, "sparsity_ratio": 0.5}
-
-    with pytest.raises(ValueError, match="source_sentences.*target_sentences.*same length") as exc_info:
-        evaluator_cls(
-            source_sentences=["source"] * source_count,
-            target_sentences=["target"] * target_count,
-            teacher_model=teacher,
-        )
+    with pytest.raises(ValueError) as exc_info:
+        evaluator_cls(["source"] * source_count, ["target"] * target_count, teacher)
 
     assert str(exc_info.value) == (
         f"source_sentences ({source_count}) and target_sentences ({target_count}) must have the same length."
@@ -33,9 +27,8 @@ def test_mse_rejects_unequal_sentence_counts(evaluator_cls, source_count, target
 @pytest.mark.parametrize("evaluator_cls", [MSEEvaluator, SparseMSEEvaluator])
 def test_mse_rejects_empty_sentence_pairs(evaluator_cls):
     teacher = Mock()
-    teacher.sparsity.return_value = {}
     with pytest.raises(ValueError, match="at least one sentence pair"):
-        evaluator_cls(source_sentences=[], target_sentences=[], teacher_model=teacher)
+        evaluator_cls([], [], teacher)
     teacher.encode.assert_not_called()
 
 

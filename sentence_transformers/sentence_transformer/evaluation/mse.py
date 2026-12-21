@@ -89,7 +89,8 @@ class MSEEvaluator(BaseEvaluator):
                 "must have the same length."
             )
         if len(source_sentences) == 0:
-            raise ValueError("MSEEvaluator requires at least one sentence pair.")
+            raise ValueError("MSEEvaluator needs at least one sentence pair.")
+
         self.truncate_dim = truncate_dim
         self.target_sentences = target_sentences
         self.show_progress_bar = show_progress_bar
