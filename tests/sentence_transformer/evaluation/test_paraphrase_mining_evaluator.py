@@ -96,6 +96,16 @@ def test_tied_scores_have_attainable_metrics(duplicate_pair: tuple[str, str]) ->
     assert metrics["f1"] == pytest.approx(0.5)
 
 
+def test_evaluation_does_not_store_unlabeled_pairs() -> None:
+    model = SentenceTransformer(modules=[BoW(["red", "blue"])], device="cpu")
+    texts = {"a": "red", "b": "red", "c": "blue"}
+    labels = {"b": {"a": True}}
+    evaluator = ParaphraseMiningEvaluator(texts, duplicates_dict=labels, write_csv=False)
+
+    assert evaluator(model)["average_precision"] == 1.0
+    assert evaluator.duplicates == labels
+
+
 def test_mixed_score_groups_match_threshold_metrics() -> None:
     model = SentenceTransformer(modules=[BoW(["red", "blue"])], device="cpu")
     texts = {"a": "red", "b": "red", "c": "red blue", "d": "blue"}
