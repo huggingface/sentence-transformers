@@ -46,7 +46,7 @@ from sentence_transformers.base.data_collator import BaseDataCollator
 from sentence_transformers.base.evaluation import BaseEvaluator, SequentialEvaluator
 from sentence_transformers.base.model import BaseModel
 from sentence_transformers.base.model_card import BaseModelCardCallback, BaseModelCardData
-from sentence_transformers.base.modules import Module, Router, Transformer
+from sentence_transformers.base.modules import Module, Router
 from sentence_transformers.base.sampler import (
     DefaultBatchSampler,
     GroupByLabelBatchSampler,
@@ -56,7 +56,12 @@ from sentence_transformers.base.sampler import (
     RoundRobinBatchSampler,
 )
 from sentence_transformers.base.training_args import BaseTrainingArguments, BatchSamplers, MultiDatasetBatchSamplers
-from sentence_transformers.util import fullname, is_datasets_available, is_training_available
+from sentence_transformers.util import (
+    check_version_requirements,
+    fullname,
+    is_datasets_available,
+    is_training_available,
+)
 from sentence_transformers.util.decorators import deprecated_kwargs
 from sentence_transformers.util.distributed import distributed_evaluation
 
@@ -1099,125 +1104,24 @@ class BaseTrainer(Trainer, ABC):
 
     def _load_from_checkpoint(self, checkpoint_path: str) -> None:
         model = getattr(self.model, "_orig_mod", self.model)
+        model_kwargs = None
+        if getattr(model.transformers_model, "_hf_peft_config_loaded", False):
+            adapter_name = model.active_adapters()[0]
+            if adapter_name != "default":
+                # Older versions silently discard saved weights (transformers#45428 and transformers#48595).
+                config = model.transformers_model.peft_config[adapter_name]
+                minimum = "5.18.0" if getattr(config, "modules_to_save", None) else "5.6.0"
+                check_version_requirements({"transformers": f">={minimum}"})
+                model_kwargs = {"adapter_name": adapter_name}
+
         # Our own checkpoint of the model being trained, so its module classes are already imported here,
         # yet a programmatically built model never carries trust_remote_code (#3801). Handing those classes
         # over leaves the backbone on the model's own flag, where stale remote code stays unused.
         module_classes = {fullname(module): type(module) for module in model.modules() if isinstance(module, Module)}
-        if any(self._is_peft_transformer(module) for module in model.modules()):
-            self._load_peft_model_from_checkpoint(model, checkpoint_path, module_classes)
-            return
         loaded_model = model.__class__._load_with_module_classes(
-            checkpoint_path, module_classes, trust_remote_code=model.trust_remote_code
+            checkpoint_path, module_classes, trust_remote_code=model.trust_remote_code, model_kwargs=model_kwargs
         )
         model.load_state_dict(loaded_model.state_dict())
-
-    @staticmethod
-    def _is_peft_transformer(module: nn.Module) -> bool:
-        if not isinstance(module, Transformer):
-            return False
-        backbone = getattr(module, "model", None)
-        if backbone is None or not getattr(backbone, "peft_config", None):
-            return False
-        if getattr(backbone, "_hf_peft_config_loaded", False):
-            return True
-        if is_peft_available():
-            from peft import PeftModel
-
-            return isinstance(backbone, PeftModel)
-        return False
-
-    @staticmethod
-    def _load_peft_backbone_from_checkpoint(backbone: nn.Module, checkpoint_dir: str) -> None:
-        from peft import PeftModel, load_peft_weights, set_peft_model_state_dict
-
-        if isinstance(backbone, PeftModel):
-            loaded_any = False
-            for adapter_name in backbone.peft_config:
-                adapter_dir = (
-                    checkpoint_dir if adapter_name == "default" else os.path.join(checkpoint_dir, adapter_name)
-                )
-                if not any(
-                    os.path.isfile(os.path.join(adapter_dir, filename))
-                    for filename in (ADAPTER_SAFE_WEIGHTS_NAME, ADAPTER_WEIGHTS_NAME)
-                ):
-                    continue
-                adapter_weights = load_peft_weights(adapter_dir, device="cpu")
-                set_peft_model_state_dict(backbone, adapter_weights, adapter_name=adapter_name)
-                loaded_any = True
-            if not loaded_any:
-                raise OSError(
-                    f"Could not find PEFT adapter weights for {list(backbone.peft_config)} in {checkpoint_dir}."
-                )
-            return
-
-        active_adapters = (
-            backbone.active_adapters() if callable(backbone.active_adapters) else backbone.active_adapters
-        )
-        adapter_name = active_adapters[0] if active_adapters else next(iter(backbone.peft_config))
-        adapter_weights = load_peft_weights(checkpoint_dir, device="cpu")
-        adapter_weights = {key.removeprefix("base_model.model."): value for key, value in adapter_weights.items()}
-        set_peft_model_state_dict(backbone, adapter_weights, adapter_name=adapter_name)
-
-    def _load_peft_model_from_checkpoint(
-        self, model: BaseModel, checkpoint_path: str, module_classes: dict[str, type[Module]]
-    ) -> None:
-        with open(os.path.join(checkpoint_path, "modules.json"), encoding="utf8") as f:
-            modules_config = json.load(f)
-        for module_config in modules_config:
-            module = model._modules[module_config["name"]]
-            subfolder = module_config.get("path", "")
-            self._restore_module_from_checkpoint(
-                module, checkpoint_path, subfolder, module_classes, model.trust_remote_code
-            )
-
-    def _restore_module_from_checkpoint(
-        self,
-        module: nn.Module,
-        checkpoint_path: str,
-        subfolder: str,
-        module_classes: dict[str, type[Module]],
-        trust_remote_code: bool,
-    ) -> None:
-        module_dir = os.path.join(checkpoint_path, subfolder) if subfolder else checkpoint_path
-        if self._is_peft_transformer(module):
-            self._load_peft_backbone_from_checkpoint(module.model, module_dir)
-            return
-
-        if isinstance(module, Router) and any(self._is_peft_transformer(m) for m in module.modules()):
-            router_config_path = os.path.join(module_dir, Router.config_file_name)
-            if not os.path.isfile(router_config_path):
-                router_config_path = os.path.join(module_dir, "config.json")
-            with open(router_config_path, encoding="utf8") as f:
-                router_config = json.load(f)
-            restored_ids: set[int] = set()
-            for route_name, model_ids in router_config["structure"].items():
-                for sub_module, model_id in zip(module.sub_modules[route_name], model_ids):
-                    if id(sub_module) in restored_ids:
-                        continue
-                    restored_ids.add(id(sub_module))
-                    child_subfolder = f"{subfolder}/{model_id}" if subfolder else model_id
-                    self._restore_module_from_checkpoint(
-                        sub_module, checkpoint_path, child_subfolder, module_classes, trust_remote_code
-                    )
-            return
-
-        if next(module.parameters(), None) is None and next(module.buffers(), None) is None:
-            return
-
-        module_cls = type(module)
-        load_signature = inspect.signature(module_cls.load)
-        if len(load_signature.parameters) == 1:
-            loaded_module = module_cls.load(module_dir)
-        else:
-            extra_kwargs = {"module_classes": module_classes} if "module_classes" in load_signature.parameters else {}
-            loaded_module = module_cls.load(
-                checkpoint_path,
-                subfolder=subfolder.replace(os.sep, "/"),
-                trust_remote_code=trust_remote_code,
-                local_files_only=True,
-                **extra_kwargs,
-            )
-        module.load_state_dict(loaded_module.state_dict())
 
     def preprocess_dataset(
         self, dataset: DatasetDict | Dataset | None = None, dataset_name: str | None = None
