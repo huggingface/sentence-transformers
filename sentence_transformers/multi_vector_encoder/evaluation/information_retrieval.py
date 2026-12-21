@@ -132,9 +132,22 @@ class MultiVectorInformationRetrievalEvaluator(InformationRetrievalEvaluator):
             from sentence_transformers.multi_vector_encoder.scoring import XTRScores, xtr_scores
 
             for name, fn in score_functions.items():
-                target = fn.func if isinstance(fn, partial) else fn
-                # torch.compile wraps the callable (the XTR docstring itself recommends compiling): unwrap.
-                target = getattr(target, "_torchdynamo_orig_callable", target)
+                target = fn
+                # Unwrap arbitrary combinations of partial, torch.compile (the XTR docstring
+                # recommends compiling; for non-function callables such as partial or XTRScores,
+                # PyTorch inserts a wrap_inline wrapper linked via __wrapped__), and other
+                # standard wrapper chains.
+                seen: set[int] = set()
+                while id(target) not in seen:
+                    seen.add(id(target))
+                    if isinstance(target, partial):
+                        target = target.func
+                    elif (unwrapped := getattr(target, "__wrapped__", None)) is not None:
+                        target = unwrapped
+                    elif (orig := getattr(target, "_torchdynamo_orig_callable", None)) is not None:
+                        target = orig
+                    else:
+                        break
                 if target is xtr_scores or isinstance(target, XTRScores):
                     raise ValueError(
                         f"score_functions[{name!r}] uses XTR scoring, which is incompatible with this "

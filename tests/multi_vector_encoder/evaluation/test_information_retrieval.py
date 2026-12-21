@@ -50,12 +50,26 @@ def test_information_retrieval_evaluator_rejects_xtr_scoring() -> None:
     """
     from functools import partial
 
-    from sentence_transformers.multi_vector_encoder.scoring import XTRScores, xtr_scores
+    import torch
+
+    from sentence_transformers.multi_vector_encoder.scoring import XTRKDScores, XTRScores, xtr_scores
+    from sentence_transformers.util import maxsim
 
     queries = {"q0": "What is the capital of France?"}
     corpus = {"d0": "Paris is the capital of France."}
     qrels = {"q0": {"d0"}}
-    for scorer in (xtr_scores, XTRScores(top_k=2), partial(xtr_scores, chunk_elements=4)):
+    for scorer in (
+        xtr_scores,
+        XTRScores(top_k=2),
+        XTRKDScores(top_k=2),
+        partial(xtr_scores, chunk_elements=4),
+        torch.compile(xtr_scores),
+        torch.compile(XTRScores(top_k=2)),
+        partial(torch.compile(xtr_scores), chunk_elements=4),
+        torch.compile(partial(xtr_scores, chunk_elements=4)),
+        torch.compile(partial(XTRScores(top_k=2))),
+        partial(torch.compile(partial(xtr_scores, top_k=2)), chunk_elements=4),
+    ):
         with pytest.raises(ValueError, match="XTR"):
             MultiVectorInformationRetrievalEvaluator(
                 queries=queries,
@@ -65,6 +79,17 @@ def test_information_retrieval_evaluator_rejects_xtr_scoring() -> None:
                 write_csv=False,
                 score_functions={"x": scorer},
             )
+
+    # Compiled and partial MaxSim scorers must still be accepted.
+    for scorer in (torch.compile(maxsim), torch.compile(partial(maxsim, chunk_elements=4))):
+        MultiVectorInformationRetrievalEvaluator(
+            queries=queries,
+            corpus=corpus,
+            relevant_docs=qrels,
+            name="m",
+            write_csv=False,
+            score_functions={"m": scorer},
+        )
 
 
 def test_ir_evaluator_defers_scoring_resolution_to_call_time(mve_bert_tiny_model: MultiVectorEncoder) -> None:
