@@ -273,6 +273,14 @@ def test_community_detection_excludes_zero_float16_embedding():
     assert community_detection(embeddings, threshold=0.9, min_community_size=2) == [[0, 1]]
 
 
+def test_community_detection_float16_below_threshold():
+    # The cosine is about 0.74984, but normalizing in float16 rounds it up to 0.75.
+    embeddings = torch.tensor([[1.0, 0.0], [17.0, 15.0]], dtype=torch.float16)
+
+    assert cos_sim(embeddings, embeddings)[0, 1] < 0.75
+    assert community_detection(embeddings, threshold=0.75, min_community_size=2) == []
+
+
 def test_community_detection_no_communities_high_threshold():
     """Test case where no communities are found due to a high threshold."""
     embeddings = torch.tensor(
@@ -379,7 +387,7 @@ def test_community_detection_overlapping_communities():
             id="claimed_center",
         ),
         pytest.param(
-            [(0, 25.5), (0, 50), (0, 33), (0, 40), (0, -20), (-20, -1), (0, 0), (0, -1), (20, -1), (0, 45)],
+            [(0, 25.5), (0, 50), (0, 33), (0, 40), (0, -20), (-20, -1), (0, 0), (0, -1), (0, -1), (0, 45)],
             torch.float16,
             [[0, 1, 2, 3, 6, 9], [7, 4, 5, 8]],
             id="tied_center",
@@ -393,8 +401,7 @@ def test_community_detection_preserves_centers(angles, dtype, expected, batch_si
 
     assert [sorted(c) for c in result] == [sorted(c) for c in expected]
     assert [c[0] for c in result] == [c[0] for c in expected]
-    normalized = torch.nn.functional.normalize(embeddings, dim=1)
-    scores = normalized @ normalized.T
+    scores = cos_sim(embeddings, embeddings)
     for community in result:
         assert (scores[community[0], community] >= 0.9).all()
 

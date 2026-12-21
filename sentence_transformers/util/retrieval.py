@@ -297,9 +297,7 @@ def community_detection(
     if len(embeddings) == 0:
         return []
 
-    embeddings = _convert_to_tensor(embeddings)
-    if embeddings.ndim == 1:
-        embeddings = embeddings.unsqueeze(0)
+    embeddings = _convert_to_batch_tensor(embeddings)
 
     if len(embeddings) < min_community_size:
         return []
