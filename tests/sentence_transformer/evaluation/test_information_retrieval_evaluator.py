@@ -314,8 +314,10 @@ def test_metrics(test_data, mock_model, tmp_path: Path):
 
 
 @pytest.mark.parametrize("corpus_chunk_size", [1, 2, 3, 4, 6])
-@pytest.mark.parametrize("query_chunk_size", [None, 3])
-def test_ranking_follows_score_then_corpus_id(mock_model, tmp_path: Path, corpus_chunk_size: int, query_chunk_size):
+@pytest.mark.parametrize(("query_chunk_size", "cached_sparse"), [(None, False), (3, False), (3, True)])
+def test_ranking_follows_score_then_corpus_id(
+    mock_model, tmp_path: Path, monkeypatch, corpus_chunk_size: int, query_chunk_size: int | None, cached_sparse: bool
+):
     corpus = {"d5": "car vehicle", "d3": "car", "d1": "car", "d0": "pokemon", "d4": "fruit vegetable", "d2": "fruit"}
     queries = {"q0": "car", "q1": "pokemon", "q2": "fruit", "q3": "car vehicle"}
     ir_evaluator = InformationRetrievalEvaluator(
@@ -332,7 +334,12 @@ def test_ranking_follows_score_then_corpus_id(mock_model, tmp_path: Path, corpus
         write_csv=False,
         write_predictions=True,
     )
-    ir_evaluator(mock_model, output_path=str(tmp_path))
+    corpus_embeddings = None
+    if cached_sparse:
+        corpus_embeddings = mock_model.encode_document(list(corpus.values())).to_sparse()
+        monkeypatch.setattr(mock_model, "encode_query", lambda texts, **kwargs: mock_model.encode(texts).to_sparse())
+        monkeypatch.delattr(type(mock_model), "encode_document")
+    ir_evaluator(mock_model, output_path=str(tmp_path), corpus_embeddings=corpus_embeddings)
 
     with (tmp_path / "Information-Retrieval_evaluation_predictions_cosine.jsonl").open() as predictions:
         rankings = {
