@@ -180,6 +180,31 @@ def test_qdrant_invalid_query_batch_size(stub_qdrant_module) -> None:
         semantic_search_qdrant(torch.empty(0, VOCAB_SIZE).to_sparse(), query_batch_size=0)
 
 
+def test_qdrant_single_corpus_embedding(stub_qdrant_module) -> None:
+    document = torch.sparse_coo_tensor([[3, 8]], [0.5, 0.25], (VOCAB_SIZE,))
+
+    _, _, (client, _) = semantic_search_qdrant(document, corpus_embeddings=document, output_index=True)
+
+    assert client.uploaded == [(0, [3, 8], [0.5, 0.25])]
+
+
+def test_qdrant_empty_corpus_has_no_documents(stub_qdrant_module) -> None:
+    query = torch.ones(VOCAB_SIZE).to_sparse()
+    corpus = torch.empty(0).to_sparse()
+
+    _, _, (client, _) = semantic_search_qdrant(query, corpus_embeddings=corpus, output_index=True)
+
+    assert client.uploaded == []
+
+
+def test_qdrant_rejects_stacked_corpus_batches(stub_qdrant_module) -> None:
+    query = torch.ones(VOCAB_SIZE).to_sparse()
+    corpus = torch.ones(2, 1, VOCAB_SIZE).to_sparse()
+
+    with pytest.raises(ValueError, match="Corpus embeddings must be a 1D or 2D sparse tensor"):
+        semantic_search_qdrant(query, corpus_embeddings=corpus)
+
+
 @pytest.mark.parametrize("dtype", [torch.float32, torch.bfloat16])
 def test_qdrant_uploads_sparse_values(stub_qdrant_module, dtype: torch.dtype) -> None:
     corpus = torch.sparse_coo_tensor([[1, 0, 1], [5, 3, 5]], [0.5, 0.25, 0.25], (2, VOCAB_SIZE), dtype=dtype)

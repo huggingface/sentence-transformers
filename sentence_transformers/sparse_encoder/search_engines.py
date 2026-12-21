@@ -90,6 +90,13 @@ def semantic_search_qdrant(
         if not corpus_embeddings.is_sparse or corpus_embeddings.layout != torch.sparse_coo:
             raise ValueError("Corpus embeddings must be a sparse COO tensor")
 
+        if corpus_embeddings.ndim == 1:
+            # encode_document([]) returns an empty 1D tensor, not a single document.
+            if corpus_embeddings.numel():
+                corpus_embeddings = corpus_embeddings.unsqueeze(0)
+        elif corpus_embeddings.ndim != 2:
+            raise ValueError(f"Corpus embeddings must be a 1D or 2D sparse tensor, got {corpus_embeddings.ndim}D")
+
         # Create new Qdrant client and collection
         if {"url", "host", "location", "path"}.isdisjoint(kwargs):
             kwargs["url"] = "http://localhost:6333"
