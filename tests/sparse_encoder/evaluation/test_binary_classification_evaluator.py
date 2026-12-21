@@ -9,6 +9,16 @@ from sentence_transformers import SparseEncoder
 from sentence_transformers.sparse_encoder.evaluation import SparseBinaryClassificationEvaluator
 
 
+@pytest.mark.parametrize("method", ["compute_metrics", "compute_metrices"])
+def test_compute_metrics_after_evaluation(sparse_static_embedding_model: SparseEncoder, method: str) -> None:
+    model = sparse_static_embedding_model
+    evaluator = SparseBinaryClassificationEvaluator(["cat", "cat"], ["cat", "dog"], [1, 0])
+    metrics = evaluator(model)
+
+    scores = getattr(evaluator, method)(model)
+    assert scores[model.similarity_fn_name]["ap"] == pytest.approx(metrics[evaluator.primary_metric])
+
+
 @pytest.mark.parametrize("similarity_fn_names", [None, ["dot"], ["cosine", "dot"]])
 def test_binary_classification_evaluator_csv_columns_are_aligned(
     sparse_static_embedding_model: SparseEncoder, tmp_path: Path, similarity_fn_names: list[str] | None

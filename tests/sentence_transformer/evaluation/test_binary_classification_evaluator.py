@@ -12,7 +12,19 @@ from sklearn.metrics import accuracy_score, f1_score, precision_recall_fscore_su
 
 from sentence_transformers import SentenceTransformer
 from sentence_transformers.sentence_transformer import evaluation
+from sentence_transformers.sentence_transformer.modules import BoW
 from sentence_transformers.sparse_encoder.evaluation import SparseBinaryClassificationEvaluator
+
+
+def test_compute_metrics_uses_current_model_similarity() -> None:
+    model = SentenceTransformer(modules=[BoW(["cat", "dog"])], device="cpu")
+    evaluator = evaluation.BinaryClassificationEvaluator(["cat", "cat cat"], ["cat", "cat dog"], [1, 0])
+
+    # The positive pair ranks first by cosine (1 vs. 1/sqrt(2)) but second by dot product (1 vs. 2).
+    assert evaluator.compute_metrics(model)["cosine"]["ap"] == pytest.approx(1.0)
+    evaluator(model)
+    model.similarity_fn_name = "dot"
+    assert evaluator.compute_metrics(model)["dot"]["ap"] == pytest.approx(0.5)
 
 
 def test_BinaryClassificationEvaluator_find_best_f1_and_threshold() -> None:

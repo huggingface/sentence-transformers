@@ -140,7 +140,6 @@ class SparseBinaryClassificationEvaluator(BinaryClassificationEvaluator):
     def evaluate(
         self, model: SparseEncoder, output_path: str | None = None, epoch: int = -1, steps: int = -1
     ) -> dict[str, float]:
-        self.sparsity_stats = defaultdict(list)
         metrics = super().evaluate(model=model, output_path=output_path, epoch=epoch, steps=steps)
         for key, value in self.sparsity_stats.items():
             self.sparsity_stats[key] = sum(value) / len(value)
@@ -151,6 +150,13 @@ class SparseBinaryClassificationEvaluator(BinaryClassificationEvaluator):
         )
 
         return metrics
+
+    def compute_metrics(self, model: SparseEncoder) -> dict[str, dict[str, float]]:
+        # A previous evaluation may have replaced the lists with their averages.
+        self.sparsity_stats = defaultdict(list)
+        return super().compute_metrics(model)
+
+    compute_metrices = compute_metrics
 
     def embed_inputs(
         self,

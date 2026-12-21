@@ -175,11 +175,12 @@ class BinaryClassificationEvaluator(BaseEvaluator):
             Dict[str, float]: A dictionary containing the evaluation metrics.
         """
 
-        if self._similarity_fn_names_from_model and self.similarity_fn_names != [model.similarity_fn_name]:
-            self.similarity_fn_names = [model.similarity_fn_name]
+        scores = self.compute_metrics(model)
+        score_names = list(scores)
+        if self._similarity_fn_names_from_model and self.similarity_fn_names != score_names:
+            self.similarity_fn_names = score_names
             self.csv_headers = ["epoch", "steps"]
             self._append_csv_headers(self.similarity_fn_names)
-        scores = self.compute_metrics(model)
 
         metrics = {
             f"{short_name}_{metric}": value
@@ -215,10 +216,13 @@ class BinaryClassificationEvaluator(BaseEvaluator):
             embeddings2 = [emb_dict[sent] for sent in self.sentences2]
 
         similarity_fns = self._get_similarity_functions()
+        similarity_fn_names = (
+            [model.similarity_fn_name] if self._similarity_fn_names_from_model else self.similarity_fn_names
+        )
 
         labels = np.asarray(self.labels)
         output_scores = {}
-        for similarity_fn_name in self.similarity_fn_names:
+        for similarity_fn_name in similarity_fn_names:
             similarity_fn = similarity_fns[similarity_fn_name]
             scores = similarity_fn["score_fn"](embeddings1, embeddings2).detach().cpu().numpy()
             greater_is_better = similarity_fn["greater_is_better"]
