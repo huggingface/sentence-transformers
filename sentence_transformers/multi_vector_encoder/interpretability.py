@@ -165,8 +165,12 @@ def maxsim_similarity_map(
             "set MultiVectorMask.keep_only_token_ids to the image-patch token id during encoding."
         )
     grid = image_embedding.view(n_rows, n_cols, -1)
-    # Input-precision matmul, fp32 for the downstream heatmap sums, matching maxsim.
-    similarity_map = torch.einsum("qd,rcd->qrc", query_embedding, grid).float()
+    # Match maxsim/xtr_scores: promote mixed query/document dtypes (and upcast non-float inputs)
+    # before the matmul, returning fp32 for downstream heatmap sums.
+    dtype = torch.promote_types(query_embedding.dtype, grid.dtype)
+    if not dtype.is_floating_point:
+        dtype = torch.float32
+    similarity_map = torch.einsum("qd,rcd->qrc", query_embedding.to(dtype), grid.to(dtype)).float()
     if normalize:
         flat = similarity_map.reshape(similarity_map.shape[0], -1)
         min_vals = flat.min(dim=-1, keepdim=True).values
@@ -256,6 +260,8 @@ def maxsim_heatmap(
     )
 
     if aggregate == "none":
+        if similarity_map.shape[0] == 0:
+            return []
         # Share one colour scale across the per-token maps so they render proportionally (each map
         # normalized to its own range would make weak tokens look as hot as strong ones).
         shared_range = (float(similarity_map.min()), float(similarity_map.max()))
