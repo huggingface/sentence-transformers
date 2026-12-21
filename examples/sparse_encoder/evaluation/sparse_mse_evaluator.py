@@ -22,7 +22,6 @@ teacher_model = SparseEncoder("naver/splade-cocondenser-ensembledistil")
 dataset = load_dataset("sentence-transformers/stsb", split="validation")
 sentences = dataset["sentence1"] + dataset["sentence2"]
 
-# Given queries, a corpus and a mapping with relevant documents, the SparseMSEEvaluator computes different MSE metrics.
 mse_evaluator = SparseMSEEvaluator(
     source_sentences=sentences,
     target_sentences=sentences,
