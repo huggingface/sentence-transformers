@@ -185,14 +185,11 @@ class ContrastiveTensionLoss(nn.Module):
 class ContrastiveTensionLossInBatchNegatives(nn.Module):
     def __init__(self, model: SentenceTransformer, scale: float = 20.0, similarity_fct=cos_sim) -> None:
         """
-        This loss expects only single inputs, without any labels. Positive and negative pairs are automatically created via random sampling,
-        such that a positive pair consists of two identical inputs and a negative pair consists of two different inputs. An independent
-        copy of the encoder model is created, which is used for encoding the first input of each pair. The original encoder model encodes the
-        second input. Unlike :class:`ContrastiveTensionLoss`, this loss uses the batch negative sampling strategy, i.e. the negative pairs
-        are sampled from the batch. Using in-batch negative sampling gives a stronger training signal than the original :class:`ContrastiveTensionLoss`.
-        The performance usually increases with increasing batch sizes.
-
-        The training :class:`datasets.Dataset` must contain one text column.
+        This loss takes a single text column and does not require labels or prebuilt pairs.
+        The same batch of texts is encoded by two independent copies of the model. The two
+        embeddings of each text form a positive pair, and embeddings from different positions
+        in the batch are treated as negatives. Larger batches generally provide a stronger
+        training signal by supplying more in-batch negatives.
 
         Args:
             model: SentenceTransformer model
