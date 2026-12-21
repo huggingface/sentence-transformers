@@ -20,9 +20,7 @@ def xtr_scores(
     For each query token, the top-k matches are selected globally across all in-batch document tokens
     (simulating retrieval from an index). Returns the full ``(Q, Q*N)`` cross-product score matrix with
     query-major ordering: ``scores[i, j*N + n]`` is query ``i`` against query ``j``'s ``n``-th document.
-    The positive for query ``i`` sits at column ``i*N``. As in :func:`~sentence_transformers.util.similarity.maxsim`,
-    the matmul runs in the input dtype (integer embeddings are upcast to float32 first) and the
-    per-query-token accumulation and returned scores are float32.
+    The positive for query ``i`` sits at column ``i*N``. Scores are accumulated and returned in float32.
 
     Each score is the sum of the query's retrieved per-token maxima divided by ``Z``, the number of
     query tokens that retrieved at least one of the document's tokens (Lee et al. 2023, eq. 5). This
