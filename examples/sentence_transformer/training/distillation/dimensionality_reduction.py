@@ -61,7 +61,7 @@ stsb_evaluator(model)
 
 train_dataset = load_dataset("sentence-transformers/all-nli", "pair-score", split="train")
 
-nli_sentences = train_dataset["sentence1"] + train_dataset["sentence2"]
+nli_sentences = train_dataset["sentence1"][:] + train_dataset["sentence2"][:]
 random.shuffle(nli_sentences)
 
 # To determine the PCA matrix, we need some example sentence embeddings.

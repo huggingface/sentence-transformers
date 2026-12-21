@@ -138,7 +138,7 @@ def normalize_embeddings(embeddings: Tensor) -> Tensor:
 
     if embeddings.dim() == 1:
         normalized_values = torch.nn.functional.normalize(values, p=2, dim=0, eps=eps)
-        return torch.sparse_coo_tensor(indices, normalized_values, embeddings.size())
+        return torch.sparse_coo_tensor(indices, normalized_values, embeddings.size(), is_coalesced=True)
 
     if values.dtype in (torch.float16, torch.bfloat16):
         values = values.float()
@@ -150,7 +150,9 @@ def normalize_embeddings(embeddings: Tensor) -> Tensor:
     row_norms = torch.where(row_norms_sq > 0, row_norms_sq, 1.0).sqrt()
     normalized_values = values / row_norms.index_select(0, rows)
 
-    return torch.sparse_coo_tensor(indices, normalized_values.to(embeddings.dtype), embeddings.size())
+    return torch.sparse_coo_tensor(
+        indices, normalized_values.to(embeddings.dtype), embeddings.size(), is_coalesced=True
+    )
 
 
 def _validate_truncate_dim(truncate_dim: int | None) -> int | None:
@@ -402,10 +404,11 @@ def to_scipy_coo(x: Tensor) -> coo_matrix:
 
     Returns:
         scipy.sparse.coo_matrix: A SciPy COO matrix with the same shape, indices and values as the input tensor.
+        Floating-point values with fewer than 32 bits are promoted to float32.
     """
     x = x.coalesce()
     indices = x.indices().cpu().numpy()
-    values = _tensor_to_numpy(x.values())
+    values = _convert_to_float_tensor(x.values().cpu()).numpy()
     return coo_matrix((values, (indices[0], indices[1])), shape=x.shape)
 
 

@@ -2160,6 +2160,34 @@ def test_anchor_exclusion_preserves_candidate_window(
         }
 
 
+def test_cross_encoder_batches_candidates_across_queries() -> None:
+    model = ControlledNegativeScoreModel()
+    queries = [str(i) for i in range(1400)]
+    model.embeddings.update(dict.fromkeys(queries, model.embeddings["q"]))
+    candidate_queries_per_call = []
+
+    def predict(pairs, *, batch_size, **kwargs):
+        assert batch_size == 8
+        candidate_queries_per_call.append(len({query for query, doc in pairs if doc != "p"}))
+        return torch.tensor([float(query) if doc == "n_far" else -1.0 for query, doc in pairs])
+
+    result = mine_hard_negatives(
+        dataset=Dataset.from_dict({"query": queries, "positive": ["p"] * len(queries)}),
+        model=model,
+        cross_encoder=SimpleNamespace(predict=predict),
+        corpus=["p", "n_more_similar", "n_far"],
+        range_max=1,
+        num_negatives=1,
+        batch_size=8,
+        output_scores=True,
+        verbose=False,
+    )
+
+    assert 1 < max(candidate_queries_per_call) < len(queries)
+    assert result["negative"] == ["n_far"] * len(queries)
+    assert result["scores"] == [[-1.0, float(query)] for query in queries]
+
+
 @pytest.mark.parametrize("output_scores", [False, True])
 @pytest.mark.parametrize("output_format", ["triplet", "n-tuple", "labeled-pair", "labeled-list"])
 def test_cross_encoder_rescores_without_score_filters(output_scores: bool, output_format: str) -> None:

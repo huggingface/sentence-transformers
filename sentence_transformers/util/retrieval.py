@@ -185,8 +185,8 @@ def semantic_search(
     It can be used for Information Retrieval / Semantic Search for corpora up to about 1 Million entries.
 
     Args:
-        query_embeddings (:class:`~torch.Tensor`): A 2 dimensional tensor with the query embeddings. Can be a sparse COO tensor.
-        corpus_embeddings (:class:`~torch.Tensor`): A 2 dimensional tensor with the corpus embeddings. Can be a sparse COO tensor.
+        query_embeddings (:class:`~torch.Tensor`): A single query vector or a matrix of query embeddings. Can be a sparse COO tensor.
+        corpus_embeddings (:class:`~torch.Tensor`): A matrix with one embedding per document. Can be a sparse COO tensor.
         query_chunk_size (int, optional): Process 100 queries simultaneously. Increasing that value increases the speed, but requires more memory. Defaults to 100.
         corpus_chunk_size (int, optional): Scans the corpus 500k entries at a time. Increasing that value increases the speed, but requires more memory. Defaults to 500000.
         top_k (int, optional): Retrieve top k matching entries. Defaults to 10.
@@ -202,8 +202,10 @@ def semantic_search(
     if len(query_embeddings) == 0:
         return []
 
-    if len(query_embeddings.shape) == 1:
+    if query_embeddings.ndim == 1:
         query_embeddings = query_embeddings.unsqueeze(0)
+    if corpus_embeddings.ndim == 1 and corpus_embeddings.numel():
+        corpus_embeddings = corpus_embeddings.unsqueeze(0)
 
     # Check that corpus and queries are on the same device
     if corpus_embeddings.device != query_embeddings.device:
@@ -295,9 +297,7 @@ def community_detection(
     if len(embeddings) == 0:
         return []
 
-    embeddings = _convert_to_tensor(embeddings)
-    if embeddings.ndim == 1:
-        embeddings = embeddings.unsqueeze(0)
+    embeddings = _convert_to_batch_tensor(embeddings)
 
     if len(embeddings) < min_community_size:
         return []

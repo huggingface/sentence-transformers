@@ -109,7 +109,7 @@ class EmbeddingSimilarityEvaluator(BaseEvaluator):
             raise ValueError("EmbeddingSimilarityEvaluator needs at least one sentence pair with a score.")
 
         self.main_similarity = SimilarityFunction(main_similarity) if main_similarity else None
-        self.similarity_fn_names = similarity_fn_names or []
+        self.similarity_fn_names = list(dict.fromkeys(similarity_fn_names or []))
         if self.main_similarity is not None and self.main_similarity.value not in self.similarity_fn_names:
             self.similarity_fn_names = [*self.similarity_fn_names, self.main_similarity.value]
 

@@ -97,7 +97,7 @@ class BinaryClassificationEvaluator(BaseEvaluator):
         self.sentences2 = sentences2
         self.labels = labels
         self.truncate_dim = truncate_dim
-        self.similarity_fn_names = similarity_fn_names or []
+        self.similarity_fn_names = list(dict.fromkeys(similarity_fn_names or []))
 
         fn_keys = list(self._get_similarity_functions().keys())
         if unknown_names := sorted(set(self.similarity_fn_names) - set(fn_keys)):

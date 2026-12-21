@@ -265,6 +265,25 @@ def _corpus(n_docs: int, precision: str, seed: int = 0) -> np.ndarray:
     return quantize_embeddings(embeddings, precision=precision, calibration_embeddings=CALIBRATION)
 
 
+@pytest.mark.parametrize(
+    "search",
+    [
+        pytest.param(semantic_search_faiss, marks=skip_without_faiss),
+        pytest.param(semantic_search_usearch, marks=skip_without_usearch),
+    ],
+)
+@pytest.mark.parametrize("precision", ["float32", "ubinary"])
+def test_semantic_search_single_embeddings(search, precision: str) -> None:
+    corpus = _corpus(1, precision)
+    kwargs = {"corpus_precision": precision, "rescore": precision == "ubinary"}
+    expected, _, index = search(QUERIES[:1], corpus, output_index=True, **kwargs)
+    actual, _ = search(QUERIES[0], corpus[0], **kwargs)
+    reused, _ = search(QUERIES[0], corpus_index=index, **kwargs)
+
+    assert actual == reused == expected
+    assert len(actual) == 1 and len(actual[0]) == 1
+
+
 @skip_without_faiss
 @pytest.mark.parametrize("corpus_precision", ["int8", "binary", "float16"])
 def test_semantic_search_faiss_rejects_unsupported_precision(corpus_precision: str) -> None:
@@ -486,6 +505,22 @@ def test_faiss_binary_search_scalar_rescoring(tmp_path, precision, reuse_index):
     )
     for row, scores in zip(hits, queries @ corpus.T):
         assert row == [{"corpus_id": int(i), "score": scores[i]} for i in np.argsort(-scores)]
+
+
+@skip_without_faiss
+def test_faiss_scalar_rescoring_single_embeddings():
+    kwargs = {
+        "corpus_precision": "ubinary",
+        "rescore_corpus_embeddings": _corpus(1, "int8"),
+        "calibration_embeddings": CALIBRATION,
+    }
+    corpus = _corpus(1, "ubinary")
+    expected, _, index = semantic_search_faiss(QUERIES[:1], corpus, output_index=True, **kwargs)
+    actual, _ = semantic_search_faiss(QUERIES[0], corpus[0], **kwargs)
+    reused, _ = semantic_search_faiss(QUERIES[0], corpus_index=index, **kwargs)
+
+    assert actual == reused == expected
+    assert len(actual) == 1 and len(actual[0]) == 1
 
 
 @skip_without_faiss

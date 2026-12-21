@@ -76,7 +76,12 @@ def test_move_tensors_to_device_preserves_nested_outputs(target_device):
 
 @pytest.mark.parametrize(
     ("dtype", "expected_dtype"),
-    [(torch.bfloat16, np.float32), (torch.float32, np.float32), (torch.float64, np.float64)],
+    [
+        (torch.float16, np.float32),
+        (torch.bfloat16, np.float32),
+        (torch.float32, np.float32),
+        (torch.float64, np.float64),
+    ],
 )
 def test_to_scipy_coo_preserves_sparse_values(dtype: torch.dtype, expected_dtype: type) -> None:
     tensor = torch.sparse_coo_tensor([[1, 0, 1], [0, 2, 0]], [0.5, 1.5, 0.25], (3, 4), dtype=dtype)
@@ -154,8 +159,9 @@ def test_normalize_sparse_embeddings_backward(dtype: torch.dtype) -> None:
     indices = torch.tensor([[0, 0, 2, 2, 3], [0, 1, 0, 1, 0]])
     values = torch.tensor([3.0, 4.0, -4.0, 3.0, 0.0], dtype=dtype, requires_grad=True)
     embeddings = torch.sparse_coo_tensor(indices, values, (4, 2))
-    normalized = normalize_embeddings(embeddings).coalesce()
+    normalized = normalize_embeddings(embeddings)
 
+    assert normalized.is_coalesced()
     torch.testing.assert_close(normalized.indices(), indices)
     torch.testing.assert_close(normalized.values(), torch.tensor([0.6, 0.8, -0.8, 0.6, 0.0], dtype=dtype))
     normalized.to_dense().sum().backward()
@@ -176,6 +182,7 @@ def test_normalize_embeddings_single_sparse_vector(values: list[float]) -> None:
     normalized = normalize_embeddings(embedding.to_sparse())
 
     assert normalized.is_sparse
+    assert normalized.is_coalesced()
     assert normalized.shape == embedding.shape
     torch.testing.assert_close(normalized.to_dense(), normalize_embeddings(embedding))
 

@@ -7,8 +7,6 @@
 """
 This example runs a BiLSTM after the word embedding lookup. The output of the BiLSTM is than pooled,
 for example with max-pooling (which gives a system like InferSent) or with mean-pooling.
-
-Note, you can also pass BERT embeddings to the BiLSTM.
 """
 
 import logging

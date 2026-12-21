@@ -74,7 +74,7 @@ class MultiVectorMatryoshkaLoss(nn.Module):
 
         References:
             - The concept was introduced in this paper: https://huggingface.co/papers/2205.13147
-            - Jina-ColBERT-v2 applied it to late-interaction models: https://huggingface.co/papers/2408.16829
+            - Jina-ColBERT-v2 applied it to late-interaction models: https://huggingface.co/papers/2408.16672
             - `Matryoshka Embeddings <../../../examples/sentence_transformer/training/matryoshka/README.html>`_
 
         Inputs:

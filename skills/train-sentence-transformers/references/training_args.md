@@ -17,7 +17,7 @@ args = SentenceTransformerTrainingArguments(
 
     # Duration
     num_train_epochs=1,
-    # max_steps=10_000,                    # alternative to epochs
+    # max_steps=10_000,  # alternative to epochs
 
     # Batch size
     per_device_train_batch_size=64,
@@ -26,31 +26,31 @@ args = SentenceTransformerTrainingArguments(
 
     # Optimizer
     learning_rate=2e-5,
-    warmup_steps=0.1,                      # transformers v5.2 deprecated `warmup_ratio`; pass the ratio as a float directly to `warmup_steps`
+    warmup_steps=0.1,  # Transformers v5.2 deprecated warmup_ratio
     lr_scheduler_type="linear",
     weight_decay=0.0,
 
     # Precision
-    bf16=True,                             # fp16=True on older GPUs (T4, V100)
+    bf16=True,  # fp16=True on older GPUs (T4, V100)
 
     # Sampler (bi-encoder + sparse-encoder)
     batch_sampler=BatchSamplers.NO_DUPLICATES,
 
     # Eval + checkpointing
     eval_strategy="steps",
-    eval_steps=0.1,                        # fraction: 10 evals/epoch, scales with dataset size
+    eval_steps=0.1,  # every 10% of the full run, rounded up to whole steps
     save_strategy="steps",
-    save_steps=0.1,                        # keep aligned with eval_steps for load_best_model_at_end
+    save_steps=0.1,  # save a checkpoint at every evaluation
     save_total_limit=2,
     load_best_model_at_end=True,
     metric_for_best_model="eval_NanoBEIR_mean_cosine_ndcg@10",
     greater_is_better=True,
 
     # Logging
-    logging_steps=0.01,                    # fraction: ~100 log lines/epoch
+    logging_steps=0.01,  # every 1% of the full run, rounded up to whole steps
     logging_first_step=True,
     run_name="my-model",
-    report_to="trackio",                   # or "wandb", "tensorboard", "mlflow", "none"
+    report_to="trackio",  # or "wandb", "tensorboard", "mlflow", "none"
 )
 ```
 
@@ -123,25 +123,32 @@ For multi-dataset training, the analogous `MultiDatasetBatchSamplers` class cont
 
 ## Evaluation and checkpointing
 
+Run the evaluator once before training to populate `primary_metric`, then use it to select the best checkpoint.
+
 ```python
-eval_strategy="steps",
-eval_steps=0.1,                        # evaluate every 10% of training
-save_strategy="steps",
-save_steps=0.1,                        # save at the same cadence (required for load_best_model_at_end)
-save_total_limit=2,
-load_best_model_at_end=True,
-metric_for_best_model="eval_<EvaluatorName>_<metric>",
-greater_is_better=True,
+evaluator(model)
+args = SentenceTransformerTrainingArguments(
+    eval_strategy="steps",
+    eval_steps=0.1,  # evaluate every 10% of training
+    save_strategy="steps",
+    save_steps=0.1,  # save a checkpoint at every evaluation
+    save_total_limit=2,
+    load_best_model_at_end=True,
+    metric_for_best_model=f"eval_{evaluator.primary_metric}",
+    greater_is_better=evaluator.greater_is_better,
+)
 ```
 
-**Prefer fractional values over absolute step counts.** `eval_steps=0.1` / `save_steps=0.1` / `logging_steps=0.01` are interpreted as fractions of total training steps (10 evals per epoch, 100 log lines per epoch) and auto-scale when the dataset size or epoch count changes. The HF Trainer converts a `float < 1` to `int(total_steps * fraction)` at init time, so the same config works whether you're training on 10k or 10M rows. No need to recompute absolute step counts each time.
+To minimize evaluation loss on a single `eval_dataset`, omit `metric_for_best_model` and `greater_is_better`.
+
+**Fractional intervals use the entire run.** For `eval_steps`, `save_steps`, and `logging_steps`, a fraction between 0 and 1 becomes `ceil(total_optimizer_steps * fraction)`. For example, if training spans 101 optimizer steps across three epochs, `eval_steps=0.1` schedules evaluation every 11 steps.
 
 Use an absolute integer (e.g. `eval_steps=500`) only when you have a specific reason: comparing runs at known step counts, or when `max_steps` is set to an unusual value that makes fractions awkward.
 
 Non-negotiable rules:
-1. `save_steps` must be a multiple of `eval_steps` (or equal) when `load_best_model_at_end=True`, so the best-eval checkpoint is actually on disk. Matching them is the simplest path (e.g. both at `0.1`).
-2. If `eval_strategy="steps"` and you don't pass `eval_dataset`, training hangs. Either provide an eval dataset or set `eval_strategy="no"`.
-3. `metric_for_best_model` must match the exact key the evaluator writes. The pattern is usually `f"eval_{evaluator.primary_metric}"`. Common values:
+1. With step-based saving and `load_best_model_at_end=True`, `save_steps` must be a multiple of `eval_steps`. **Use the same fraction for both** to save a checkpoint at every evaluation. The trainer rounds each interval up independently. In the 101-step example, `eval_steps=0.1` and `save_steps=0.2` become 11 and 21 steps, so the first save falls one step before the second evaluation.
+2. For scheduled evaluation, pass an `evaluator` for task metrics, an `eval_dataset` for evaluation loss, or both. If you have neither, set `eval_strategy="no"` and disable `load_best_model_at_end`.
+3. Choose a `metric_for_best_model` that the trainer reports during evaluation. Common values:
    - `NanoBEIREvaluator` (bi-encoder, cosine): `eval_NanoBEIR_mean_cosine_ndcg@10`
    - `SparseNanoBEIREvaluator` (sparse, dot): `eval_NanoBEIR_mean_dot_ndcg@10`
    - `CrossEncoderNanoBEIREvaluator` (rerank from BM25 top-100): `eval_NanoBEIR_R100_mean_ndcg@10`
@@ -180,7 +187,7 @@ State that persists across resumption: optimizer, scheduler, random seeds, train
 ## Logging
 
 ```python
-logging_steps=0.01,             # fraction: ~100 log lines per epoch (use an int for a fixed cadence)
+logging_steps=0.01,             # use an integer for a fixed interval in optimizer steps
 logging_first_step=True,        # log before any training; useful sanity check
 logging_dir=None,               # defaults to output_dir/runs
 report_to="trackio",            # or ["trackio", "tensorboard"] for multiple; "none" disables all
