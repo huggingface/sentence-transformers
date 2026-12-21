@@ -623,17 +623,22 @@ def mine_hard_negatives(
         else:
             pool = None
         try:
-            for idx, candidate_idx in tqdm(enumerate(indices), desc="Rescoring with CrossEncoder", total=len(indices)):
-                query = queries[idx]
-                candidate_passages = [corpus[_idx] for _idx in candidate_idx]
-                num_candidates = len(candidate_passages)
+            # Give predict() several batches to sort by length without building all query-candidate pairs at once.
+            queries_per_chunk = max(1, 4096 // candidate_count)
+            for start in tqdm(range(0, n_queries, queries_per_chunk), desc="Rescoring with CrossEncoder"):
+                end = start + queries_per_chunk
+                pairs = [
+                    (query, corpus[doc_idx])
+                    for query, row in zip(queries[start:end], indices[start:end].tolist())
+                    for doc_idx in row
+                ]
                 pred_scores = cross_encoder.predict(
-                    list(zip([query] * num_candidates, candidate_passages)),
+                    pairs,
                     batch_size=batch_size,
                     convert_to_tensor=True,
                     pool=pool,
                 ).to(device)
-                scores[idx] = pred_scores
+                scores[start:end] = pred_scores.reshape(-1, candidate_count)
             positive_scores = cross_encoder.predict(
                 list(zip(all_queries, positives)),
                 batch_size=batch_size,

@@ -2160,6 +2160,32 @@ def test_anchor_exclusion_preserves_candidate_window(
         }
 
 
+def test_cross_encoder_batches_candidates_across_queries() -> None:
+    model = ControlledNegativeScoreModel()
+    queries = ["q1", "q2", "q3"]
+    model.embeddings.update(dict.fromkeys(queries, model.embeddings["q"]))
+    best_negative = {"q1": "n_far", "q2": "n_more_similar", "q3": "n_far"}
+    cross_encoder = Mock()
+    cross_encoder.predict.side_effect = lambda pairs, **kwargs: torch.tensor(
+        [float(doc == best_negative[query]) for query, doc in pairs]
+    )
+    result = mine_hard_negatives(
+        dataset=Dataset.from_dict({"query": queries, "positive": ["p"] * 3}),
+        model=model,
+        cross_encoder=cross_encoder,
+        corpus=["p", "n_more_similar", "n_far"],
+        range_max=1,
+        num_negatives=1,
+        batch_size=8,
+        verbose=False,
+    )
+
+    # predict() can now sort all nine pairs by length before splitting them into inference batches.
+    assert [len(call.args[0]) for call in cross_encoder.predict.call_args_list] == [9, 3]
+    assert cross_encoder.predict.call_args_list[0].kwargs["batch_size"] == 8
+    assert result["negative"] == [best_negative[query] for query in queries]
+
+
 @pytest.mark.parametrize("output_scores", [False, True])
 @pytest.mark.parametrize("output_format", ["triplet", "n-tuple", "labeled-pair", "labeled-list"])
 def test_cross_encoder_rescores_without_score_filters(output_scores: bool, output_format: str) -> None:
