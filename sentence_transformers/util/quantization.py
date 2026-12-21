@@ -17,6 +17,14 @@ if TYPE_CHECKING:
     import usearch
 
 
+def _as_embedding_batch(embeddings: np.ndarray) -> np.ndarray:
+    if embeddings.ndim == 1 and embeddings.size:
+        return embeddings[None, :]
+    if embeddings.ndim != 2:
+        raise ValueError(f"Expected a nonempty vector or a matrix of embeddings, got shape {embeddings.shape}.")
+    return embeddings
+
+
 def semantic_search_faiss(
     query_embeddings: np.ndarray,
     corpus_embeddings: np.ndarray | None = None,
@@ -106,8 +114,9 @@ def semantic_search_faiss(
     if corpus_precision not in ["float32", "uint8", "ubinary"]:
         raise ValueError('corpus_precision must be "float32", "uint8", or "ubinary" for faiss')
 
-    # If corpus_index is not provided, create a new index
-    if corpus_index is None:
+    query_embeddings = _as_embedding_batch(query_embeddings)
+    if corpus_embeddings is not None:
+        corpus_embeddings = _as_embedding_batch(corpus_embeddings)
         if corpus_precision in ("float32", "uint8"):
             if exact:
                 corpus_index = faiss.IndexFlatIP(corpus_embeddings.shape[1])
@@ -285,8 +294,9 @@ def semantic_search_usearch(
     if corpus_precision not in ["float32", "int8", "ubinary", "binary"]:
         raise ValueError('corpus_precision must be "float32", "int8", "ubinary", or "binary" for usearch')
 
-    # If corpus_index is not provided, create a new index
-    if corpus_index is None:
+    query_embeddings = _as_embedding_batch(query_embeddings)
+    if corpus_embeddings is not None:
+        corpus_embeddings = _as_embedding_batch(corpus_embeddings)
         if corpus_precision == "float32":
             corpus_index = Index(
                 ndim=corpus_embeddings.shape[1],

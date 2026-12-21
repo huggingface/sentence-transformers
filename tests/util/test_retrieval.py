@@ -70,6 +70,13 @@ def test_semantic_search_input_formats(query_format: str, corpus_format: str) ->
         assert [hit["score"] for hit in hits] == pytest.approx([hit["score"] for hit in expected_hits])
 
 
+@pytest.mark.parametrize(
+    "embedding", [torch.tensor([0.0, 1.0]), torch.tensor([0.0, 1.0]).to_sparse(), np.array([0.0, 1.0])]
+)
+def test_semantic_search_single_document(embedding) -> None:
+    assert semantic_search(embedding, embedding, corpus_chunk_size=1) == [[{"corpus_id": 0, "score": 1.0}]]
+
+
 @pytest.mark.parametrize("corpus", [torch.empty(0), np.array([]), []])
 def test_semantic_search_empty_corpus(corpus) -> None:
     assert semantic_search(torch.ones(2, 16), corpus) == [[], []]
