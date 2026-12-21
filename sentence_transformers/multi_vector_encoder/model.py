@@ -8,13 +8,13 @@ from collections.abc import Callable, Sequence
 from copy import deepcopy
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, ClassVar, Literal, overload
+from typing import Any, ClassVar, Literal, overload
 
 import numpy as np
 import torch
 from torch import Tensor, nn
 from tqdm import trange
-from transformers import AddedToken
+from transformers import AddedToken, KernelConfig
 from transformers.utils import logging as transformers_logging
 from typing_extensions import TypeIs
 
@@ -31,14 +31,11 @@ from sentence_transformers.multi_vector_encoder.modules import (
 from sentence_transformers.multi_vector_encoder.modules.token_pooling import _normalize_token_embeddings
 from sentence_transformers.multi_vector_encoder.scoring.colbert import _MaxSimScorer
 from sentence_transformers.util import batch_to_device, load_file_path
-from sentence_transformers.util.kernels import _split_kernel_config
+from sentence_transformers.util.kernels import _validate_kernel_config
 from sentence_transformers.util.misc import _to_list, import_from_string
 from sentence_transformers.util.similarity import SimilarityFunction
 from sentence_transformers.util.tensor import _tensor_to_numpy, _unpad_token_embeddings, _validate_truncate_dim
 from sentence_transformers.util.tensor import normalize_embeddings as _normalize_embeddings
-
-if TYPE_CHECKING:
-    from transformers import KernelConfig
 
 logger = transformers_logging.get_logger(__name__)
 
@@ -117,8 +114,9 @@ class MultiVectorEncoder(BaseModel):
         similarity_fn_name (str or SimilarityFunction, optional): The name of the similarity function, either
             ``"maxsim"`` or ``"meanmaxsim"`` (MaxSim divided by the query's token count). Defaults to
             ``"maxsim"``.
-        use_kernels (bool, optional): Enable default backbone, MaxSim, and Ward pooling kernels supported by the device.
-            Requires the torch backend and compatible kernel dependencies. Defaults to False.
+        use_kernels (bool, optional): Enable backbone, MaxSim, and Ward pooling kernels on the torch backend.
+            By default (``None``), kernels are enabled with Transformers 5.25.0 or later when a compatible
+            version of ``kernels`` is installed. The fused MaxSim kernel can downcast float32 inputs for scoring.
         kernel_config (KernelConfig, optional): Override backbone, MaxSim, or Ward kernel mappings. Providing a
             configuration also enables kernels. ``STMaxSim`` and ``STMaxSimPairwise`` configure model
             similarity and default loss scoring. ``STWardClustering`` configures hierarchical token
@@ -195,7 +193,7 @@ class MultiVectorEncoder(BaseModel):
         model_kwargs: dict[str, Any] | None = None,
         processor_kwargs: dict[str, Any] | None = None,
         config_kwargs: dict[str, Any] | None = None,
-        use_kernels: bool = False,
+        use_kernels: bool | None = None,
         kernel_config: KernelConfig | None = None,
         model_card_data: MultiVectorEncoderModelCardData | None = None,
         backend: Literal["torch", "onnx", "openvino"] = "torch",
@@ -215,16 +213,22 @@ class MultiVectorEncoder(BaseModel):
         # ``_maybe_load_stanford_metadata`` (Stanford-NLP). Empty for native MVE saves.
         self._legacy = _LegacyStash()
 
-        similarity_kernel_config = None
+        backbone_config = maxsim_config = None
         self._token_pooling_kernel_config = None
-        backbone_kernel_config = kernel_config
         if kernel_config is not None:
-            self._token_pooling_kernel_config, backbone_kernel_config = _split_kernel_config(
-                kernel_config, {"STWardClustering"}
-            )
-            similarity_kernel_config, backbone_kernel_config = _split_kernel_config(
-                backbone_kernel_config, {"STMaxSim", "STMaxSimPairwise"}
-            )
+            _validate_kernel_config(kernel_config)
+            backbone_config = deepcopy(kernel_config)
+            mapping = backbone_config.kernel_mapping
+
+            def take(*targets: str) -> KernelConfig:
+                return KernelConfig(
+                    {name: mapping.pop(name) for name in targets if name in mapping},
+                    use_local_kernel=kernel_config.use_local_kernel,
+                    inherit_mapping=kernel_config.inherit_mapping,
+                )
+
+            maxsim_config = take("STMaxSim", "STMaxSimPairwise")
+            self._token_pooling_kernel_config = take("STWardClustering")
 
         super().__init__(
             model_name_or_path=model_name_or_path,
@@ -237,7 +241,7 @@ class MultiVectorEncoder(BaseModel):
             token=token,
             model_kwargs=model_kwargs,
             use_kernels=use_kernels,
-            kernel_config=backbone_kernel_config,
+            kernel_config=backbone_config,
             processor_kwargs=processor_kwargs,
             config_kwargs=config_kwargs,
             model_card_data=model_card_data,
@@ -253,10 +257,8 @@ class MultiVectorEncoder(BaseModel):
                 module._set_kernel_settings(self.use_kernels, self._token_pooling_kernel_config)
 
         if self.use_kernels:
-            from transformers import KernelConfig
-
             scorer = _MaxSimScorer(
-                similarity_kernel_config if similarity_kernel_config is not None else KernelConfig(),
+                maxsim_config if maxsim_config is not None else KernelConfig(),
                 length_normalize=self.similarity_fn_name == SimilarityFunction.MEAN_MAXSIM.value,
             )
             self._similarity = scorer
@@ -277,11 +279,18 @@ class MultiVectorEncoder(BaseModel):
                 )
 
     def __setattr__(self, name: str, value: Any) -> None:
+        if isinstance(value, HierarchicalTokenPooling) and hasattr(self, "use_kernels"):
+            value._set_kernel_settings(self.use_kernels, self._token_pooling_kernel_config)
         if name == "token_pooling":
             if value is not None and not isinstance(value, BaseTokenPooling):
                 raise ValueError("token_pooling must be a BaseTokenPooling module or None.")
             return super(nn.Module, self).__setattr__(name, value)
         return super().__setattr__(name, value)
+
+    def add_module(self, name: str, module: nn.Module | None) -> None:
+        super().add_module(name, module)
+        if isinstance(module, HierarchicalTokenPooling):
+            module._set_kernel_settings(self.use_kernels, self._token_pooling_kernel_config)
 
     def is_singular_input(self, inputs: Any) -> TypeIs[SingleInput]:
         """Check if the input is a single example rather than a batch. Redeclared with
