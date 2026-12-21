@@ -56,7 +56,12 @@ from sentence_transformers.base.sampler import (
     RoundRobinBatchSampler,
 )
 from sentence_transformers.base.training_args import BaseTrainingArguments, BatchSamplers, MultiDatasetBatchSamplers
-from sentence_transformers.util import fullname, is_datasets_available, is_training_available
+from sentence_transformers.util import (
+    check_version_requirements,
+    fullname,
+    is_datasets_available,
+    is_training_available,
+)
 from sentence_transformers.util.decorators import deprecated_kwargs
 from sentence_transformers.util.distributed import distributed_evaluation
 
@@ -1099,12 +1104,22 @@ class BaseTrainer(Trainer, ABC):
 
     def _load_from_checkpoint(self, checkpoint_path: str) -> None:
         model = getattr(self.model, "_orig_mod", self.model)
+        model_kwargs = None
+        if getattr(model.transformers_model, "_hf_peft_config_loaded", False):
+            adapter_name = model.active_adapters()[0]
+            if adapter_name != "default":
+                # Older versions silently discard saved weights (transformers#45428 and transformers#48595).
+                config = model.transformers_model.peft_config[adapter_name]
+                minimum = "5.18.0" if getattr(config, "modules_to_save", None) else "5.6.0"
+                check_version_requirements({"transformers": f">={minimum}"})
+                model_kwargs = {"adapter_name": adapter_name}
+
         # Our own checkpoint of the model being trained, so its module classes are already imported here,
         # yet a programmatically built model never carries trust_remote_code (#3801). Handing those classes
         # over leaves the backbone on the model's own flag, where stale remote code stays unused.
         module_classes = {fullname(module): type(module) for module in model.modules() if isinstance(module, Module)}
         loaded_model = model.__class__._load_with_module_classes(
-            checkpoint_path, module_classes, trust_remote_code=model.trust_remote_code
+            checkpoint_path, module_classes, trust_remote_code=model.trust_remote_code, model_kwargs=model_kwargs
         )
         model.load_state_dict(loaded_model.state_dict())
 

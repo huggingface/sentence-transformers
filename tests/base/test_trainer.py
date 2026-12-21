@@ -14,10 +14,13 @@ import torch
 import torch.distributed as dist
 import torch.multiprocessing as mp
 from huggingface_hub import HfApi
+from packaging.version import Version
 from tokenizers import Tokenizer
 from tokenizers.models import WordLevel
 from tokenizers.pre_tokenizers import Whitespace
 from transformers import TrainerCallback
+from transformers import __version__ as transformers_version
+from transformers.utils import is_peft_available
 
 from sentence_transformers import (
     CrossEncoderTrainer,
@@ -459,6 +462,36 @@ def test_load_from_checkpoint_preserves_compiled_model(
     assert torch.equal(weights, original)
     assert trainer.model is training_model
     assert next(trainer.model.parameters()) is weights
+
+
+@pytest.mark.skipif(not is_peft_available(), reason="PEFT must be available to test adapter checkpoints.")
+@pytest.mark.parametrize("modules_to_save, minimum", [(None, "5.6.0"), (["pooler"], "5.18.0")])
+@torch.no_grad()
+def test_load_from_checkpoint_named_adapter(
+    stsb_bert_tiny_model: SentenceTransformer, tmp_path: Path, modules_to_save: list[str] | None, minimum: str
+) -> None:
+    from peft import LoraConfig
+
+    model = stsb_bert_tiny_model
+    config = LoraConfig(target_modules=["query"], modules_to_save=modules_to_save)
+    model.add_adapter(config, adapter_name="retrieval")
+    args = SentenceTransformerTrainingArguments(output_dir=str(tmp_path), report_to=[])
+    trainer = SentenceTransformerTrainer(model=model, args=args)
+    weights = [param for param in model.parameters() if param.requires_grad]
+    assert weights
+    for param in weights:
+        param.fill_(0.25)
+    trainer.save_model()
+
+    if Version(transformers_version) < Version(minimum):
+        with pytest.raises(ImportError, match=f"transformers>={minimum}"):
+            trainer._load_from_checkpoint(str(tmp_path))
+        return
+
+    for param in weights:
+        param.zero_()
+    trainer._load_from_checkpoint(str(tmp_path))
+    assert all(torch.all(param == 0.25) for param in weights)
 
 
 def test_track_loss_components_detaches_the_accumulated_values() -> None:
