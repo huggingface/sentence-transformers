@@ -30,7 +30,7 @@ dataset_dict = full_dataset.train_test_split(test_size=1_000, seed=12)
 train_dataset = dataset_dict["train"]
 eval_dataset = dataset_dict["test"]
 # => Dataset({
-#     features: ['anchor', 'positive', 'negative],
+#     features: ['anchor', 'positive', 'negative'],
 #     num_rows: 99000
 # })
 
