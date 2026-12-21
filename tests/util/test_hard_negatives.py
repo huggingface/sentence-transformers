@@ -13,10 +13,13 @@ from unittest.mock import Mock
 
 import pytest
 import torch
+from tokenizers import Tokenizer
+from tokenizers.models import WordLevel
 from torch import Tensor
 
 from sentence_transformers import CrossEncoder
 from sentence_transformers.sentence_transformer.model import SentenceTransformer
+from sentence_transformers.sentence_transformer.modules import StaticEmbedding
 from sentence_transformers.util import cos_sim, mine_hard_negatives, pairwise_cos_sim
 
 pytest.importorskip("datasets", exc_type=ModuleNotFoundError)
@@ -939,6 +942,42 @@ def test_faiss_rejects_distance_metrics(dataset: Dataset, similarity_fn_name: st
     model = SimpleNamespace(similarity_fn_name=similarity_fn_name)
     with pytest.raises(ValueError, match=f"use_faiss=False.*{similarity_fn_name}"):
         mine_hard_negatives(dataset, model, use_faiss=True)
+
+
+@pytest.mark.parametrize(
+    ("similarity_fn_name", "use_faiss", "expected_negative", "expected_scores"),
+    [
+        ("cosine", False, "aligned", [1.0, 1.0]),
+        ("cosine", True, "aligned", [1.0, 1.0]),
+        ("dot", False, "near", [20.0, 12.0]),
+        ("dot", True, "near", [20.0, 12.0]),
+        ("euclidean", False, "near", [-1.0, -math.sqrt(2)]),
+        ("manhattan", False, "near", [-1.0, -2.0]),
+    ],
+)
+def test_mining_respects_similarity_fn(
+    similarity_fn_name: str, use_faiss: bool, expected_negative: str, expected_scores: list[float]
+) -> None:
+    if use_faiss:
+        pytest.importorskip("faiss")
+    tokenizer = Tokenizer(WordLevel({"query": 0, "positive": 1, "aligned": 2, "near": 3}))
+    weights = torch.tensor([[4.0, 0.0], [5.0, 0.0], [1.0, 0.0], [3.0, 1.0]])
+    model = SentenceTransformer(
+        modules=[StaticEmbedding(tokenizer, embedding_weights=weights)],
+        similarity_fn_name=similarity_fn_name,
+        device="cpu",
+    )
+    result = mine_hard_negatives(
+        dataset=Dataset.from_dict({"query": ["query"], "positive": ["positive"]}),
+        model=model,
+        corpus=["aligned", "near"],
+        num_negatives=1,
+        output_scores=True,
+        use_faiss=use_faiss,
+        verbose=False,
+    )
+    assert result[0]["negative"] == expected_negative
+    assert result[0]["scores"] == pytest.approx(expected_scores)
 
 
 def test_non_faiss_batched_search_matches_single_batch(

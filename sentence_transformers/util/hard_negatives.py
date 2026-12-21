@@ -489,6 +489,7 @@ def mine_hard_negatives(
 
     # Embed the corpus and the queries
     if corpus_embeddings is None or query_embeddings is None:
+        normalize_embeddings = model.similarity_fn_name == "cosine"
         if use_multi_process:
             pool = model.start_multi_process_pool(
                 target_devices=None if isinstance(use_multi_process, bool) else use_multi_process
@@ -501,7 +502,7 @@ def mine_hard_negatives(
                     corpus,
                     pool=pool,
                     batch_size=batch_size,
-                    normalize_embeddings=True,
+                    normalize_embeddings=normalize_embeddings,
                     convert_to_numpy=True,
                     show_progress_bar=True,
                     prompt_name=corpus_prompt_name,
@@ -512,7 +513,7 @@ def mine_hard_negatives(
                     queries,
                     pool=pool,
                     batch_size=batch_size,
-                    normalize_embeddings=True,
+                    normalize_embeddings=normalize_embeddings,
                     convert_to_numpy=True,
                     show_progress_bar=True,
                     prompt_name=query_prompt_name,
