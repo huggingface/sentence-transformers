@@ -1,6 +1,6 @@
 name: Label pull requests
 
-# The labeler runs when
+# Every push refreshes file-based labels. The model runs when
 # 1. anyone opens a PR, even as a draft.
 # 2. tomaarsen edits it, reopens it, marks it ready for review or runs the workflow manually.
 # 3. tomaarsen pushes after commenting in the PR discussion, or comments after
@@ -28,13 +28,13 @@ jobs:
     if: >-
       github.repository == 'huggingface/sentence-transformers' &&
       !github.event.repository.private &&
-      (github.event.action == 'opened' || github.actor == 'tomaarsen') &&
+      (github.event.action == 'opened' || github.event.action == 'synchronize' || github.actor == 'tomaarsen') &&
       (github.event_name == 'workflow_dispatch' ||
        github.event.pull_request.state == 'open' ||
        (github.event.issue.pull_request && github.event.issue.state == 'open'))
     concurrency:
       group: pr-labeler-${{ inputs.pr_number || github.event.pull_request.number || github.event.issue.number }}
-      # An unpaired push or comment could otherwise cancel the initial classification.
+      # A file-only update should not cancel an in-progress model run.
       cancel-in-progress: ${{ github.event_name != 'issue_comment' && github.event.action != 'synchronize' }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -52,7 +52,7 @@ jobs:
       - name: Classify PR
         env:
           GH_TOKEN: ${{ github.token }}
-          HF_TOKEN: ${{ secrets.PR_LABELER_HF_TOKEN }}
+          HF_TOKEN: ${{ (github.event.action == 'opened' || github.actor == 'tomaarsen') && secrets.PR_LABELER_HF_TOKEN || '' }}
           PR_NUMBER: ${{ inputs.pr_number || github.event.pull_request.number || github.event.issue.number }}
           PR_ACTION: ${{ github.event.action }}
           APPLY: >-
