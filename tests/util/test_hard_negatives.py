@@ -21,6 +21,7 @@ from sentence_transformers import CrossEncoder
 from sentence_transformers.sentence_transformer.model import SentenceTransformer
 from sentence_transformers.sentence_transformer.modules import StaticEmbedding
 from sentence_transformers.util import cos_sim, mine_hard_negatives, pairwise_cos_sim
+from sentence_transformers.util.hard_negatives import _quantile
 
 pytest.importorskip("datasets", exc_type=ModuleNotFoundError)
 
@@ -2285,3 +2286,16 @@ def test_corpus_input_types(corpus_type: str, monkeypatch: pytest.MonkeyPatch) -
         verbose=False,
     )
     assert result.to_dict() == {"query": ["q"], "positive": ["p"], "negative": ["n_more_similar"]}
+
+
+@pytest.mark.parametrize("dtype", [torch.float32, torch.bfloat16])
+@pytest.mark.parametrize("q", [0.25, 0.5, 0.75])
+def test_quantile_matches_torch(q: float, dtype: torch.dtype) -> None:
+    scores = torch.randn(1001, generator=torch.Generator().manual_seed(0), dtype=torch.float32).to(dtype)
+    assert _quantile(scores, q).item() == pytest.approx(torch.quantile(scores.float(), q).item(), abs=1e-6)
+
+
+def test_quantile_above_torch_limit() -> None:
+    """torch.quantile raises above 2**24 elements, which used to discard the mined dataset while printing statistics."""
+    scores = torch.arange(2**24 + 1, dtype=torch.float32)
+    assert [_quantile(scores, q).item() for q in (0.25, 0.5, 0.75)] == [2**22, 2**23, 3 * 2**22]

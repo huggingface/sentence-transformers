@@ -22,6 +22,11 @@ if TYPE_CHECKING:
     from sentence_transformers.sentence_transformer.model import SentenceTransformer
 
 
+def _quantile(scores: torch.Tensor, q: float) -> torch.Tensor:
+    # torch.quantile raises for inputs with more than 2**24 elements, which large mining runs exceed.
+    return torch.tensor(np.quantile(scores.float().cpu().numpy(), q))
+
+
 def mine_hard_negatives(
     dataset: Dataset,
     model: SentenceTransformer,
@@ -907,9 +912,9 @@ def mine_hard_negatives(
             ("median", torch.median),
             ("std", torch.std),
             ("min", lambda scores: torch.min(scores) if scores.numel() > 0 else float("inf")),
-            ("25%", lambda scores: torch.quantile(scores.float(), q=0.25) if scores.numel() > 0 else float("inf")),
-            ("50%", lambda scores: torch.quantile(scores.float(), q=0.5) if scores.numel() > 0 else float("inf")),
-            ("75%", lambda scores: torch.quantile(scores.float(), q=0.75) if scores.numel() > 0 else float("inf")),
+            ("25%", lambda scores: _quantile(scores, q=0.25) if scores.numel() > 0 else float("inf")),
+            ("50%", lambda scores: _quantile(scores, q=0.5) if scores.numel() > 0 else float("inf")),
+            ("75%", lambda scores: _quantile(scores, q=0.75) if scores.numel() > 0 else float("inf")),
             ("max", lambda scores: torch.max(scores) if scores.numel() > 0 else float("-inf")),
         ]:
             print(
