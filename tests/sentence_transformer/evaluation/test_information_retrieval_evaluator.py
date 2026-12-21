@@ -276,7 +276,12 @@ def test_metrics(test_data, mock_model, tmp_path: Path):
 
 def test_export_predictions_with_in_memory_media(mock_model, tmp_path: Path):
     image = torch.zeros(3, 16, 16)
-    queries = {"text": "car", "image": image, "mixed": {"text": "car", "image": [image, "car.png"]}}
+    queries = {
+        "text": "car",
+        "image": image,
+        "mixed": {"text": "car", "image": image},
+        "path": {"text": "car", "image": "car.png"},
+    }
     mock_model.encode_query = lambda inputs, **kwargs: mock_model.encode(["car"] * len(inputs))
     evaluator = InformationRetrievalEvaluator(
         queries=queries,
@@ -291,9 +296,10 @@ def test_export_predictions_with_in_memory_media(mock_model, tmp_path: Path):
         rows = {row["query_id"]: row for row in map(json.loads, predictions)}
     assert rows["text"]["query"] == "car"
     assert rows["image"]["query"] is None
-    assert rows["mixed"]["query"] == {"text": "car", "image": [None, "car.png"]}
+    assert rows["mixed"]["query"] is None
+    assert rows["path"]["query"] == queries["path"]
     assert all(row["results"][0]["corpus_id"] == "d1" for row in rows.values())
-    assert queries["mixed"]["image"][0] is image
+    assert queries["mixed"]["image"] is image
 
 
 @pytest.mark.parametrize("corpus_chunk_size", [1, 2, 3, 4, 6])

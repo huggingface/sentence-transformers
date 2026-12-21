@@ -21,17 +21,6 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 
-def _prediction_query(value: object) -> object:
-    """Keep the query structure and JSON metadata, but omit in-memory media from the rankings."""
-    if isinstance(value, dict):
-        return {key: _prediction_query(item) for key, item in value.items()}
-    if isinstance(value, (list, tuple)):
-        return [_prediction_query(item) for item in value]
-    if isinstance(value, (str, int, float, bool)):
-        return value
-    return None
-
-
 class InformationRetrievalEvaluator(BaseEvaluator):
     """
     This class evaluates an Information Retrieval (IR) setting.
@@ -64,8 +53,10 @@ class InformationRetrievalEvaluator(BaseEvaluator):
         corpus_prompt (str, optional): The prompt to be used when encoding the corpus. Defaults to None.
         corpus_prompt_name (str, optional): The name of the prompt to be used when encoding the corpus. Defaults to None.
         write_predictions (bool): Whether to write the predictions to a JSONL file. Defaults to False.
-            In-memory media in the query are written as ``null``. Query IDs, text, paths, and rankings are preserved.
-            This can be useful for downstream evaluation as it can be used as input to the :class:`~sentence_transformers.sparse_encoder.evaluation.ReciprocalRankFusionEvaluator` that accept precomputed predictions.
+            If the query cannot be serialized to JSON, the entire ``query`` field is ``null``.
+            Use ``query_id`` to look up the original query.
+            The rankings can be used for downstream evaluation with
+            :class:`~sentence_transformers.sparse_encoder.evaluation.ReciprocalRankFusionEvaluator`.
 
     Example:
         ::
@@ -387,26 +378,18 @@ class InformationRetrievalEvaluator(BaseEvaluator):
 
         if self.write_predictions and output_path is not None:
             os.makedirs(output_path, exist_ok=True)
-            for name in queries_result_list:
+            for name, rankings in queries_result_list.items():
                 base_filename = self.predictions_file.replace(".jsonl", f"_{name}.jsonl")
                 json_path = os.path.join(output_path, base_filename)
-                mode = "w"  # Always create a new file for each score function
-
-                with open(json_path, mode=mode, encoding="utf-8") as fOut:
-                    for query_itr in range(len(queries_result_list[name])):
-                        query_id = self.queries_ids[query_itr]
-                        results = queries_result_list[name][query_itr]
-
-                        # Sort results by descending score, breaking ties by ascending corpus_id
-                        results = sorted(results, key=lambda x: (-x["score"], x["corpus_id"]))
-
-                        prediction = {
-                            "query_id": query_id,
-                            "query": _prediction_query(self.queries[query_itr]),
-                            "results": results,
-                        }
-
-                        fOut.write(json.dumps(prediction) + "\n")
+                with open(json_path, "w", encoding="utf-8") as fOut:
+                    for query_id, query, results in zip(self.queries_ids, self.queries, rankings, strict=True):
+                        prediction = {"query_id": query_id, "query": query, "results": results}
+                        try:
+                            line = json.dumps(prediction)
+                        except TypeError:
+                            prediction["query"] = None
+                            line = json.dumps(prediction)
+                        fOut.write(line + "\n")
 
         logger.info(f"Queries: {len(self.queries)}")
         logger.info(f"Corpus: {len(self.corpus)}\n")
