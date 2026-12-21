@@ -138,7 +138,7 @@ def normalize_embeddings(embeddings: Tensor) -> Tensor:
 
     if embeddings.dim() == 1:
         normalized_values = torch.nn.functional.normalize(values, p=2, dim=0, eps=eps)
-        return torch.sparse_coo_tensor(indices, normalized_values, embeddings.size())
+        return torch.sparse_coo_tensor(indices, normalized_values, embeddings.size(), is_coalesced=True)
 
     if values.dtype in (torch.float16, torch.bfloat16):
         values = values.float()
@@ -150,7 +150,9 @@ def normalize_embeddings(embeddings: Tensor) -> Tensor:
     row_norms = torch.where(row_norms_sq > 0, row_norms_sq, 1.0).sqrt()
     normalized_values = values / row_norms.index_select(0, rows)
 
-    return torch.sparse_coo_tensor(indices, normalized_values.to(embeddings.dtype), embeddings.size())
+    return torch.sparse_coo_tensor(
+        indices, normalized_values.to(embeddings.dtype), embeddings.size(), is_coalesced=True
+    )
 
 
 def _validate_truncate_dim(truncate_dim: int | None) -> int | None:
