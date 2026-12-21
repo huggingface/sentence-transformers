@@ -2392,6 +2392,12 @@ class Transformer(InputModule):
                     model_kwargs.pop("code_revision", None)
             else:
                 model_cls = TRANSFORMER_TASK_TO_AUTO_MODEL[transformer_task]
+            if transformer_task == "sequence-classification" and "output_loading_info" not in model_kwargs:
+                model, loading_info = model_cls.from_pretrained(
+                    model_name_or_path, config=config, output_loading_info=True, **model_kwargs
+                )
+                self._has_untrained_head = bool(loading_info.get("missing_keys"))
+                return model
             return model_cls.from_pretrained(model_name_or_path, config=config, **model_kwargs)
         elif backend == "onnx":
             return load_onnx_model(

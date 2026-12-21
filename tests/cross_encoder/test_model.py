@@ -1681,3 +1681,17 @@ class TestKeepInFP32Modules:
         if offload:
             assert restored.model.classifier.weight.device.type == "meta"
             assert restored.model(**restored.preprocess(pairs)).logits.dtype == torch.bfloat16
+
+
+def test_predict_warns_on_untrained_head(caplog) -> None:
+    model = CrossEncoder.__new__(CrossEncoder)
+    torch.nn.Module.__init__(model)
+    transformer = torch.nn.Module()
+    transformer._has_untrained_head = True
+    model.add_module("0", transformer)
+    model.model_card_data = None
+    model.eval()
+
+    with caplog.at_level(logging.WARNING), pytest.raises(ValueError, match="batch_size"):
+        model.predict([("query", "document")], batch_size=0)
+    assert "newly initialized classification head" in caplog.text

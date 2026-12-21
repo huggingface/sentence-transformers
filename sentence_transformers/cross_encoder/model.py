@@ -622,6 +622,12 @@ class CrossEncoder(BaseModel, FitMixin):
                 scores = model.predict(sentences, pool=pool)
                 model.stop_multi_process_pool(pool)
         """
+        if not self.training and getattr(self[0], "_has_untrained_head", False):
+            logger.warning_once(
+                "This CrossEncoder was loaded with a newly initialized classification head and has not been trained. "
+                "Predictions and rankings will be meaningless until the model is fine-tuned."
+            )
+
         if show_progress_bar is None:
             show_progress_bar = (
                 logger.getEffectiveLevel() == logging.INFO or logger.getEffectiveLevel() == logging.DEBUG
