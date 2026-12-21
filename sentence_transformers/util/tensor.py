@@ -406,6 +406,9 @@ def to_scipy_coo(x: Tensor) -> coo_matrix:
     x = x.coalesce()
     indices = x.indices().cpu().numpy()
     values = _tensor_to_numpy(x.values())
+    if values.dtype == np.float16:
+        # NumPy supports float16, but SciPy sparse matrices do not.
+        values = values.astype(np.float32)
     return coo_matrix((values, (indices[0], indices[1])), shape=x.shape)
 
 

@@ -76,7 +76,12 @@ def test_move_tensors_to_device_preserves_nested_outputs(target_device):
 
 @pytest.mark.parametrize(
     ("dtype", "expected_dtype"),
-    [(torch.bfloat16, np.float32), (torch.float32, np.float32), (torch.float64, np.float64)],
+    [
+        (torch.float16, np.float32),
+        (torch.bfloat16, np.float32),
+        (torch.float32, np.float32),
+        (torch.float64, np.float64),
+    ],
 )
 def test_to_scipy_coo_preserves_sparse_values(dtype: torch.dtype, expected_dtype: type) -> None:
     tensor = torch.sparse_coo_tensor([[1, 0, 1], [0, 2, 0]], [0.5, 1.5, 0.25], (3, 4), dtype=dtype)
