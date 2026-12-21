@@ -66,6 +66,22 @@ class MultiVectorEncoderTrainer(BaseTrainer):
     data_collator_class = MultiVectorEncoderDataCollator
     training_args_class = MultiVectorEncoderTrainingArguments
 
+    def get_data_collator(
+        self,
+        model: MultiVectorEncoder,
+        args: MultiVectorEncoderTrainingArguments,
+        processing_class: PreTrainedTokenizerBase
+        | BaseImageProcessor
+        | FeatureExtractionMixin
+        | ProcessorMixin
+        | None = None,
+    ) -> MultiVectorEncoderDataCollator:
+        """Load the data collator, passing the model's ``prompts`` so columns without a prompt in
+        ``args.prompts`` fall back to the prompt used by ``encode_query`` / ``encode_document``."""
+        data_collator = super().get_data_collator(model=model, args=args, processing_class=processing_class)
+        data_collator.model_prompts = model.prompts
+        return data_collator
+
     @deprecated_kwargs(tokenizer="processing_class")
     def __init__(
         self,

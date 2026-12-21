@@ -71,7 +71,9 @@ class BaseDataCollator:
 
         return prompts
 
-    def _get_prompt_for_column(self, prompts: str | dict[str, str], column_name: str) -> str | None:
+    def _get_prompt_for_column(
+        self, prompts: str | dict[str, str] | None, column_name: str, task: str | None = None
+    ) -> str | None:
         """Get the prompt string for a specific column."""
         if isinstance(prompts, str):
             return prompts
@@ -131,7 +133,7 @@ class BaseDataCollator:
 
         for column_position, column_name in enumerate(column_names):
             task = self._get_task_for_column(column_name, column_position, router_mapping)
-            prompt = self._get_prompt_for_column(prompts, column_name)
+            prompt = self._get_prompt_for_column(prompts, column_name, task)
             inputs = [row[column_name] for row in features]
             max_length = self._get_max_length_for_task(task)
             # Only forward the override when set, so preprocess_fns without **kwargs keep working.

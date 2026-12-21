@@ -289,3 +289,149 @@ def test_collator_stamps_resolved_task_into_batch(mve_bert_tiny_model: MultiVect
 
     assert batch["answer_task"] == "document"
     assert batch["question_task"] == "query"
+
+
+def _training_and_inference_tokens(model: MultiVectorEncoder, trainer: MultiVectorEncoderTrainer, dataset, columns):
+    """Return, per column, the training tokens from the trainer's collator and the inference tokens."""
+    batch = next(iter(trainer.get_train_dataloader()))
+    to_tokens = model.tokenizer.convert_ids_to_tokens
+    result = {}
+    for column, task, prompt in columns:
+        inference = model.preprocess(list(dataset[column]), prompt=prompt, task=task)
+        result[column] = (
+            to_tokens(batch[f"{column}_input_ids"][0]),
+            to_tokens(inference["input_ids"][0]),
+        )
+    return result
+
+
+def test_trainer_falls_back_to_model_prompts(mve_bert_tiny_model: MultiVectorEncoder) -> None:
+    """Without args.prompts, training must prepend the same model.prompts that
+    encode_query / encode_document use at inference (#4657)."""
+    model = mve_bert_tiny_model
+    model.prompts = {"query": "[unused0] ", "document": "[unused1] "}
+    dataset = Dataset.from_dict(
+        {"query": ["what is the capital of france"], "answer": ["Paris is the capital of France."]}
+    )
+    trainer = MultiVectorEncoderTrainer(model=model, train_dataset=dataset)
+
+    tokens = _training_and_inference_tokens(
+        model,
+        trainer,
+        dataset,
+        [("query", "query", model.prompts["query"]), ("answer", "document", model.prompts["document"])],
+    )
+    for column, (training, inference) in tokens.items():
+        assert training == inference, f"{column}: training {training[:5]} != inference {inference[:5]}"
+
+
+def _spy_prompts(model):
+    seen = []
+    original = model.preprocess
+
+    def spy(inputs, prompt=None, task=None, **kwargs):
+        seen.append((task, prompt))
+        return original(inputs, prompt=prompt, task=task, **kwargs)
+
+    model.preprocess = spy
+    return seen
+
+
+PAIR = {"query": ["what is the capital of france"], "answer": ["Paris is the capital of France."]}
+MARKERS = {"query": "[unused0] ", "document": "[unused1] "}
+
+
+def _train_prompts(model, dataset, **args_kwargs):
+    seen = _spy_prompts(model)
+    args = MultiVectorEncoderTrainingArguments(output_dir=tempfile.mkdtemp(), report_to="none", **args_kwargs)
+    trainer = MultiVectorEncoderTrainer(model=model, args=args, train_dataset=dataset)
+    seen.clear()
+    next(iter(trainer.get_train_dataloader()))
+    return seen
+
+
+def _collate_prompts(model, rows, **args_kwargs):
+    seen = _spy_prompts(model)
+    args = MultiVectorEncoderTrainingArguments(output_dir=tempfile.mkdtemp(), report_to="none", **args_kwargs)
+    trainer = MultiVectorEncoderTrainer(model=model, args=args, train_dataset=Dataset.from_dict(PAIR))
+    seen.clear()
+    trainer.data_collator(rows)
+    return seen
+
+
+def test_trainer_model_prompts_with_explicit_args_prompts(mve_bert_tiny_model: MultiVectorEncoder) -> None:
+    model = mve_bert_tiny_model
+    model.prompts = dict(MARKERS)
+    dataset = Dataset.from_dict(PAIR)
+
+    # A string applies to every column and is not replaced by the model prompts.
+    assert _train_prompts(model, dataset, prompts="P: ") == [("query", "P: "), ("document", "P: ")]
+    # An empty string explicitly disables prompts for every column.
+    assert _train_prompts(model, dataset, prompts="") == [("query", ""), ("document", "")]
+    # A column mapping wins for the columns it names; unnamed columns fall back to the model prompts.
+    assert _train_prompts(model, dataset, prompts={"answer": "D: "}) == [
+        ("query", "[unused0] "),
+        ("document", "D: "),
+    ]
+    assert _train_prompts(model, dataset, prompts={"query": ""}) == [("query", ""), ("document", "[unused1] ")]
+    # An empty dict sets no prompt, so the model prompts apply.
+    assert _train_prompts(model, dataset, prompts={}) == [("query", "[unused0] "), ("document", "[unused1] ")]
+
+
+def test_trainer_without_model_prompts_unchanged(mve_bert_tiny_model: MultiVectorEncoder) -> None:
+    model = mve_bert_tiny_model
+    dataset = Dataset.from_dict(PAIR)
+    model.prompts = {"query": "", "document": ""}
+    assert _train_prompts(model, dataset) == [("query", ""), ("document", "")]
+    model.prompts = {}
+    assert _train_prompts(model, dataset) == [("query", None), ("document", None)]
+
+
+def test_trainer_model_prompts_follow_task_not_column_name(mve_bert_tiny_model: MultiVectorEncoder) -> None:
+    model = mve_bert_tiny_model
+    model.prompts = dict(MARKERS)
+    # First column is the query by position even though it is named "answer".
+    dataset = Dataset.from_dict({"answer": ["Capital of France?"], "question": ["Paris is the capital."]})
+    assert _train_prompts(model, dataset) == [("query", "[unused0] "), ("document", "[unused1] ")]
+    # router_mapping overrides the task, and the fallback follows the overridden task.
+    assert _train_prompts(model, dataset, router_mapping={"answer": "document", "question": "query"}) == [
+        ("document", "[unused1] "),
+        ("query", "[unused0] "),
+    ]
+    # Hard negatives (third column) are documents.
+    triplet = Dataset.from_dict({"anchor": ["q"], "positive": ["p"], "negative": ["n"]})
+    assert _train_prompts(model, triplet) == [
+        ("query", "[unused0] "),
+        ("document", "[unused1] "),
+        ("document", "[unused1] "),
+    ]
+
+
+def test_trainer_model_prompts_document_aliases(mve_bert_tiny_model: MultiVectorEncoder) -> None:
+    model = mve_bert_tiny_model
+    dataset = Dataset.from_dict(PAIR)
+    # encode_document uses the first available of "document" / "passage" / "corpus".
+    model.prompts = {"query": "Q: ", "corpus": "C: "}
+    assert _train_prompts(model, dataset) == [("query", "Q: "), ("document", "C: ")]
+    model.prompts = {"query": "Q: ", "passage": "P: ", "corpus": "C: "}
+    assert _train_prompts(model, dataset) == [("query", "Q: "), ("document", "P: ")]
+    # No query prompt: the query column gets none, like encode_query.
+    model.prompts = {"document": "D: "}
+    assert _train_prompts(model, dataset) == [("query", None), ("document", "D: ")]
+
+
+def test_trainer_model_prompts_per_dataset(mve_bert_tiny_model: MultiVectorEncoder) -> None:
+    model = mve_bert_tiny_model
+    model.prompts = dict(MARKERS)
+    row_a = {"query": "Capital of France?", "answer": "Paris.", "dataset_name": "a"}
+    row_b = {"query": "What is AI?", "answer": "Intelligent machines.", "dataset_name": "b"}
+
+    # Per-dataset column mapping: dataset "a" overrides the answer prompt, "b" is not listed.
+    prompts = {"a": {"answer": "A: "}}
+    assert _collate_prompts(model, [row_a], prompts=prompts) == [("query", "[unused0] "), ("document", "A: ")]
+    assert _collate_prompts(model, [row_b], prompts=prompts) == [
+        ("query", "[unused0] "),
+        ("document", "[unused1] "),
+    ]
+    # Per-dataset string prompt applies to every column of that dataset.
+    assert _collate_prompts(model, [row_a], prompts={"a": "S: "}) == [("query", "S: "), ("document", "S: ")]
