@@ -246,6 +246,31 @@ def test_ndcg_with_different_numbers_of_relevant_documents(mock_model):
     assert scores["cosine_ndcg@2"] == pytest.approx((1 / math.log2(3) + 1) / 3)
 
 
+def test_ndcg_only_with_empty_optional_cutoffs(mock_model, tmp_path: Path):
+    evaluator = InformationRetrievalEvaluator(
+        queries={"q": "car"},
+        corpus={"a": "car", "b": "car vehicle", "c": "fruit"},
+        relevant_docs={"q": {"b"}},
+        corpus_chunk_size=1,
+        ndcg_at_k=[1, 2],
+        accuracy_at_k=[],
+        precision_recall_at_k=[],
+        mrr_at_k=[],
+        map_at_k=[],
+    )
+    scores = evaluator(mock_model, output_path=str(tmp_path))
+
+    assert scores == {"cosine_ndcg@1": 0.0, "cosine_ndcg@2": pytest.approx(1 / math.log2(3))}
+    assert evaluator.primary_metric == "cosine_ndcg@2"
+    assert evaluator.csv_headers == ["epoch", "steps", "cosine-NDCG@1", "cosine-NDCG@2"]
+
+
+def test_requires_ndcg_cutoff_for_primary_metric(test_data, mock_model):
+    evaluator = InformationRetrievalEvaluator(*test_data, ndcg_at_k=[])
+    with pytest.raises(ValueError, match="ndcg_at_k"):
+        evaluator(mock_model)
+
+
 def test_repeated_cutoffs_preserve_scores_and_headers(test_data, mock_model):
     baseline = InformationRetrievalEvaluator(*test_data, accuracy_at_k=[3, 1], mrr_at_k=[1])
     repeated = InformationRetrievalEvaluator(*test_data, accuracy_at_k=[3, 1, 3], mrr_at_k=[1, 1])
