@@ -225,7 +225,7 @@ args = CrossEncoderTrainingArguments(
     },
     gradient_accumulation_steps=4,
     seed=seed,
-    warmup_ratio=0.1,
+    warmup_steps=0.1,
     learning_rate=5e-6,
     bf16=True,
     eval_strategy="steps",

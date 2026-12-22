@@ -79,7 +79,7 @@ args = SentenceTransformerTrainingArguments(
     gradient_accumulation_steps=2,  # Use GA to mimic a larger batch size, although the loss doesn't benefit from it
     learning_rate=2e-5,
     logging_steps=0.01,
-    warmup_ratio=0.03,
+    warmup_steps=0.03,
     prompts={  # Map training column names to model prompts
         "question": model.prompts["query"],
         "passage_text": model.prompts["document"],

@@ -88,7 +88,7 @@ def main():
         num_train_epochs=1,
         per_device_train_batch_size=global_batch_size,
         per_device_eval_batch_size=global_batch_size,
-        warmup_ratio=0.1,
+        warmup_steps=0.1,
         learning_rate=2e-6,
         bf16=True,  # Replace with fp16=True if your GPU lacks BF16 support
         batch_sampler=BatchSamplers.NO_DUPLICATES,  # MultipleNegativesRankingLoss benefits from no duplicate samples in a batch
