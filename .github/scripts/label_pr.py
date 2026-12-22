@@ -27,7 +27,6 @@ ENCODERS = {
     "sparse_encoder": "sparse",
     "multi_vector_encoder": "multi-vector",
 }
-ENCODER_FAMILIES = set(ENCODERS.values()) - {"base"}
 COMPONENTS = {
     "evaluation": "eval",
     "losses": "losses",
@@ -146,11 +145,8 @@ def file_labels(files):
         labels.add(min(components, key=lambda name: (-components[name], name)))
         return labels
 
-    encoders = Counter(ENCODERS[part] for part in parts if part in ENCODERS)
-    if ENCODER_FAMILIES <= encoders.keys():
-        labels.update({"base"} if "base" in encoders else ENCODER_FAMILIES)
-    else:
-        labels.update(sorted(encoders, key=lambda name: (-encoders[name], name))[:2])
+    encoders = {ENCODERS[part] for part in parts if part in ENCODERS}
+    labels.update({"base"} if encoders == set(ENCODERS.values()) else encoders)
     return labels
 
 
