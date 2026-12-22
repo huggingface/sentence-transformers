@@ -22,11 +22,6 @@ if TYPE_CHECKING:
     from sentence_transformers.sentence_transformer.model import SentenceTransformer
 
 
-def _quantile(scores: torch.Tensor, q: float) -> torch.Tensor:
-    # torch.quantile raises for inputs with more than 2**24 elements, which large mining runs exceed.
-    return torch.tensor(np.quantile(scores.float().cpu().numpy(), q))
-
-
 def mine_hard_negatives(
     dataset: Dataset,
     model: SentenceTransformer,
@@ -897,34 +892,22 @@ def mine_hard_negatives(
     # Report some statistics
     if verbose:
         row_format = "{:<6} {:>14} {:>14} {:>14}"
-        formatter = lambda value: f"{value.item():.4f}" if isinstance(value, torch.Tensor) else f"{value:,}"
         print(row_format.format("Metric", "Positive", "Negative", "Difference"))
-        print(
-            row_format.format(
-                "Count",
-                formatter(len(positive_scores)),
-                formatter(len(negative_scores)),
-                "",
-            )
-        )
-        for metric, function in [
-            ("mean", torch.mean),
-            ("median", torch.median),
-            ("std", torch.std),
-            ("min", lambda scores: torch.min(scores) if scores.numel() > 0 else float("inf")),
-            ("25%", lambda scores: _quantile(scores, q=0.25) if scores.numel() > 0 else float("inf")),
-            ("50%", lambda scores: _quantile(scores, q=0.5) if scores.numel() > 0 else float("inf")),
-            ("75%", lambda scores: _quantile(scores, q=0.75) if scores.numel() > 0 else float("inf")),
-            ("max", lambda scores: torch.max(scores) if scores.numel() > 0 else float("-inf")),
-        ]:
-            print(
-                row_format.format(
-                    metric.capitalize(),
-                    formatter(function(positive_scores)),
-                    formatter(function(negative_scores)),
-                    formatter(function(difference_scores)),
-                )
-            )
+        print(row_format.format("Count", f"{len(positive_scores):,}", f"{len(negative_scores):,}", ""))
+        columns = []
+        for scores in (positive_scores, negative_scores, difference_scores):
+            if scores.numel():
+                minimum, maximum = scores.min(), scores.max()
+                # torch.quantile is limited to 2**24 elements on older PyTorch versions and MPS.
+                quartiles = np.quantile(scores.float().cpu().numpy(), [0.25, 0.5, 0.75])
+            else:
+                minimum, maximum = float("inf"), float("-inf")
+                quartiles = [float("inf")] * 3
+            columns.append((scores.mean(), scores.median(), scores.std(), minimum, *quartiles, maximum))
+
+        metrics = ("Mean", "Median", "Std", "Min", "25%", "50%", "75%", "Max")
+        for metric, *values in zip(metrics, *columns):
+            print(row_format.format(metric, *(f"{value:.4f}" for value in values)))
 
         for param_name, param_value in [
             ("absolute_margin", absolute_margin),
