@@ -198,12 +198,10 @@ def test_csr_encode_does_not_update_dead_feature_stats(csr_bert_tiny_model: Spar
     )
 
 
-@pytest.mark.parametrize(("k", "k_aux"), [(4, 32), (32, 128)])
-def test_csr_4k_latents_contain_the_k_latents(k: int, k_aux: int) -> None:
-    # Masking the dead latents for the auxiliary loss must not leak into the 4k latents.
-    # 4 * k and k_aux may exceed the 64 latents, in which case every latent is kept.
+def test_csr_4k_latents_contain_the_k_latents() -> None:
+    # Masking the dead latents for the auxiliary loss must not leak into the 4k latents
     torch.manual_seed(0)
-    module = SparseAutoEncoder(input_dim=16, hidden_dim=64, k=k, k_aux=k_aux)
+    module = SparseAutoEncoder(input_dim=16, hidden_dim=64, k=4, k_aux=32)
     module.train()
 
     features = module({"sentence_embedding": torch.randn(8, 16)})
@@ -218,16 +216,20 @@ def test_csr_4k_latents_contain_the_k_latents(k: int, k_aux: int) -> None:
     )
 
 
-def test_csr_max_active_dims_above_hidden_dim_keeps_every_latent() -> None:
-    torch.manual_seed(0)
-    module = SparseAutoEncoder(input_dim=16, hidden_dim=64, k=4)
-    embeddings = torch.randn(8, 16)
+def test_csr_caps_top_k_at_hidden_dim() -> None:
+    module = SparseAutoEncoder(input_dim=3, hidden_dim=3, k=1, k_aux=4, dead_threshold=1)
+    torch.nn.init.eye_(module.encoder.weight)
+    module.stats_last_nonzero.fill_(1)
+    embeddings = torch.tensor([[3.0, 2.0, 1.0]])
+
+    features = module({"sentence_embedding": embeddings})
+    torch.testing.assert_close(features["sentence_embedding"], torch.tensor([[3.0, 0.0, 0.0]]))
+    torch.testing.assert_close(features["sentence_embedding_encoded_4k"], embeddings)
+    torch.testing.assert_close(features["auxiliary_embedding"], torch.tensor([[0.0, 2.0, 1.0]]))
 
     with torch.inference_mode():
-        every_latent = module({"sentence_embedding": embeddings}, max_active_dims=64)["sentence_embedding"]
-        above_hidden_dim = module({"sentence_embedding": embeddings}, max_active_dims=65)["sentence_embedding"]
-
-    assert torch.equal(above_hidden_dim, every_latent)
+        features = module({"sentence_embedding": embeddings}, max_active_dims=4)
+    torch.testing.assert_close(features["sentence_embedding"], embeddings)
 
 
 def test_csr_pickle_roundtrip() -> None:
