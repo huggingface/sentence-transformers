@@ -1286,6 +1286,33 @@ def test_trainer_same_dataset_under_multiple_names(stsb_bert_tiny_model: Sentenc
     assert dataset[0] == {"anchor": "A", "positive": "C"}
 
 
+@pytest.mark.parametrize("output_all_columns", [False, True])
+@pytest.mark.parametrize("use_transform", [False, True])
+def test_trainer_multi_dataset_keeps_column_selection(
+    stsb_bert_tiny_model: SentenceTransformer, tmp_path: Path, use_transform: bool, output_all_columns: bool
+) -> None:
+    model = stsb_bert_tiny_model
+    dataset = Dataset.from_dict({"anchor": ["a", "b"], "positive": ["c", "d"], "source": ["e", "f"]})
+    selection = {"columns": ["anchor", "positive"], "output_all_columns": output_all_columns}
+    if use_transform:
+        dataset = dataset.with_transform(
+            lambda batch: {column: [text.upper() for text in texts] for column, texts in batch.items()}, **selection
+        )
+    else:
+        dataset = dataset.with_format(**selection)
+
+    trainer = SentenceTransformerTrainer(
+        model=model,
+        args=SentenceTransformerTrainingArguments(output_dir=str(tmp_path), report_to="none"),
+        train_dataset={"main": dataset},
+        eval_dataset={"main": dataset},
+        loss={"main": MultipleNegativesRankingLoss(model)},
+    )
+
+    for split in (trainer.train_dataset, trainer.eval_dataset):
+        assert split["main"][0] == {**dataset[0], "dataset_name": "main"}
+
+
 @pytest.mark.parametrize("persistent_workers", [True, False])
 def test_trainer_get_eval_dataloader_with_persistent_workers(
     stsb_bert_tiny_model: SentenceTransformer,
