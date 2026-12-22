@@ -36,40 +36,6 @@ def _reciprocal_rank(y_true: list[int] | np.ndarray, y_score: list[float] | np.n
     return rr_score
 
 
-def _recall(
-    y_true: list[int] | np.ndarray,
-    y_score: list[float] | np.ndarray,
-    k: int,
-    num_positives: int | None = None,
-) -> float:
-    """Compute recall at k for one query, averaged over all orderings of tied scores.
-
-    Args:
-        y_true: Binary relevance labels for the retrieved documents.
-        y_score: Predicted scores for the retrieved documents. Higher scores rank first.
-        k: Only consider the top k documents.
-        num_positives: Total number of known relevant documents, including those not retrieved.
-            Defaults to the number of positives in y_true.
-
-    Returns:
-        The expected recall at k, or 0.0 if no relevant documents are retrieved or k is 0.
-    """
-    relevant = np.asarray(y_true, dtype=bool)
-    num_retrieved_positives = np.count_nonzero(relevant)
-    if num_retrieved_positives == 0 or k == 0:
-        return 0.0
-    scores = np.asarray(y_score)
-    num_positives = max(num_positives or 0, num_retrieved_positives)
-    if k >= scores.size:
-        return num_retrieved_positives / num_positives
-
-    # Documents tied at the cutoff share the remaining top k positions equally.
-    cutoff_score = np.sort(scores)[-k]
-    above, tied = scores > cutoff_score, scores == cutoff_score
-    tied_share = (k - np.count_nonzero(above)) / np.count_nonzero(tied)
-    return (np.count_nonzero(relevant & above) + tied_share * np.count_nonzero(relevant & tied)) / num_positives
-
-
 def _binary_ndcg(
     y_true: list[int] | np.ndarray,
     y_score: list[float] | np.ndarray,

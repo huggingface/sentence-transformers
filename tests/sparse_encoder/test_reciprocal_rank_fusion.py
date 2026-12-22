@@ -170,10 +170,27 @@ def test_zero_cutoff(documents: list[str]) -> None:
         assert results[f"{prefix}recall@0"] == 0.0
 
 
+@pytest.mark.parametrize("positive, expected", [([], 0.0), (["p1", "p2"], 0.5), (["p1", "p1"], 1.0)])
+def test_recall_counts_each_document_once(positive, expected):
+    samples = [{"query_id": "q", "query": "query", "positive": positive, "documents": ["p1", "p1"]}]
+    results = ReciprocalRankFusionEvaluator(samples, samples, at_k=2)()
+
+    for prefix in ("dense_", "sparse_", ""):
+        assert results[f"{prefix}recall@2"] == expected
+
+
+def test_recall_cutoff_splits_tie_after_shared_hit():
+    dense = {"query_id": "q", "query": "query", "positive": ["p1", "p2", "p3"], "documents": ["p1", "p2"]}
+    sparse = {**dense, "documents": ["p1", "n"]}
+    results = ReciprocalRankFusionEvaluator([dense], [sparse], at_k=2)()
+
+    assert results["recall@2"] == (1 + 0.5) / 3
+
+
 def test_csv_output_has_one_line_per_row(tmp_path):
     dense_samples, sparse_samples = _make_samples()
-    evaluator = ReciprocalRankFusionEvaluator(dense_samples=dense_samples, sparse_samples=sparse_samples, at_k=10)
-    results = evaluator(output_path=str(tmp_path), epoch=0, steps=1)
+    evaluator = ReciprocalRankFusionEvaluator(dense_samples[:1], sparse_samples[:1], at_k=1)
+    evaluator(output_path=str(tmp_path), epoch=0, steps=1)
     evaluator(output_path=str(tmp_path), epoch=1, steps=2)
 
     csv_path = tmp_path / evaluator.csv_file
@@ -182,8 +199,9 @@ def test_csv_output_has_one_line_per_row(tmp_path):
     assert rows[0] == evaluator.csv_headers
     assert [row[:2] for row in rows[1:]] == [["0", "1"], ["1", "2"]]
     row = dict(zip(rows[0], rows[1]))
-    for column_prefix, metric_prefix in (("Dense_", "dense_"), ("Sparse_", "sparse_"), ("Fusion_", "")):
-        assert float(row[f"{column_prefix}Recall@10"]) == results[f"{metric_prefix}recall@10"]
+    assert float(row["Dense_Recall@1"]) == 1.0
+    assert float(row["Sparse_Recall@1"]) == 0.0
+    assert float(row["Fusion_Recall@1"]) == 0.5
 
 
 def test_rrf_ties_preserve_dense_then_sparse_input_order(tmp_path):

@@ -10,7 +10,7 @@ from sklearn.metrics import average_precision_score
 from tqdm import tqdm
 
 from sentence_transformers.base.evaluation.evaluator import BaseEvaluator
-from sentence_transformers.util.metrics import _binary_ndcg, _recall, _reciprocal_rank
+from sentence_transformers.util.metrics import _binary_ndcg, _reciprocal_rank
 
 logger = logging.getLogger(__name__)
 
@@ -171,13 +171,14 @@ class ReciprocalRankFusionEvaluator(BaseEvaluator):
             positive = dense_sample["positive"]
             if isinstance(positive, str):
                 positive = [positive]
+            positive_set = set(positive)
 
             # Get documents from both retrievers
             dense_docs = dense_sample["documents"]
             sparse_docs = sparse_sample["documents"]
 
             # Calculate base metrics for dense retriever
-            dense_is_relevant = [int(sample in positive) for sample in dense_docs]
+            dense_is_relevant = [int(sample in positive_set) for sample in dense_docs]
 
             dense_pred_scores = np.arange(len(dense_docs), 0, -1)
             dense_mrr, dense_ndcg, dense_ap = self.compute_metrics(dense_is_relevant, dense_pred_scores, len(positive))
@@ -185,10 +186,10 @@ class ReciprocalRankFusionEvaluator(BaseEvaluator):
             dense_mrr_scores.append(dense_mrr)
             dense_ndcg_scores.append(dense_ndcg)
             dense_ap_scores.append(dense_ap)
-            dense_recall_scores.append(_recall(dense_is_relevant, dense_pred_scores, self.at_k, len(positive)))
+            dense_recall_scores.append(self._recall_at_k(dense_docs, positive_set))
 
             # Calculate base metrics for sparse retriever
-            sparse_is_relevant = [int(sample in positive) for sample in sparse_docs]
+            sparse_is_relevant = [int(sample in positive_set) for sample in sparse_docs]
 
             sparse_pred_scores = np.arange(len(sparse_docs), 0, -1)
             sparse_mrr, sparse_ndcg, sparse_ap = self.compute_metrics(
@@ -198,7 +199,7 @@ class ReciprocalRankFusionEvaluator(BaseEvaluator):
             sparse_mrr_scores.append(sparse_mrr)
             sparse_ndcg_scores.append(sparse_ndcg)
             sparse_ap_scores.append(sparse_ap)
-            sparse_recall_scores.append(_recall(sparse_is_relevant, sparse_pred_scores, self.at_k, len(positive)))
+            sparse_recall_scores.append(self._recall_at_k(sparse_docs, positive_set))
 
             # Create one-based rank maps for each retriever
             dense_ranks = {doc: rank for rank, doc in enumerate(dense_docs, start=1)}
@@ -221,7 +222,7 @@ class ReciprocalRankFusionEvaluator(BaseEvaluator):
             fused_docs = sorted(rrf_scores.keys(), key=lambda doc: rrf_scores[doc], reverse=True)
 
             # Create binary relevance list for evaluation
-            fusion_is_relevant = [int(sample in positive) for sample in fused_docs]
+            fusion_is_relevant = [int(sample in positive_set) for sample in fused_docs]
 
             num_queries += 1
             num_positives.append(len(positive))
@@ -234,7 +235,7 @@ class ReciprocalRankFusionEvaluator(BaseEvaluator):
             fusion_mrr_scores.append(fusion_mrr)
             fusion_ndcg_scores.append(fusion_ndcg)
             fusion_ap_scores.append(fusion_ap)
-            fusion_recall_scores.append(_recall(fusion_is_relevant, fusion_pred_scores, self.at_k, len(positive)))
+            fusion_recall_scores.append(self._recall_at_k(fused_docs, positive_set, fusion_pred_scores))
 
             # Store fused results for prediction file if requested
             if self.write_predictions:
@@ -282,24 +283,25 @@ class ReciprocalRankFusionEvaluator(BaseEvaluator):
         )
 
         # Display metrics with comparison
-        logger.info("=" * 77)
-        logger.info(
-            f"{'Metric':<9} | {'Dense':^8} | {'Sparse':^8} | {'Fusion':^8} | {'Gain vs Dense':^13} | {'Gain vs Sparse':^14} |"
+        width = len(f"Recall@{self.at_k}")
+        header = (
+            f"{'Metric':<{width}} | {'Dense':^8} | {'Sparse':^8} | {'Fusion':^8} | "
+            f"{'Gain vs Dense':^13} | {'Gain vs Sparse':^14} |"
         )
-        logger.info("-" * 77)
-        logger.info(
-            f"MAP       | {mean_dense_ap:>8.2%} | {mean_sparse_ap:>8.2%} | {mean_fusion_ap:>8.2%} | {mean_fusion_ap - mean_dense_ap:>+13.2%} | {mean_fusion_ap - mean_sparse_ap:>+14.2%} |"
-        )
-        logger.info(
-            f"MRR@{self.at_k:<5} | {mean_dense_mrr:>8.2%} | {mean_sparse_mrr:>8.2%} | {mean_fusion_mrr:>8.2%} | {mean_fusion_mrr - mean_dense_mrr:>+13.2%} | {mean_fusion_mrr - mean_sparse_mrr:>+14.2%} |"
-        )
-        logger.info(
-            f"NDCG@{self.at_k:<4} | {mean_dense_ndcg:>8.2%} | {mean_sparse_ndcg:>8.2%} | {mean_fusion_ndcg:>8.2%} | {mean_fusion_ndcg - mean_dense_ndcg:>+13.2%} | {mean_fusion_ndcg - mean_sparse_ndcg:>+14.2%} |"
-        )
-        logger.info(
-            f"Recall@{self.at_k:<2} | {mean_dense_recall:>8.2%} | {mean_sparse_recall:>8.2%} | {mean_fusion_recall:>8.2%} | {mean_fusion_recall - mean_dense_recall:>+13.2%} | {mean_fusion_recall - mean_sparse_recall:>+14.2%} |"
-        )
-        logger.info("=" * 77)
+        logger.info("=" * len(header))
+        logger.info(header)
+        logger.info("-" * len(header))
+        for label, dense, sparse, fusion in (
+            ("MAP", mean_dense_ap, mean_sparse_ap, mean_fusion_ap),
+            (f"MRR@{self.at_k}", mean_dense_mrr, mean_sparse_mrr, mean_fusion_mrr),
+            (f"NDCG@{self.at_k}", mean_dense_ndcg, mean_sparse_ndcg, mean_fusion_ndcg),
+            (f"Recall@{self.at_k}", mean_dense_recall, mean_sparse_recall, mean_fusion_recall),
+        ):
+            logger.info(
+                f"{label:<{width}} | {dense:>8.2%} | {sparse:>8.2%} | {fusion:>8.2%} | "
+                f"{fusion - dense:>+13.2%} | {fusion - sparse:>+14.2%} |"
+            )
+        logger.info("=" * len(header))
 
         # Write results to CSV if requested
         if output_path is not None:
@@ -338,6 +340,20 @@ class ReciprocalRankFusionEvaluator(BaseEvaluator):
         metrics = self.prefix_name_to_metrics(metrics, self.name)
 
         return metrics
+
+    def _recall_at_k(self, documents: list[str], positives: set[str], scores: list[float] | None = None) -> float:
+        """Count distinct positives in rank order, averaging over ties at the fusion cutoff."""
+        k = self.at_k
+        if not positives or k <= 0:
+            return 0.0
+        if scores is None or k >= len(scores) or scores[k - 1] != scores[k]:
+            return len(positives.intersection(documents[:k])) / len(positives)
+
+        start = scores.index(scores[k])
+        size = scores.count(scores[k])
+        hits = len(positives.intersection(documents[:start]))
+        tied_hits = len(positives.intersection(documents[start : start + size]))
+        return (hits + tied_hits * (k - start) / size) / len(positives)
 
     def compute_metrics(self, y_true, y_pred, num_positives: int | None = None):
         """Compute MRR, NDCG, and AP using all known positives for normalization."""
