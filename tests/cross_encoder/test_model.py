@@ -1328,13 +1328,14 @@ Judge whether the Document meets the requirements based on the Query and the Ins
     assert scores == pytest.approx(expected_scores, abs=1e-4)
 
 
-@pytest.mark.parametrize("tokens", [("yes", "no"), ("yes",), ("no",), ()])
-def test_default_logit_score_tokens(tmp_path: Path, tokens: tuple[str, ...]) -> None:
+@pytest.mark.parametrize("tokens", [("yes", "no"), ("yes",), ("no",), ()], ids=["both", "yes", "no", "neither"])
+@pytest.mark.parametrize("unk_token", ["[UNK]", None])
+def test_default_logit_score_tokens(tmp_path: Path, tokens: tuple[str, ...], unk_token: str | None) -> None:
     config = LlamaConfig(vocab_size=4, hidden_size=8, intermediate_size=16, num_hidden_layers=1, num_attention_heads=2)
     LlamaForCausalLM(config).save_pretrained(tmp_path)
     vocab = {token: i for i, token in enumerate([*tokens, "[UNK]", "[PAD]"])}
-    tokenizer = Tokenizer(WordLevel(vocab, unk_token="[UNK]"))
-    PreTrainedTokenizerFast(tokenizer_object=tokenizer, pad_token="[PAD]", unk_token="[UNK]").save_pretrained(tmp_path)
+    backend = Tokenizer(WordLevel(vocab, unk_token="[UNK]"))
+    PreTrainedTokenizerFast(tokenizer_object=backend, pad_token="[PAD]", unk_token=unk_token).save_pretrained(tmp_path)
 
     if len(tokens) < 2:
         with pytest.raises(ValueError, match="The tokenizer does not have 'yes' and/or 'no' tokens"):
