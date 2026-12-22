@@ -90,6 +90,7 @@ def test_missing_positives(documents: list[str], at_k: int) -> None:
         "map": 1 / (2 * positive_rank),
         f"mrr@{at_k}": 1 / positive_rank if positive_rank <= at_k else 0,
         f"ndcg@{at_k}": 1 / log2(positive_rank + 1) / ideal_dcg if positive_rank <= at_k else 0,
+        f"recall@{at_k}": 0.5 if positive_rank <= at_k else 0,
     }
     assert results == pytest.approx(
         {f"{prefix}{key}": value for prefix in ("dense_", "sparse_", "") for key, value in expected.items()}
@@ -108,6 +109,7 @@ def test_top_100_with_missing_positives() -> None:
         assert results[f"{prefix}map"] == pytest.approx(0.055)
         assert results[f"{prefix}mrr@10"] == 1.0
         assert results[f"{prefix}ndcg@10"] == pytest.approx(0.2200917663)
+        assert results[f"{prefix}recall@10"] == pytest.approx(1 / 20)
 
 
 @pytest.mark.parametrize("documents", [[], ["n1"], ["p1"]])
@@ -125,6 +127,9 @@ def test_complementary_retrievers() -> None:
     assert results["dense_map"] == pytest.approx(0.5)
     assert results["sparse_map"] == pytest.approx(0.5)
     assert results["map"] == pytest.approx(2 / 3)
+    assert results["dense_recall@10"] == pytest.approx(0.5)
+    assert results["sparse_recall@10"] == pytest.approx(0.5)
+    assert results["recall@10"] == 1.0
     assert results["mrr@10"] == 0.5
     assert results["ndcg@10"] == pytest.approx((1 / log2(3) + 0.5) / (1 + 1 / log2(3)))
 
@@ -150,6 +155,7 @@ def test_rrf_ties_average_metrics(swap_retrievers: bool, at_k: int) -> None:
 
     assert results[f"mrr@{at_k}"] == pytest.approx(0.5 if at_k == 1 else 0.75)
     assert results[f"ndcg@{at_k}"] == pytest.approx(0.5 if at_k == 1 else (1 + 1 / log2(3)) / 2)
+    assert results[f"recall@{at_k}"] == pytest.approx(0.5 if at_k == 1 else 1.0)
     assert results["map"] == pytest.approx(0.5)
 
 
@@ -161,12 +167,13 @@ def test_zero_cutoff(documents: list[str]) -> None:
         assert results[f"{prefix}map"] == pytest.approx(1 / (2 * len(documents)))
         assert results[f"{prefix}mrr@0"] == 0.0
         assert results[f"{prefix}ndcg@0"] == 0.0
+        assert results[f"{prefix}recall@0"] == 0.0
 
 
 def test_csv_output_has_one_line_per_row(tmp_path):
     dense_samples, sparse_samples = _make_samples()
     evaluator = ReciprocalRankFusionEvaluator(dense_samples=dense_samples, sparse_samples=sparse_samples, at_k=10)
-    evaluator(output_path=str(tmp_path), epoch=0, steps=1)
+    results = evaluator(output_path=str(tmp_path), epoch=0, steps=1)
     evaluator(output_path=str(tmp_path), epoch=1, steps=2)
 
     csv_path = tmp_path / evaluator.csv_file
@@ -174,6 +181,9 @@ def test_csv_output_has_one_line_per_row(tmp_path):
         rows = list(csv.reader(f))
     assert rows[0] == evaluator.csv_headers
     assert [row[:2] for row in rows[1:]] == [["0", "1"], ["1", "2"]]
+    row = dict(zip(rows[0], rows[1]))
+    for column_prefix, metric_prefix in (("Dense_", "dense_"), ("Sparse_", "sparse_"), ("Fusion_", "")):
+        assert float(row[f"{column_prefix}Recall@10"]) == results[f"{metric_prefix}recall@10"]
 
 
 def test_rrf_ties_preserve_dense_then_sparse_input_order(tmp_path):
