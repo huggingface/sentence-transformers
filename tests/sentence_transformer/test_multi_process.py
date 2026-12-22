@@ -1,8 +1,10 @@
 from __future__ import annotations
 
 import queue
-import time
+import subprocess
+import sys
 from concurrent.futures import ThreadPoolExecutor
+from textwrap import dedent
 from threading import Event
 from unittest.mock import Mock
 
@@ -11,7 +13,6 @@ import pytest
 import torch
 
 from sentence_transformers import SentenceTransformer
-from sentence_transformers.sentence_transformer.modules import BoW
 from tests.utils import CrashingModel
 
 # These tests fail if optimum.intel.openvino is imported, because openvinotoolkit/nncf
@@ -100,26 +101,17 @@ def test_multi_process_pool_cleans_up_after_startup_failure(
     output_queue.close.assert_called_once_with()
 
 
-def test_stop_multi_process_pool_lets_idle_workers_exit(monkeypatch) -> None:
-    # A terminated worker skips its exit handlers, so the resource tracker reports the semaphores it created
-    # (e.g. tqdm's lock) as leaked at shutdown. Idle workers should therefore exit on their own.
-    monkeypatch.setattr("sentence_transformers.base.model._POOL_SHUTDOWN_TIMEOUT", 60, raising=False)
-    # A model without parameters makes the worker start its own torch_shm_manager on macOS, which outlives it
-    model = SentenceTransformer(modules=[BoW(["apple", "pear"])], device="cpu")
-    pool = model.start_multi_process_pool(["cpu"])
-    np.testing.assert_array_equal(model.encode(["pear"], pool=pool), [[0.0, 1.0]])
+@pytest.mark.skipif(sys.platform == "win32", reason="Only POSIX tracks named semaphores")
+def test_multi_process_encode_does_not_leak_semaphores() -> None:
+    script = dedent("""
+        from sentence_transformers import SentenceTransformer
+        from sentence_transformers.sentence_transformer.modules import BoW
 
-    (process,) = pool["processes"]
-    exit_codes = []
-    close = process.close
-    process.close = lambda: (exit_codes.append(process.exitcode), close())
-    process.terminate = Mock(side_effect=process.terminate)
-    start = time.monotonic()
-    model.stop_multi_process_pool(pool)
-
-    assert time.monotonic() - start < 30
-    process.terminate.assert_not_called()
-    assert exit_codes == [0]
+        model = SentenceTransformer(modules=[BoW(["apple", "pear"])], device="cpu")
+        model.encode(["pear"], device=["cpu"])
+    """)
+    result = subprocess.run([sys.executable, "-c", script], capture_output=True, text=True, check=True, timeout=120)
+    assert "leaked semaphore" not in result.stderr, result.stderr
 
 
 @pytest.mark.parametrize("unpicklable", (False, True))

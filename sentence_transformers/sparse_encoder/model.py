@@ -8,7 +8,7 @@ from typing import TYPE_CHECKING, Any, ClassVar, Literal, overload
 import numpy as np
 import torch
 from torch import Tensor, nn
-from tqdm import trange
+from tqdm.autonotebook import tqdm
 from transformers import AutoConfig, PretrainedConfig
 from transformers.modeling_utils import PreTrainedModel
 from transformers.utils import logging as transformers_logging
@@ -799,7 +799,10 @@ class SparseEncoder(BaseModel):
             length_sorted_idx = self._interleave_sorted_indices(length_sorted_idx)
         inputs_sorted = [inputs[idx] for idx in length_sorted_idx]
 
-        for start_index in trange(0, len(inputs), batch_size, desc="Batches", disable=not show_progress_bar):
+        batch_starts = range(0, len(inputs_sorted), batch_size)
+        if show_progress_bar:
+            batch_starts = tqdm(batch_starts, desc="Batches")
+        for start_index in batch_starts:
             inputs_batch = inputs_sorted[start_index : start_index + batch_size]
             features = self.preprocess(inputs_batch, prompt=prompt, **kwargs)
             features = batch_to_device(features, device)

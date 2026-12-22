@@ -13,7 +13,7 @@ from typing import TYPE_CHECKING, Any, ClassVar, Literal, overload
 import numpy as np
 import torch
 from torch import Tensor, nn
-from tqdm import trange
+from tqdm.autonotebook import tqdm
 from transformers import AddedToken
 from transformers.utils import logging as transformers_logging
 from typing_extensions import TypeIs
@@ -978,8 +978,11 @@ class MultiVectorEncoder(BaseModel):
         length_sorted_idx = np.argsort([-self._input_length(sen) for sen in inputs])
         inputs_sorted = [inputs[idx] for idx in length_sorted_idx]
 
-        desc = f"Encoding {'queries' if is_query else 'documents'}"
-        for start_index in trange(0, len(inputs), batch_size, desc=desc, disable=not show_progress_bar):
+        batch_starts = range(0, len(inputs_sorted), batch_size)
+        if show_progress_bar:
+            desc = f"Encoding {'queries' if is_query else 'documents'}"
+            batch_starts = tqdm(batch_starts, desc=desc)
+        for start_index in batch_starts:
             inputs_batch = inputs_sorted[start_index : start_index + batch_size]
             features = self.preprocess(inputs_batch, prompt=prompt, task=task, **kwargs)
             features = batch_to_device(features, device)
