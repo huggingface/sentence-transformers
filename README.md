@@ -312,7 +312,7 @@ Don't hesitate to open an issue if something is broken (and it shouldn't be) or 
 
 ---
 
-This project was originally developed by the [Ubiquitous Knowledge Processing (UKP) Lab](https://www.ukp.tu-darmstadt.de/) at TU Darmstadt. We're grateful for their foundational work and continued contributions to the field.
+This project was originally developed by the [Ubiquitous Knowledge Processing (UKP) Lab](https://www.informatik.tu-darmstadt.de/ukp/) at TU Darmstadt. We're grateful for their foundational work and continued contributions to the field.
 
 > This repository contains experimental software and is published for the sole purpose of giving additional background details on the respective publication.
 
