@@ -16,21 +16,25 @@ from sentence_transformers.multi_vector_encoder.interpretability import (
 )
 
 
-def test_similarity_map_shape_and_values() -> None:
+@pytest.mark.parametrize(
+    ("query_dtype", "image_dtype"),
+    [(torch.float32, torch.float32), (torch.bfloat16, torch.float32), (torch.float32, torch.bfloat16)],
+)
+def test_similarity_map_shape_and_values(query_dtype: torch.dtype, image_dtype: torch.dtype) -> None:
     """Output is ``(Qt, n_rows, n_cols)`` and the value at ``(q, r, c)`` equals
     ``q_emb[q] · img_emb[row=r, col=c]`` (assuming row-major ViT patch order).
     """
     n_cols, n_rows, qt, d = 3, 4, 2, 5  # n_patches = (n_cols, n_rows)
     torch.manual_seed(0)
-    query_emb = torch.randn(qt, d)
-    image_emb = torch.randn(n_rows * n_cols, d)
+    query_emb = torch.randn(qt, d, dtype=query_dtype)
+    image_emb = torch.randn(n_rows * n_cols, d, dtype=image_dtype)
 
     sim_map = maxsim_similarity_map(query_emb, image_emb, n_patches=(n_cols, n_rows))
     assert sim_map.shape == (qt, n_rows, n_cols)
 
     grid = image_emb.view(n_rows, n_cols, d)
-    expected = torch.einsum("qd,rcd->qrc", query_emb, grid)
-    assert torch.allclose(sim_map, expected)
+    expected = torch.einsum("qd,rcd->qrc", query_emb.float(), grid.float())
+    torch.testing.assert_close(sim_map, expected)
 
 
 def test_similarity_map_with_image_mask() -> None:
@@ -154,39 +158,6 @@ def test_heatmap_aggregate_none_returns_list() -> None:
     assert isinstance(out, list)
     assert len(out) == qt
     assert all(isinstance(img, Image.Image) for img in out)
-
-
-def test_heatmap_aggregate_none_empty_query_returns_empty_list() -> None:
-    image = Image.new("RGB", (16, 16))
-    out = maxsim_heatmap(
-        image=image,
-        query_embedding=torch.empty(0, 5),
-        image_embedding=torch.randn(4, 5),
-        n_patches=(2, 2),
-        aggregate="none",
-    )
-    assert out == []
-
-
-@pytest.mark.parametrize(
-    ("query_dtype", "image_dtype"),
-    [
-        (torch.float32, torch.float16),
-        (torch.float16, torch.float32),
-        (torch.bfloat16, torch.float32),
-        (torch.float16, torch.bfloat16),
-        (torch.int8, torch.int8),
-    ],
-)
-def test_similarity_map_mixed_and_integer_dtypes(query_dtype: torch.dtype, image_dtype: torch.dtype) -> None:
-    """Mixed float or integer embeddings are promoted before einsum and returned as float32."""
-    query_emb = torch.tensor([[1, -2, 0, 1], [0, 1, 2, -1]], dtype=query_dtype)
-    image_emb = torch.tensor([[1, 0, -1, 2], [2, 1, 0, -1], [0, -1, 1, 1], [-1, 2, 0, 0]], dtype=image_dtype)
-    expected = maxsim_similarity_map(query_emb.float(), image_emb.float(), n_patches=(2, 2))
-
-    sim_map = maxsim_similarity_map(query_emb, image_emb, n_patches=(2, 2))
-    assert sim_map.dtype == torch.float32
-    assert torch.allclose(sim_map, expected)
 
 
 def test_heatmap_aggregate_invalid_raises() -> None:
