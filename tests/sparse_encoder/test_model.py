@@ -405,9 +405,11 @@ def test_max_active_dims_invalid(max_active_dims: int | float | str, from_config
         SparseEncoder(**kwargs)
 
 
-def test_detect_mlm():
-    model = SparseEncoder("distilbert/distilbert-base-uncased")
+def test_detect_mlm(caplog):
+    with caplog.at_level(logging.WARNING):
+        model = SparseEncoder("distilbert/distilbert-base-uncased")
 
+    assert "SpladePooling with max pooling" in caplog.text
     assert isinstance(model[0], Transformer)
     assert model[0].transformer_task == "fill-mask"
     assert isinstance(model[1], SpladePooling)

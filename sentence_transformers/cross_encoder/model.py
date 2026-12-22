@@ -326,11 +326,8 @@ class CrossEncoder(BaseModel, FitMixin):
             cache_dir=cache_folder,
             **config_kwargs,
         )
-        if (
-            hasattr(config, "architectures")
-            and config.architectures is not None
-            and config.architectures[0].endswith("ForCausalLM")
-        ):
+        architectures = getattr(config, "architectures", None) or []
+        if architectures and architectures[0].endswith("ForCausalLM"):
             transformer_model = Transformer(
                 model_name_or_path,
                 transformer_task="text-generation",
@@ -354,8 +351,8 @@ class CrossEncoder(BaseModel, FitMixin):
                 false_token_id=false_token_id,
             )
             logger.warning(
-                "Using LogitScore with 'yes'/'no' tokens for the new CrossEncoder model. "
-                "Check that these tokens and the input prompts match the checkpoint's reranking task."
+                f"Defaulting to LogitScore with 'yes' and 'no' tokens for {model_name_or_path}. "
+                "This may differ from how the model was trained."
             )
             return [transformer_model, post_processing], {}
 
@@ -369,10 +366,11 @@ class CrossEncoder(BaseModel, FitMixin):
             config_kwargs=config_kwargs,
             backend=self.backend,
         )
-        logger.warning(
-            "Using sequence classification for the new CrossEncoder model. A checkpoint without a trained "
-            "classification head needs fine-tuning before predict() or rank() can return meaningful scores."
-        )
+        if not any(arch.endswith("ForSequenceClassification") for arch in architectures):
+            logger.warning(
+                f"The classification head for {model_name_or_path} may be randomly initialized. "
+                "If so, finetune the CrossEncoder before inference."
+            )
         return [transformer_model], {}
 
     def _resolve_activation_fn(self, activation_fn_path: str) -> Callable | None:

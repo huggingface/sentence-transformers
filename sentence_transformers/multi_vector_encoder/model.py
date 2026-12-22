@@ -1384,8 +1384,8 @@ class MultiVectorEncoder(BaseModel):
                 module_output_name="token_embeddings",
             )
             logger.info(
-                f"Detected a transformers-native late-interaction retriever ({architectures[0]}): "
-                "the projection and normalisation live inside the model, so only a MultiVectorMask is added."
+                f"Using a MultiVectorMask as the only additional module because {architectures[0]} "
+                "already handles projection and normalization."
             )
             if not local_files_only:
                 self.model_card_data.set_base_model(model_name_or_path, revision=revision)
@@ -1414,9 +1414,7 @@ class MultiVectorEncoder(BaseModel):
                     token=token,
                 )
             )
-            logger.info(
-                "Detected a Stanford-NLP ColBERT checkpoint: loaded the inline projection weights and metadata."
-            )
+            logger.info("Loaded the inline projection weights from the Stanford-NLP ColBERT checkpoint.")
         else:
             hidden_size = transformer_model.get_embedding_dimension()
             modules.append(
@@ -1429,9 +1427,8 @@ class MultiVectorEncoder(BaseModel):
                 )
             )
             logger.warning(
-                f"No ColBERT checkpoint detected: added a randomly-initialised projection of "
-                f"({hidden_size}, 128). Training is required before this model is useful. "
-                "To customise the projection (e.g. a different output dim), pass `modules=...` instead."
+                f"Using a randomly initialized projection ({hidden_size}, 128) for {model_name_or_path}. "
+                "Training is required before inference."
             )
         # Stanford-NLP loads pre-seed ``_legacy.skiplist_words`` via ``mask_punctuation``. Bare HF stays ``None`` (empty).
         modules.append(MultiVectorMask(skiplist_words=self._legacy.skiplist_words))
@@ -1497,13 +1494,13 @@ class MultiVectorEncoder(BaseModel):
         )
         if metadata_path is None:
             logger.warning(
-                "No artifact.metadata file found for the Stanford-NLP ColBERT checkpoint: using default values."
+                f"Using default ColBERT settings for {model_name_or_path} because artifact.metadata is missing."
             )
             metadata = {}
         else:
             with open(metadata_path, encoding="utf8") as f:
                 metadata = json.load(f)
-            logger.info("Loaded configuration from the Stanford-NLP ColBERT artifact.metadata file.")
+            logger.info("Loaded the Stanford-NLP ColBERT configuration from artifact.metadata.")
 
         # Stanford-NLP ColBERT inserts these markers as token ids. Record them for special-token registration.
         self._legacy.prefixes = {
@@ -1588,7 +1585,7 @@ class MultiVectorEncoder(BaseModel):
         # sentence-level Dense head to token level, preserving the learned projection weights.
         for module in filtered:
             if isinstance(module, Dense) and module.module_input_name == "sentence_embedding":
-                logger.info("Redirecting the sentence-level Dense projection to token level.")
+                logger.info("Using the existing Dense projection for token embeddings.")
                 module.module_input_name = "token_embeddings"
                 module.module_output_name = "token_embeddings"
 
@@ -1611,9 +1608,8 @@ class MultiVectorEncoder(BaseModel):
                 )
             )
             logger.warning(
-                f"Appended a randomly-initialised projection ({hidden_size}, 128) to a SentenceTransformer "
-                "checkpoint. Training is required before this model is useful. To customise the projection "
-                "(e.g. a different output dim), pass `modules=...` instead."
+                f"Using a randomly initialized projection ({hidden_size}, 128) for {model_name_or_path}. "
+                "Training is required before inference."
             )
         # `prefixes` marks a PyLate save, which falls back to PyLate's punctuation default when no
         # explicit `skiplist_words` was stashed. Bare ST checkpoints stay empty.

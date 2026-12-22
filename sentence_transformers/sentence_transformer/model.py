@@ -1313,8 +1313,8 @@ class SentenceTransformer(BaseModel, FitMixin):
             pooling_mode = "lasttoken" if is_causal_lm else "mean"
             modules.append(Pooling(transformer_model.get_embedding_dimension(), pooling_mode))
             logger.warning(
-                f"Using {pooling_mode} pooling for the new SentenceTransformer model. "
-                "Check that this matches the pooling used when the checkpoint was trained."
+                f"Defaulting to {pooling_mode} pooling for {model_name_or_path}. "
+                "This may differ from how the model was trained."
             )
         if not local_files_only:
             self.model_card_data.set_base_model(model_name_or_path, revision=revision)
