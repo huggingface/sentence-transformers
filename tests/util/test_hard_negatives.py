@@ -1747,7 +1747,8 @@ def test_verbose_mode(
         range_max=3,  # Small range to keep test fast
         verbose=True,  # Enable verbose output
     )
-    assert capsys.readouterr().out != ""
+    output = capsys.readouterr().out
+    assert all(label in output for label in ("25%", "50%", "75%"))
 
     # Verify we still get valid results
     assert "query" in result.column_names
