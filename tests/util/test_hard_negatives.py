@@ -1267,9 +1267,7 @@ def test_faiss_corpus_smaller_than_k_with_cross_encoder(
 ) -> None:
     """The FAISS -1 padding must stay disqualified after the CrossEncoder rescoring.
 
-    The rescoring assigns a fresh score to every candidate, so disqualifying the padding at search time
-    is not enough: the padded slots get a genuine score back and can be mined as negatives. A negative
-    ``absolute_margin`` keeps the margin filter from incidentally removing them.
+    A negative ``absolute_margin`` keeps the margin filter from incidentally removing padded slots.
     """
     model = static_retrieval_mrl_en_v1_model
     corpus = passages[:4]
@@ -1379,14 +1377,14 @@ def test_multi_process_pool_cleanup(failure: str | None) -> None:
     model.similarity.side_effect = cos_sim
     model.similarity_pairwise.side_effect = pairwise_cos_sim
     cross_encoder = Mock(spec=CrossEncoder)
-    cross_encoder.predict.side_effect = [torch.tensor([0.9, 0.1, 0.1]), torch.tensor([0.9])]
+    cross_encoder.predict.side_effect = [torch.tensor([0.9, 0.1]), torch.tensor([0.9])]
     error = RuntimeError("simulated inference failure")
     if failure in ("encode_document", "encode_query"):
         getattr(model, failure).side_effect = error
     elif failure == "candidates":
         cross_encoder.predict.side_effect = error
     elif failure == "positives":
-        cross_encoder.predict.side_effect = [torch.tensor([0.9, 0.1, 0.1]), error]
+        cross_encoder.predict.side_effect = [torch.tensor([0.9, 0.1]), error]
 
     kwargs = dict(
         dataset=dataset,
@@ -2199,7 +2197,10 @@ def test_anchor_exclusion_preserves_candidate_window(
         }
 
 
-def test_cross_encoder_batches_candidates_across_queries() -> None:
+@pytest.mark.parametrize("use_faiss", [False, True])
+def test_cross_encoder_batches_candidates_across_queries(use_faiss: bool) -> None:
+    if use_faiss:
+        pytest.importorskip("faiss")
     model = ControlledNegativeScoreModel()
     queries = [str(i) for i in range(1400)]
     model.embeddings.update(dict.fromkeys(queries, model.embeddings["q"]))
@@ -2207,6 +2208,7 @@ def test_cross_encoder_batches_candidates_across_queries() -> None:
 
     def predict(pairs, *, batch_size, **kwargs):
         assert batch_size == 8
+        assert len(pairs) == len(set(pairs))
         candidate_queries_per_call.append(len({query for query, doc in pairs if doc != "p"}))
         return torch.tensor([float(query) if doc == "n_far" else -1.0 for query, doc in pairs])
 
@@ -2215,8 +2217,9 @@ def test_cross_encoder_batches_candidates_across_queries() -> None:
         model=model,
         cross_encoder=SimpleNamespace(predict=predict),
         corpus=["p", "n_more_similar", "n_far"],
-        range_max=1,
+        range_max=2,
         num_negatives=1,
+        use_faiss=use_faiss,
         batch_size=8,
         output_scores=True,
         verbose=False,
