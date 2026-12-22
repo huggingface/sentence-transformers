@@ -628,6 +628,16 @@ def test_encode_quantization(
             assert isinstance(embeddings, list)
 
 
+@pytest.mark.parametrize("precision", ["binary", "ubinary", "int8", "uint8"])
+def test_encode_quantization_across_batches(stsb_bert_tiny_model: SentenceTransformer, precision: str) -> None:
+    # Length sorting changes the order, the last batch is short, and the final byte needs padding.
+    sentences = ["Short.", "The longest sentence in this batch.", "Two words.", "Another example here.", "Hi!"]
+    kwargs = dict(batch_size=2, truncate_dim=13, normalize_embeddings=True)
+    model = stsb_bert_tiny_model
+    expected = util.quantize_embeddings(model.encode(sentences, **kwargs), precision=precision)
+    np.testing.assert_array_equal(model.encode(sentences, precision=precision, **kwargs), expected)
+
+
 @pytest.mark.parametrize("sentences", ("Single sentence", ["One sentence", "Another sentence"]))
 @pytest.mark.parametrize("convert_to_tensor", [True, False])
 @pytest.mark.parametrize("convert_to_numpy", [True, False])

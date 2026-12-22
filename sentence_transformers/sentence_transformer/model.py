@@ -902,6 +902,11 @@ class SentenceTransformer(BaseModel, FitMixin):
             truncate_dim=truncate_dim,
             **kwargs,
         )
+        # Binary codes are independent per row. Scalar quantization needs ranges from the whole corpus.
+        pack_batches = output_value == "sentence_embedding" and precision in ("binary", "ubinary")
+        if pack_batches:
+            inference_kwargs.update(precision=precision, save_to_cpu=True)
+
         use_multi_process = pool is not None or (isinstance(device, list) and len(device) > 0)
         if use_multi_process:
             all_embeddings = self._multi_process(
@@ -912,7 +917,7 @@ class SentenceTransformer(BaseModel, FitMixin):
         else:
             all_embeddings = self._inference(inputs, device=device, **inference_kwargs)
 
-        if len(all_embeddings) and precision and precision != "float32":
+        if not pack_batches and len(all_embeddings) and precision and precision != "float32":
             all_embeddings = quantize_embeddings(all_embeddings, precision=precision)
 
         if convert_to_tensor:
@@ -947,6 +952,7 @@ class SentenceTransformer(BaseModel, FitMixin):
         save_to_cpu: bool,
         normalize_embeddings: bool,
         truncate_dim: int | None,
+        precision: Literal["binary", "ubinary"] | None = None,
         device: str | torch.device | None = None,
         **kwargs,
     ) -> list[Tensor] | Tensor | list[dict[str, Any]]:
@@ -963,6 +969,7 @@ class SentenceTransformer(BaseModel, FitMixin):
         self.eval()
 
         all_embeddings = []
+        packed_embeddings = None
         length_sorted_idx = np.argsort([-self._input_length(sen) for sen in inputs])
         if self._can_flatten_inputs():
             length_sorted_idx = self._interleave_sorted_indices(length_sorted_idx)
@@ -1003,8 +1010,18 @@ class SentenceTransformer(BaseModel, FitMixin):
                     embeddings = _normalize_embeddings(embeddings)
                 if save_to_cpu:
                     embeddings = embeddings.cpu()
+                if precision is not None:
+                    # Write each packed batch in input order so we never retain the full float matrix.
+                    packed = quantize_embeddings(embeddings, precision=precision)
+                    if packed_embeddings is None:
+                        packed_embeddings = np.empty((len(inputs), *packed.shape[1:]), dtype=packed.dtype)
+                    packed_embeddings[length_sorted_idx[start_index : start_index + batch_size]] = packed
+                    continue
 
             all_embeddings.extend(embeddings)
+
+        if packed_embeddings is not None:
+            return torch.from_numpy(packed_embeddings)
 
         all_embeddings = [all_embeddings[idx] for idx in np.argsort(length_sorted_idx)]
 
