@@ -623,13 +623,15 @@ def mine_hard_negatives(
         else:
             pool = None
         try:
+            # Both search paths pad short rows with -1, which would repeatedly score corpus[-1].
+            rescore_count = min(candidate_count, len(corpus))
             # Let predict() sort pairs by length across queries without materializing all pairs at once.
-            queries_per_chunk = max(1, 4096 // candidate_count)
+            queries_per_chunk = max(1, 4096 // rescore_count)
             for start in trange(0, n_queries, queries_per_chunk, desc="Rescoring with CrossEncoder"):
                 row_slice = slice(start, start + queries_per_chunk)
                 pairs = [
                     (query, corpus[doc_idx])
-                    for query, row in zip(queries[row_slice], indices[row_slice].tolist())
+                    for query, row in zip(queries[row_slice], indices[row_slice, :rescore_count].tolist())
                     for doc_idx in row
                 ]
                 pred_scores = cross_encoder.predict(
@@ -638,7 +640,7 @@ def mine_hard_negatives(
                     convert_to_tensor=True,
                     pool=pool,
                 ).to(device)
-                scores[row_slice] = pred_scores.reshape(-1, candidate_count)
+                scores[row_slice, :rescore_count] = pred_scores.reshape(-1, rescore_count)
             positive_scores = cross_encoder.predict(
                 list(zip(all_queries, positives)),
                 batch_size=batch_size,
@@ -649,9 +651,7 @@ def mine_hard_negatives(
             if use_multi_process:
                 cross_encoder.stop_multi_process_pool(pool)
 
-    # Both branches pad short result sets with index -1, which would otherwise resolve to the last
-    # corpus entry. Applied after the CrossEncoder rescoring, as that overwrites the score of every
-    # candidate.
+    # Exclude padding from the final ranking, including FAISS's finite placeholder scores.
     scores[indices == -1] = -float("inf")
 
     query_corpus_indices = torch.tensor(query_corpus_indices, device=device)

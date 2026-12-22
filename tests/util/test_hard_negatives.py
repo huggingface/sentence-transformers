@@ -1267,9 +1267,7 @@ def test_faiss_corpus_smaller_than_k_with_cross_encoder(
 ) -> None:
     """The FAISS -1 padding must stay disqualified after the CrossEncoder rescoring.
 
-    The rescoring assigns a fresh score to every candidate, so disqualifying the padding at search time
-    is not enough: the padded slots get a genuine score back and can be mined as negatives. A negative
-    ``absolute_margin`` keeps the margin filter from incidentally removing them.
+    A negative ``absolute_margin`` keeps the margin filter from incidentally removing padded slots.
     """
     model = static_retrieval_mrl_en_v1_model
     corpus = passages[:4]
@@ -1379,14 +1377,14 @@ def test_multi_process_pool_cleanup(failure: str | None) -> None:
     model.similarity.side_effect = cos_sim
     model.similarity_pairwise.side_effect = pairwise_cos_sim
     cross_encoder = Mock(spec=CrossEncoder)
-    cross_encoder.predict.side_effect = [torch.tensor([0.9, 0.1, 0.1]), torch.tensor([0.9])]
+    cross_encoder.predict.side_effect = [torch.tensor([0.9, 0.1]), torch.tensor([0.9])]
     error = RuntimeError("simulated inference failure")
     if failure in ("encode_document", "encode_query"):
         getattr(model, failure).side_effect = error
     elif failure == "candidates":
         cross_encoder.predict.side_effect = error
     elif failure == "positives":
-        cross_encoder.predict.side_effect = [torch.tensor([0.9, 0.1, 0.1]), error]
+        cross_encoder.predict.side_effect = [torch.tensor([0.9, 0.1]), error]
 
     kwargs = dict(
         dataset=dataset,
@@ -2197,6 +2195,34 @@ def test_anchor_exclusion_preserves_candidate_window(
             "negative_2": ["n2"],
             "negative_3": ["n3"],
         }
+
+
+@pytest.mark.parametrize("use_faiss", [False, True])
+def test_cross_encoder_skips_padded_candidates(use_faiss: bool) -> None:
+    if use_faiss:
+        pytest.importorskip("faiss")
+    corpus = ["p", "n_more_similar", "n_far"]
+    teacher_scores = {"p": 0.9, "n_more_similar": 0.1, "n_far": 0.8}
+    scored = []
+
+    def predict(pairs, **kwargs):
+        scored.extend(pairs)
+        return torch.tensor([teacher_scores[doc] for _, doc in pairs])
+
+    result = mine_hard_negatives(
+        dataset=Dataset.from_dict({"query": ["q"], "positive": ["p"]}),
+        model=ControlledNegativeScoreModel(),
+        cross_encoder=SimpleNamespace(predict=predict),
+        corpus=corpus,
+        range_max=10,
+        num_negatives=2,
+        use_faiss=use_faiss,
+        verbose=False,
+    )
+
+    # The positive is also scored separately for the margin filters.
+    assert sorted(scored) == sorted(("q", doc) for doc in [*corpus, "p"])
+    assert result["negative"] == ["n_far", "n_more_similar"]
 
 
 def test_cross_encoder_batches_candidates_across_queries() -> None:
