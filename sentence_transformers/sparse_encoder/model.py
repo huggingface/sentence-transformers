@@ -1072,14 +1072,14 @@ class SparseEncoder(BaseModel):
                 config_kwargs=config_kwargs,
                 backend=self.backend,
             )
-            logger.info("Detected MLM architecture, using SpladePooling")
             pooling_model = SpladePooling(pooling_strategy="max")
             modules = [transformer_model, pooling_model]
+            logger.warning(
+                f"Defaulting to SpladePooling with max pooling for {model_name_or_path}. "
+                "This may differ from how the model was trained."
+            )
 
         else:
-            logger.info(
-                "No MLM architecture detected, using default Transformer + mean Pooling + SparseAutoEncoder (CSR)"
-            )
             transformer_model = Transformer(
                 model_name_or_path,
                 transformer_task="feature-extraction",
@@ -1097,6 +1097,10 @@ class SparseEncoder(BaseModel):
                 k_aux=512,  # Number of top values for auxiliary loss
             )
             modules = [transformer_model, pooling, sae]
+            logger.warning(
+                f"Using mean pooling and a randomly initialized SparseAutoEncoder for {model_name_or_path}. "
+                "Training is required before inference."
+            )
 
         if not local_files_only:
             self.model_card_data.set_base_model(model_name_or_path, revision=revision)
@@ -1144,7 +1148,6 @@ class SparseEncoder(BaseModel):
         processor_kwargs = {**shared_kwargs, **(processor_kwargs or {})}
         config_kwargs = {**shared_kwargs, **(config_kwargs or {})}
 
-        logger.info("SentenceTransformer model found, appending SparseAutoEncoder on top to form a CSR model")
         modules, self.module_kwargs = self._load_config_modules(
             model_name_or_path,
             token=token,
@@ -1175,6 +1178,10 @@ class SparseEncoder(BaseModel):
             k_aux=output_dim // 2,  # Number of top values for auxiliary loss
         )
         modules.append(sae)
+        logger.warning(
+            f"Using a randomly initialized SparseAutoEncoder for {model_name_or_path}. "
+            "Training is required before inference."
+        )
         # The original README is not useful for this different architecture
         self._model_card_text = None
         return modules, self.module_kwargs

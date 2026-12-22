@@ -687,10 +687,14 @@ def test_stanford_colbert_archetype_without_metadata_uses_defaults(
     import string
 
     _write_stanford_checkpoint(tmp_path, model, metadata=None)
-    with caplog.at_level("WARNING"):
+    logger_name = "sentence_transformers.multi_vector_encoder.model"
+    with caplog.at_level("INFO", logger=logger_name):
         model = MultiVectorEncoder(str(tmp_path))
 
-    assert "No artifact.metadata file found" in caplog.text
+    records = [r for r in caplog.records if r.name == logger_name]
+    assert any(r.levelname == "WARNING" and "artifact.metadata is missing" in r.message for r in records)
+    assert any(r.levelname == "INFO" and "inline projection weights" in r.message for r in records)
+    assert not any(r.levelname == "INFO" and "metadata" in r.message for r in records)
     assert model.prompts == {"query": "[unused0] ", "document": "[unused1] "}
     assert model[0].query_expansion["length"] == 32
     mask = next(module for module in model if isinstance(module, MultiVectorMask))
@@ -833,7 +837,7 @@ def test_convert_dense_sentence_transformer_resets_similarity_to_maxsim(tmp_path
     assert model[0].query_expansion is None
 
 
-def test_convert_dense_st_with_dense_head_redirects_to_token_level(tmp_path) -> None:
+def test_convert_dense_st_with_dense_head_redirects_to_token_level(tmp_path, caplog) -> None:
     """Converting a dense SentenceTransformer WITH a Dense head (LaBSE-shape) redirects the head to
     token level: the conversion drops the Pooling, so sentence-level wiring would KeyError at encode
     time. The learned projection weights are preserved."""
@@ -846,6 +850,8 @@ def test_convert_dense_st_with_dense_head_redirects_to_token_level(tmp_path) -> 
     SentenceTransformer(modules=[transformer, Pooling(hidden, "mean"), dense]).save_pretrained(str(tmp_path))
 
     model = MultiVectorEncoder(str(tmp_path))
+    assert "Converting SentenceTransformer" in caplog.text
+    assert "randomly initialized projection" not in caplog.text
     converted_dense = next(module for module in model if isinstance(module, Dense))
     assert converted_dense.module_input_name == "token_embeddings"
     assert converted_dense.module_output_name == "token_embeddings"

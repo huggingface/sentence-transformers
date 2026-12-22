@@ -1408,13 +1408,14 @@ def test_router_transformers_model_property(
         ),
     ],
 )
-def test_default_pooling_mode(model_name: str, expected_pooling_mode: str) -> None:
+def test_default_pooling_mode(model_name: str, expected_pooling_mode: str, caplog) -> None:
     """CausalLM models should default to last-token pooling, while encoder models default to mean pooling."""
     with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp_dir:
         model = SentenceTransformer(model_name, cache_folder=tmp_dir)
         pooling_module = model[1]
         assert isinstance(pooling_module, Pooling)
         assert pooling_module.pooling_mode == expected_pooling_mode
+        assert f"Defaulting to {expected_pooling_mode} pooling" in caplog.text
 
 
 def test_default_pooling_mode_causal_lm_with_is_causal_false(monkeypatch: pytest.MonkeyPatch) -> None:

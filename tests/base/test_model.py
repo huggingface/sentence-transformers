@@ -607,6 +607,7 @@ def test_save_load_roundtrip(
 
     np.testing.assert_allclose(original_embeddings, loaded_embeddings, atol=1e-5)
     assert f"Loading SentenceTransformer model from {tmp_path}" in caplog.text
+    assert "Defaulting to" not in caplog.text
 
 
 def test_save_load_roundtrip_sparse_encoder(splade_bert_tiny_model: SparseEncoder, tmp_path: Path, caplog) -> None:
@@ -638,28 +639,58 @@ def test_save_load_roundtrip_cross_encoder(reranker_bert_tiny_model: CrossEncode
     assert f"Loading CrossEncoder model from {tmp_path}" in caplog.text
 
 
-def test_load_logs_no_modules_json(stsb_bert_tiny_model: SentenceTransformer, tmp_path: Path, caplog) -> None:
-    """Loading a plain HF model (no modules.json) should log the initializing message."""
-    stsb_bert_tiny_model.save(str(tmp_path))
-    (tmp_path / "modules.json").unlink()
+@pytest.mark.parametrize(
+    ("model_class", "warning"),
+    [
+        (SentenceTransformer, "mean pooling"),
+        (CrossEncoder, "classification head"),
+        (SparseEncoder, "randomly initialized SparseAutoEncoder"),
+        (MultiVectorEncoder, "randomly initialized projection"),
+    ],
+)
+def test_load_logs_no_modules_json(
+    stsb_bert_tiny_model: SentenceTransformer, tmp_path: Path, caplog, model_class: type, warning: str
+) -> None:
+    stsb_bert_tiny_model[0].save(str(tmp_path))
 
     with caplog.at_level(logging.INFO, logger="sentence_transformers.base.model"):
-        SentenceTransformer(str(tmp_path))
+        model_class(str(tmp_path))
 
     assert f"No modules.json found for {tmp_path}" in caplog.text
-    assert "initializing a new SentenceTransformer model" in caplog.text
+    assert f"initializing a new {model_class.__name__} model" in caplog.text
+    assert any(record.levelno == logging.WARNING and warning in record.message for record in caplog.records)
 
 
-def test_load_logs_converting_model_type(stsb_bert_tiny_model: SentenceTransformer, tmp_path: Path, caplog) -> None:
-    """Loading a SentenceTransformer model as a SparseEncoder should log the converting message at
-    warning level, so it is visible at the default verbosity."""
+def test_load_pretrained_classifier_without_modules_json(
+    reranker_bert_tiny_model: CrossEncoder, tmp_path: Path, caplog
+) -> None:
+    reranker_bert_tiny_model[0].save(str(tmp_path))
+
+    with caplog.at_level(logging.WARNING):
+        CrossEncoder(str(tmp_path))
+
+    assert "No modules.json" not in caplog.text
+    assert "classification head" not in caplog.text
+
+
+@pytest.mark.parametrize(
+    ("model_class", "warning"),
+    [
+        (CrossEncoder, "finetune the CrossEncoder before inference"),
+        (SparseEncoder, "randomly initialized SparseAutoEncoder"),
+        (MultiVectorEncoder, "randomly initialized projection"),
+    ],
+)
+def test_load_logs_converting_model_type(
+    stsb_bert_tiny_model: SentenceTransformer, tmp_path: Path, caplog, model_class: type, warning: str
+) -> None:
     stsb_bert_tiny_model.save(str(tmp_path))
 
-    with caplog.at_level(logging.WARNING, logger="sentence_transformers.base.model"):
-        SparseEncoder(str(tmp_path))
+    with caplog.at_level(logging.WARNING):
+        model_class(str(tmp_path))
 
-    assert "Converting SentenceTransformer" in caplog.text
-    assert "to SparseEncoder" in caplog.text
+    assert f"Converting SentenceTransformer model {tmp_path} to {model_class.__name__}" in caplog.text
+    assert warning in caplog.text
 
 
 class _FakeEvaluator(BaseEvaluator):

@@ -29,6 +29,8 @@ from transformers import (
     BertForSequenceClassification,
     GPT2Config,
     GPT2LMHeadModel,
+    LlamaConfig,
+    LlamaForCausalLM,
     PreTrainedTokenizerFast,
 )
 from transformers import __version__ as transformers_version
@@ -1257,6 +1259,19 @@ Judge whether the Document meets the requirements based on the Query and the Ins
 
     # Assert scores match expected values with tolerance
     assert scores == pytest.approx(expected_scores, abs=1e-4)
+
+
+def test_default_logit_score_warning(tmp_path: Path, caplog) -> None:
+    config = LlamaConfig(vocab_size=4, hidden_size=8, intermediate_size=16, num_hidden_layers=1, num_attention_heads=2)
+    LlamaForCausalLM(config).save_pretrained(tmp_path)
+    tokenizer = Tokenizer(WordLevel({"[PAD]": 0, "[UNK]": 1, "yes": 2, "no": 3}, unk_token="[UNK]"))
+    PreTrainedTokenizerFast(tokenizer_object=tokenizer, pad_token="[PAD]", unk_token="[UNK]").save_pretrained(tmp_path)
+
+    with caplog.at_level(logging.WARNING):
+        CrossEncoder(tmp_path, local_files_only=True)
+
+    assert "LogitScore with 'yes' and 'no'" in caplog.text
+    assert "classification head" not in caplog.text
 
 
 def test_conversion_ignores_source_prompts_and_default_prompt_name(tmp_path: Path) -> None:
