@@ -50,10 +50,12 @@ The scores below come from published evaluations. These models represent the bac
 
 | Model Name                                                                                                                                                | MS MARCO MRR@10 | BEIR-13 avg nDCG@10 | Parameters           |
 |-----------------------------------------------------------------------------------------------------------------------------------------------------------|:---------------:|:-------------------:|---------------------:|
-| [lightonai/SlideOn](https://huggingface.co/lightonai/SlideOn)                                                                                             | NA              | **58.7**            | 174M                 |
+| [Linkup-Platform/linkup-racine-sparse](https://huggingface.co/Linkup-Platform/linkup-racine-sparse)                                                       | NA              | **59.3**            | 150M                 |
+| [lightonai/SlideOn](https://huggingface.co/lightonai/SlideOn)                                                                                             | NA              | 58.7                | 174M                 |
 | [nlpai-lab/KURE-Sparse-base](https://huggingface.co/nlpai-lab/KURE-Sparse-base)                                                                           | NA              | 58.6                | 593M                 |
 | [lightonai/mSlideOn](https://huggingface.co/lightonai/mSlideOn)                                                                                           | NA              | 58.1                | 339M                 |
 | [Linkup-Platform/linkup-sparseup-embed-v1](https://huggingface.co/Linkup-Platform/linkup-sparseup-embed-v1)                                               | NA              | 56.4                | 150M                 |
+| [Linkup-Platform/linkup-racine-sparse-xs](https://huggingface.co/Linkup-Platform/linkup-racine-sparse-xs)                                                 | NA              | 55.5                | 17M                  |
 | [omai-research/milco-650m](https://huggingface.co/omai-research/milco-650m)                                                                               | NA              | 55.5                | 593M                 |
 | [opensearch-project/opensearch-neural-sparse-encoding-asym-v1](https://huggingface.co/opensearch-project/opensearch-neural-sparse-encoding-asym-v1)       | NA              | 55.5                | 41M query / 137M doc |
 | [nlpai-lab/KURE-Sparse-nano](https://huggingface.co/nlpai-lab/KURE-Sparse-nano)                                                                           | NA              | 53.2                | 149M                 |

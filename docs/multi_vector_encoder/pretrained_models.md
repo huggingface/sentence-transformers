@@ -49,6 +49,7 @@ The NanoBEIR column reports the mean NDCG@10 (higher is better) across the 13 [N
 | Model | Parameters | Dimensionality | NanoBEIR | Notes |
 | --- | :---: | :---: | :---: | --- |
 | [multi-vector-encoder/merged-GLInt-LateOn](https://huggingface.co/multi-vector-encoder/merged-GLInt-LateOn) | 149M | 128 | 0.7061 | - |
+| [Linkup-Platform/linkup-racine-late](https://huggingface.co/Linkup-Platform/linkup-racine-late) | 149M | 64 | 0.6944 | needs `trust_remote_code=True` |
 | [chungimungi/GLInt](https://huggingface.co/chungimungi/GLInt) | 149M | 128 | 0.6914 | - |
 | [lightonai/LateOn-regularized](https://huggingface.co/lightonai/LateOn-regularized) | 149M | 128 | 0.6897 | - |
 | [lightonai/LateOn-hpool-regularized](https://huggingface.co/lightonai/LateOn-hpool-regularized) | 149M | 128 | 0.6876 | - |
@@ -59,6 +60,7 @@ The NanoBEIR column reports the mean NDCG@10 (higher is better) across the 13 [N
 | [VAGOsolutions/SauerkrautLM-Multi-ModernColBERT](https://huggingface.co/VAGOsolutions/SauerkrautLM-Multi-ModernColBERT) | 149M | 128 | 0.6741 | - |
 | [lightonai/GTE-ModernColBERT-v1](https://huggingface.co/lightonai/GTE-ModernColBERT-v1) | 149M | 128 | 0.6720 | - |
 | [topk-io/Iso-ModernColBERT](https://huggingface.co/topk-io/Iso-ModernColBERT) | 149M | 128 | 0.6687 | - |
+| [Linkup-Platform/linkup-racine-late-xs](https://huggingface.co/Linkup-Platform/linkup-racine-late-xs) | 17M | 64 | 0.6662 | needs `trust_remote_code=True` |
 | [perplexity-ai/pplx-embed-v1-late-0.6b](https://huggingface.co/perplexity-ai/pplx-embed-v1-late-0.6b) | 596M | 128 | 0.6662 | needs `trust_remote_code=True` |
 | [VAGOsolutions/SauerkrautLM-Multi-Reason-ModernColBERT](https://huggingface.co/VAGOsolutions/SauerkrautLM-Multi-Reason-ModernColBERT) | 149M | 128 | 0.6616 | - |
 | [answerdotai/answerai-colbert-small-v1](https://huggingface.co/answerdotai/answerai-colbert-small-v1) | 33M | 96 | 0.6550 | - |
