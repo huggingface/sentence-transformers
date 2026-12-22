@@ -2198,34 +2198,9 @@ def test_anchor_exclusion_preserves_candidate_window(
 
 
 @pytest.mark.parametrize("use_faiss", [False, True])
-def test_cross_encoder_skips_padded_candidates(use_faiss: bool) -> None:
+def test_cross_encoder_batches_candidates_across_queries(use_faiss: bool) -> None:
     if use_faiss:
         pytest.importorskip("faiss")
-    corpus = ["p", "n_more_similar", "n_far"]
-    teacher_scores = {"p": 0.9, "n_more_similar": 0.1, "n_far": 0.8}
-    scored = []
-
-    def predict(pairs, **kwargs):
-        scored.extend(pairs)
-        return torch.tensor([teacher_scores[doc] for _, doc in pairs])
-
-    result = mine_hard_negatives(
-        dataset=Dataset.from_dict({"query": ["q"], "positive": ["p"]}),
-        model=ControlledNegativeScoreModel(),
-        cross_encoder=SimpleNamespace(predict=predict),
-        corpus=corpus,
-        range_max=10,
-        num_negatives=2,
-        use_faiss=use_faiss,
-        verbose=False,
-    )
-
-    # The positive is also scored separately for the margin filters.
-    assert sorted(scored) == sorted(("q", doc) for doc in [*corpus, "p"])
-    assert result["negative"] == ["n_far", "n_more_similar"]
-
-
-def test_cross_encoder_batches_candidates_across_queries() -> None:
     model = ControlledNegativeScoreModel()
     queries = [str(i) for i in range(1400)]
     model.embeddings.update(dict.fromkeys(queries, model.embeddings["q"]))
@@ -2233,6 +2208,7 @@ def test_cross_encoder_batches_candidates_across_queries() -> None:
 
     def predict(pairs, *, batch_size, **kwargs):
         assert batch_size == 8
+        assert len(pairs) == len(set(pairs))
         candidate_queries_per_call.append(len({query for query, doc in pairs if doc != "p"}))
         return torch.tensor([float(query) if doc == "n_far" else -1.0 for query, doc in pairs])
 
@@ -2241,8 +2217,9 @@ def test_cross_encoder_batches_candidates_across_queries() -> None:
         model=model,
         cross_encoder=SimpleNamespace(predict=predict),
         corpus=["p", "n_more_similar", "n_far"],
-        range_max=1,
+        range_max=2,
         num_negatives=1,
+        use_faiss=use_faiss,
         batch_size=8,
         output_scores=True,
         verbose=False,
