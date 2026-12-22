@@ -121,8 +121,9 @@ class SparseAutoEncoder(Module):
     ) -> tuple[torch.Tensor, torch.Tensor | None]:
         """
         Args:
-            x: input data (shape: [batch, input_dim])
-            k: number of top latents to keep, defaults to the module's ``k``
+            x: autoencoder latents before activation (shape: [batch, hidden_dim])
+            k: number of top latents to keep, defaults to the module's ``k``. Both ``k`` and ``k_aux``
+                are capped at ``hidden_dim``.
             compute_aux: whether to compute the auxiliary latents
 
         Returns:
@@ -130,7 +131,8 @@ class SparseAutoEncoder(Module):
         """
         if k is None:
             k = self.k
-        topk = torch.topk(x, k=k, dim=-1)
+        num_latents = x.shape[-1]
+        topk = torch.topk(x, k=min(k, num_latents), dim=-1)
         z_topk = torch.zeros_like(x)
         z_topk.scatter_(-1, topk.indices, topk.values)
         latents_k = F.relu(z_topk)
@@ -146,10 +148,7 @@ class SparseAutoEncoder(Module):
 
         latents_auxk = None
         if self.k_aux and compute_aux:
-            aux_topk = torch.topk(
-                input=self.auxk_mask_fn(x),
-                k=self.k_aux,
-            )
+            aux_topk = torch.topk(self.auxk_mask_fn(x), k=min(self.k_aux, num_latents), dim=-1)
             z_auxk = torch.zeros_like(x)
             z_auxk.scatter_(-1, aux_topk.indices, aux_topk.values)
             latents_auxk = F.relu(z_auxk)

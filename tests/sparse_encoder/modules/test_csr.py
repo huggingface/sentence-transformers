@@ -216,6 +216,22 @@ def test_csr_4k_latents_contain_the_k_latents() -> None:
     )
 
 
+def test_csr_caps_top_k_at_hidden_dim() -> None:
+    module = SparseAutoEncoder(input_dim=3, hidden_dim=3, k=1, k_aux=4, dead_threshold=1)
+    torch.nn.init.eye_(module.encoder.weight)
+    module.stats_last_nonzero.fill_(1)
+    embeddings = torch.tensor([[3.0, 2.0, 1.0]])
+
+    features = module({"sentence_embedding": embeddings})
+    torch.testing.assert_close(features["sentence_embedding"], torch.tensor([[3.0, 0.0, 0.0]]))
+    torch.testing.assert_close(features["sentence_embedding_encoded_4k"], embeddings)
+    torch.testing.assert_close(features["auxiliary_embedding"], torch.tensor([[0.0, 2.0, 1.0]]))
+
+    with torch.inference_mode():
+        features = module({"sentence_embedding": embeddings}, max_active_dims=4)
+    torch.testing.assert_close(features["sentence_embedding"], embeddings)
+
+
 def test_csr_pickle_roundtrip() -> None:
     module = SparseAutoEncoder(input_dim=4, hidden_dim=8, k=2, k_aux=4, dead_threshold=1)
     module.stats_last_nonzero.copy_(torch.arange(8))
