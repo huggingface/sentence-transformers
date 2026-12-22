@@ -337,9 +337,10 @@ class CrossEncoder(BaseModel, FitMixin):
                 config_kwargs=config_kwargs,
                 backend=self.backend,
             )
-            true_token_id = transformer_model.tokenizer.convert_tokens_to_ids("yes")
-            false_token_id = transformer_model.tokenizer.convert_tokens_to_ids("no")
-            if true_token_id is None or false_token_id is None:
+            tokenizer = transformer_model.tokenizer
+            true_token_id, false_token_id = tokenizer.convert_tokens_to_ids(["yes", "no"])
+            missing_ids = (None, tokenizer.unk_token_id)
+            if true_token_id in missing_ids or false_token_id in missing_ids:
                 raise ValueError(
                     "The tokenizer does not have 'yes' and/or 'no' tokens, which are used as the "
                     "default true/false tokens for the LogitScore post-processing module. Please "
