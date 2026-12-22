@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import math
+from copy import deepcopy
 
 import pytest
 import torch
@@ -8,7 +9,11 @@ from torch import nn
 
 from sentence_transformers import SentenceTransformer
 from sentence_transformers.base.trainer import BaseTrainer
-from sentence_transformers.sentence_transformer.losses import AdaptiveLayerLoss, MultipleNegativesRankingLoss
+from sentence_transformers.sentence_transformer.losses import (
+    AdaptiveLayerLoss,
+    Matryoshka2dLoss,
+    MultipleNegativesRankingLoss,
+)
 
 
 class _FakeDDP(nn.Module):
@@ -319,3 +324,34 @@ def test_adaptive_layer_loss_with_dictionary_of_losses(
     torch.testing.assert_close(total, expected)
     assert_trained(grads)
     torch.testing.assert_close(grads, expected_grads, rtol=1e-4, atol=1e-5)
+
+
+@pytest.mark.skipif(torch.cuda.device_count() < 2, reason="requires two CUDA devices")
+def test_matryoshka_2d_data_parallel(stsb_bert_tiny_model: SentenceTransformer) -> None:
+    model = stsb_bert_tiny_model.to("cuda:0").eval()
+    reference = deepcopy(model)
+    parallel = nn.DataParallel(model, device_ids=[0, 1])
+
+    def make_loss(encoder: SentenceTransformer) -> Matryoshka2dLoss:
+        return Matryoshka2dLoss(
+            encoder, MultipleNegativesRankingLoss(encoder), [64, 32], n_layers_per_step=-1, n_dims_per_step=-1
+        )
+
+    expected_loss = make_loss(reference)
+    actual_loss = make_loss(model)
+    _StubTrainer().override_model_in_loss(actual_loss, parallel)  # type: ignore[arg-type]
+    expected = expected_loss(*_features_and_labels(reference))
+    expected.backward()
+
+    # A second call must not install a second set of hidden-state hooks.
+    for _ in range(2):
+        model.zero_grad()
+        actual = actual_loss(*_features_and_labels(model))
+        torch.testing.assert_close(actual, expected, atol=1e-5, rtol=1e-4)
+        actual.backward()
+        torch.testing.assert_close(
+            model[0].auto_model.get_input_embeddings().weight.grad,
+            reference[0].auto_model.get_input_embeddings().weight.grad,
+            atol=1e-5,
+            rtol=1e-4,
+        )
