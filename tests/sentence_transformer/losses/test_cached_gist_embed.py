@@ -339,11 +339,11 @@ def test_cached_gist_two_forwards_before_one_backward(stsb_bert_tiny_model) -> N
         torch.testing.assert_close(grad, reference_grads[name], rtol=1e-4, atol=1e-6, msg=name)
 
 
-@pytest.mark.parametrize("num_columns", [2, 3])
+@pytest.mark.parametrize("num_columns", [2, 3, 5])
 @pytest.mark.parametrize("mini_batch_size", [2, 3])
 def test_cached_gist_matches_gist(stsb_bert_tiny_model, num_columns: int, mini_batch_size: int) -> None:
-    """``mini_batch_size`` only bounds memory: for the 2- and 3-column shapes the non-cached loss
-    supports, the cached loss must reproduce GISTEmbedLoss's loss and gradient."""
+    """``mini_batch_size`` only bounds memory: for pairs, triplets and n-tuples, the cached loss must
+    reproduce GISTEmbedLoss's loss and gradient."""
     from sentence_transformers.sentence_transformer.losses import GISTEmbedLoss
     from tests.sentence_transformer.losses.utils import assert_trained, disable_dropout, gradients
 
@@ -355,6 +355,8 @@ def test_cached_gist_matches_gist(stsb_bert_tiny_model, num_columns: int, mini_b
         ["anchor a", "anchor b", "anchor c", "anchor d", "anchor e"],
         ["positive a", "positive b", "positive c", "positive d", "positive e"],
         ["negative a", "negative b", "negative c", "negative d", "negative e"],
+        ["second negative a", "second negative b", "second negative c", "second negative d", "second negative e"],
+        ["unrelated text a", "unrelated text b", "unrelated text c", "unrelated text d", "unrelated text e"],
     ][:num_columns]
     labels = torch.zeros(5, dtype=torch.long)
 
