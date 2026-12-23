@@ -20,6 +20,7 @@ from transformers import (
     AutoModel,
     AutoModelForMaskedLM,
     AutoProcessor,
+    DataCollatorWithFlattening,
     MimiConfig,
     PretrainedConfig,
     Qwen3Config,
@@ -2337,13 +2338,60 @@ class TestConditionalFlattening:
         flatten_ready_transformer.preprocess(["hello world", "another sentence"])
         flatten_ready_transformer.data_collator.assert_called_once()
 
+    @pytest.mark.parametrize("sample", ["hello world", ("query", "document")])
+    def test_single_input_without_pad_token_skips_flattening(self, flatten_ready_transformer, sample):
+        transformer = flatten_ready_transformer
+        transformer.tokenizer.pad_token = None
+        features = transformer.preprocess([sample])
+        transformer.data_collator.assert_not_called()
+        assert features["attention_mask"].shape == features["input_ids"].shape
+        assert features["input_ids"].shape[0] == 1
+
+    @pytest.mark.parametrize("return_token_type_ids", [True, False])
+    def test_flattened_pairs_match_single_inputs(self, flatten_ready_transformer, return_token_type_ids):
+        transformer = flatten_ready_transformer
+        transformer.data_collator = DataCollatorWithFlattening(return_flash_attn_kwargs=True)
+        pairs = [("a short query", "document"), ("query", "a much longer second document")]
+        options = {"processing_kwargs": {"text": {"return_token_type_ids": return_token_type_ids}}}
+        batch = transformer.preprocess(pairs, **options)
+        assert ("token_type_ids" in batch) == return_token_type_ids
+        for i, pair in enumerate(pairs):
+            single = transformer.preprocess([pair], **options)
+            start, end = batch["cu_seq_lens_q"][i : i + 2]
+            torch.testing.assert_close(batch["input_ids"][:, start:end], single["input_ids"])
+            if return_token_type_ids:
+                assert 1 in single["token_type_ids"]
+                torch.testing.assert_close(batch["token_type_ids"][:, start:end], single["token_type_ids"])
+
     def test_text_inputs_not_flattened_when_disabled(self, bert_tiny_transformer):
         """Text inputs should NOT be flattened when can_flatten_inputs is False."""
         transformer = bert_tiny_transformer
         assert transformer.can_flatten_inputs is False
         transformer.data_collator = MagicMock()
-        transformer.preprocess(["hello world"])
+        transformer.preprocess(["hello world", "another sentence"])
         transformer.data_collator.assert_not_called()
+
+    @pytest.mark.parametrize(
+        ("pair", "expected"),
+        [
+            (("describe", "a cat"), True),
+            (("describe", "https://example.com/cat.jpg"), False),
+            (["https://example.com/cat.jpg", "describe"], False),
+            ({"text": ["describe", "https://example.com/cat.jpg"]}, False),
+        ],
+    )
+    def test_pair_flattening(self, flatten_ready_transformer, monkeypatch, pair, expected):
+        transformer = flatten_ready_transformer
+        transformer.modality_config.update({"image": {}, "message": {}})
+        monkeypatch.setattr(transformer.input_formatter, "supported_modalities", transformer.modalities)
+        monkeypatch.setattr(transformer.input_formatter, "message_format", "structured")
+        monkeypatch.setattr(transformer, "_verify_pair_roles_supported", MagicMock())
+        monkeypatch.setattr(transformer, "_call_processor", MagicMock(return_value={"input_ids": [[1, 2], [3, 4]]}))
+
+        inputs = [("describe", "plain text"), pair]
+        transformer.preprocess(inputs)
+        assert transformer.data_collator.called is expected
+        assert transformer._should_flatten_inputs(inputs) is expected
 
     def test_multimodal_messages_skip_flattening(self, flatten_ready_transformer, monkeypatch):
         """Messages with non-text content should NOT be flattened even when can_flatten_inputs is True."""
@@ -2362,11 +2410,6 @@ class TestConditionalFlattening:
             ]
         ]
         monkeypatch.setattr(
-            transformer.input_formatter,
-            "parse_inputs",
-            lambda inputs: ("message", {"message": multimodal_messages}, {}),
-        )
-        monkeypatch.setattr(
             transformer,
             "_call_processor",
             lambda modality, inputs, modality_kwargs, common_kwargs, **_: {
@@ -2375,7 +2418,7 @@ class TestConditionalFlattening:
             },
         )
 
-        result = transformer.preprocess(["dummy"])
+        result = transformer.preprocess(multimodal_messages * 2)
         transformer.data_collator.assert_not_called()
         assert "attention_mask" in result
 
@@ -2386,17 +2429,12 @@ class TestConditionalFlattening:
 
         text_messages = [[{"role": "user", "content": "hello world"}]]
         monkeypatch.setattr(
-            transformer.input_formatter,
-            "parse_inputs",
-            lambda inputs: ("message", {"message": text_messages}, {}),
-        )
-        monkeypatch.setattr(
             transformer,
             "_call_processor",
             lambda modality, inputs, modality_kwargs, common_kwargs, **_: {"input_ids": [[1, 2, 3]]},
         )
 
-        transformer.preprocess(["dummy"])
+        transformer.preprocess(text_messages * 2)
         transformer.data_collator.assert_called_once()
 
 

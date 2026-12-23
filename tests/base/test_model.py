@@ -10,7 +10,7 @@ from collections import UserDict
 from collections.abc import Callable
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Any
+from typing import Any, cast
 from unittest.mock import MagicMock, patch
 
 import numpy as np
@@ -23,11 +23,238 @@ from transformers import AutoModel, BertConfig, BertModel, BertTokenizer, T5Conf
 
 from sentence_transformers import CrossEncoder, MultiVectorEncoder, SentenceTransformer, SparseEncoder
 from sentence_transformers.base.evaluation import BaseEvaluator
-from sentence_transformers.base.modality_types import MessageDict
+from sentence_transformers.base.modality_types import MessageDict, MultimodalInput
 from sentence_transformers.base.model import BaseModel
 from sentence_transformers.base.model_card import BaseModelCardData
-from sentence_transformers.base.modules import Dense
+from sentence_transformers.base.modules import Dense, Router, Transformer
 from sentence_transformers.base.modules.module import Module
+
+
+@pytest.mark.parametrize(
+    ("model_fixture", "output_options"),
+    [
+        ("stsb_bert_tiny_model", {"normalize_embeddings": True}),
+        ("stsb_bert_tiny_model", {"output_value": "token_embeddings"}),
+        ("reranker_bert_tiny_model", {}),
+        ("splade_bert_tiny_model", {}),
+        ("splade_bert_tiny_model", {"convert_to_sparse_tensor": False}),
+        ("mve_bert_tiny_model", {}),
+    ],
+)
+def test_token_sorted_batches(model_fixture: str, output_options: dict, request: pytest.FixtureRequest) -> None:
+    model = request.getfixturevalue(model_fixture)
+    texts = ["international", "is it on?", "how long does it take to get to the airport?", "an example"] * 4
+    texts += ["", "hi", "hi"]
+    options = {"prompt": "query: ", "processing_kwargs": {"text": {"max_length": 12}}}
+    if isinstance(model, CrossEncoder):
+        inputs = [("what?", text) for text in texts]
+        encode = model.predict
+    else:
+        inputs = texts
+        encode = model.encode_document
+
+    expected = encode(inputs, batch_size=1, **options, **output_options)
+    widths = []
+    with model.register_forward_pre_hook(lambda module, args: widths.append(args[0]["input_ids"].shape[1])):
+        actual = encode(inputs, batch_size=2, **options, **output_options)
+
+    lengths = [model.preprocess([item], **options)["input_ids"].shape[1] for item in inputs]
+    assert widths == sorted(lengths, reverse=True)[::2]
+    torch.testing.assert_close(actual, expected, atol=1e-5, rtol=1e-5)
+
+
+@pytest.mark.parametrize(
+    ("model_name", "input_format"),
+    [
+        ("huggingface-mic/Qwen3-0.6B-mic", "flat"),
+        ("huggingface-mic/Qwen3-VL-2B-Instruct-mic", "structured"),
+        ("huggingface-mic/clip-vit-base-patch32-mic", "text"),
+    ],
+)
+def test_token_sorted_batches_with_multimodal_and_chat_models(model_name: str, input_format: str) -> None:
+    model = SentenceTransformer(model_name, device="cpu", model_kwargs={"dtype": torch.float32})
+    texts = ["international", "is it on?", "how long does it take to get to the airport from the city center?"]
+    options: dict[str, Any] = {}
+    if input_format == "text":
+        inputs = texts
+    else:
+        if input_format == "flat":
+            model.tokenizer.padding_side = "left"
+        inputs = [
+            [{"role": "user", "content": text if input_format == "flat" else [{"type": "text", "text": text}]}]
+            for text in texts
+        ]
+        options = {
+            "prompt": "Answer briefly.",
+            "processing_kwargs": {"text": {"max_length": 24}, "chat_template": {"add_generation_prompt": True}},
+        }
+
+    batches = list(
+        model._inference_batches(inputs=inputs, batch_size=2, show_progress_bar=False, preprocess_kwargs=options)
+    )
+    assert [indices.tolist() for indices, _ in batches] == [[2, 1], [0]]
+    for indices, features in batches:
+        expected = model.preprocess([inputs[i] for i in indices], **options)
+        assert features.pop("modality") == expected.pop("modality")
+        torch.testing.assert_close(features, dict(expected), rtol=0, atol=0)
+
+
+def test_token_sorting_skips_media_and_explicit_chat_padding() -> None:
+    model = SentenceTransformer("huggingface-mic/Qwen3-VL-2B-Instruct-mic", device="cpu")
+    media = [{"role": "user", "content": [{"type": "image", "image": Image.new("RGB", (28, 28))}]}]
+    backbone = model[0]
+    assert isinstance(backbone, Transformer)
+    assert not backbone._can_adjust_padding({"chat_template": {"padding": "max_length", "max_length": 32}})
+
+    formatter = backbone.input_formatter
+    with patch.object(formatter, "parse_inputs", wraps=formatter.parse_inputs) as parse:
+        batches = list(
+            model._inference_batches(inputs=[media] * 3, batch_size=2, show_progress_bar=False, preprocess_kwargs={})
+        )
+    assert [len(call.args[0]) for call in parse.call_args_list] == [2, 1]
+    for indices, features in batches:
+        assert features["num_images_per_sample"].tolist() == [1] * len(indices)
+
+
+@pytest.mark.parametrize(
+    "output", ["aligned", "metadata", "masked_token", "position_ids", "different_scalar", "different_keys"]
+)
+def test_token_sorting_with_custom_preprocess(stsb_bert_tiny_model: SentenceTransformer, output: str) -> None:
+    class CustomModel(SentenceTransformer):
+        def preprocess(self, inputs, prompt=None, **kwargs):
+            features = super().preprocess(inputs, prompt=prompt, **kwargs)
+            if output == "aligned":
+                features["extra"] = features["input_ids"].unsqueeze(-1)
+            elif output == "metadata":
+                features["extra"] = list(inputs)
+            elif output == "masked_token":
+                features["attention_mask"][-1, 1] = 0
+            elif output == "position_ids":
+                ids = features["input_ids"]
+                features["position_ids"] = torch.arange(ids.size(1)).expand_as(ids)
+            elif output == "different_scalar":
+                features["extra"] = len(inputs)
+            elif len(inputs) == 1:
+                features["extra"] = features["input_ids"]
+            return features
+
+    model = CustomModel(modules=list(stsb_bert_tiny_model))
+    if output == "position_ids":
+        model.tokenizer.padding_side = "left"
+    texts = ["international", "is it on?", "how long does it take?"]
+    options = {"processing_kwargs": {"text": {"padding": "longest", "return_special_tokens_mask": True}}}
+    with patch.object(model, "preprocess", wraps=model.preprocess) as preprocess:
+        batches = list(
+            model._inference_batches(inputs=texts, batch_size=2, show_progress_bar=False, preprocess_kwargs=options)
+        )
+    assert [call.args[0] for call in preprocess.call_args_list] == [[texts[2], texts[0]], [texts[1]]]
+    expected_order = [[2, 1], [0]] if output == "aligned" else [[2, 0], [1]]
+    assert [indices.tolist() for indices, _ in batches] == expected_order
+    for indices, features in batches:
+        expected = model.preprocess([texts[i] for i in indices], **options)
+        assert features.pop("modality") == expected.pop("modality")
+        if output == "metadata":
+            assert features.pop("extra") == expected.pop("extra")
+        torch.testing.assert_close(dict(features), dict(expected), rtol=0, atol=0)
+
+
+@pytest.mark.parametrize(
+    ("batch_size", "expected"),
+    [
+        (1, list(range(10))),
+        (3, [0, 6, 7, 1, 5, 8, 2, 3, 9, 4]),
+        (4, [0, 3, 6, 9, 1, 2, 7, 8, 4, 5]),
+        (5, [0, 3, 4, 7, 8, 1, 2, 5, 6, 9]),
+        (10, list(range(10))),
+    ],
+)
+def test_flattened_batches_distribute_lengths(
+    stsb_bert_tiny_model: SentenceTransformer, monkeypatch: pytest.MonkeyPatch, batch_size: int, expected: list[int]
+) -> None:
+    model = stsb_bert_tiny_model
+    monkeypatch.setattr(model[0], "can_flatten_inputs", True)
+    monkeypatch.setattr(model, "preprocess", lambda inputs: {})
+    texts = ["international", "how are you?", "good night", "is it on?", "goodbye", "hello", "four", "yes", "hi", "a"]
+    batches = model._inference_batches(
+        inputs=texts, batch_size=batch_size, show_progress_bar=False, preprocess_kwargs={}
+    )
+    np.testing.assert_array_equal(np.concatenate([indices for indices, _ in batches]), expected)
+
+
+def test_interleaving_respects_message_content(monkeypatch: pytest.MonkeyPatch) -> None:
+    model = SentenceTransformer("huggingface-mic/Qwen3-VL-2B-Instruct-mic", device="cpu")
+    monkeypatch.setattr(model[0], "can_flatten_inputs", True)
+    monkeypatch.setattr(model, "preprocess", lambda inputs: {})
+    contents = [[{"type": "text", "text": text}] for text in ("a", "dddd", "bb", "ccc")]
+    messages = [[{"role": "user", "content": content}] for content in contents]
+
+    def batch_order():
+        batches = model._inference_batches(
+            inputs=messages, batch_size=2, show_progress_bar=False, preprocess_kwargs={}
+        )
+        return [indices.tolist() for indices, _ in batches]
+
+    assert batch_order() == [[1, 0], [3, 2]]
+    contents[-1].append({"type": "image", "url": "https://example.com/image.jpg"})
+    assert batch_order() == [[1, 3], [2, 0]]
+
+
+@pytest.mark.parametrize("interleave", [True, False])
+def test_token_sorting_respects_flattening_override(
+    stsb_bert_tiny_model: SentenceTransformer, monkeypatch: pytest.MonkeyPatch, interleave: bool
+) -> None:
+    model = stsb_bert_tiny_model
+    monkeypatch.setattr(model[0], "can_flatten_inputs", True)
+    should_flatten = MagicMock(return_value=False)
+    monkeypatch.setattr(model[0], "_should_flatten_inputs", should_flatten)
+    texts = ["international", "is it on?", "how long does it take?"]
+    batches = model._inference_batches(
+        inputs=texts, batch_size=2, show_progress_bar=False, preprocess_kwargs={}, interleave=interleave
+    )
+    assert [indices.tolist() for indices, _ in batches] == [[2, 1], [0]]
+    assert [call.args[0] for call in should_flatten.call_args_list] == [texts, [texts[2], texts[0]], [texts[1]]]
+
+
+def test_token_sorting_skips_expanded_queries(mve_bert_tiny_model: MultiVectorEncoder) -> None:
+    model = mve_bert_tiny_model
+    backbone = model[0]
+    assert isinstance(backbone, Transformer)
+    backbone.query_expansion = {"strategy": "fixed", "length": 16}
+    queries = ["international", "is it on?", "how long does it take?"]
+    expected = model.encode_query(queries, batch_size=1)
+    actual = model.encode_query(queries, batch_size=2)
+    torch.testing.assert_close(actual, expected, atol=1e-5, rtol=1e-5)
+    assert all(embedding.shape[0] == 16 for embedding in actual)
+
+
+def test_token_sorted_batches_use_active_route(stsb_bert_tiny_model: SentenceTransformer) -> None:
+    from copy import deepcopy
+
+    documents = cast(list[Module], list(stsb_bert_tiny_model))
+    queries = deepcopy(documents)
+    backbone = queries[0]
+    assert isinstance(backbone, Transformer)
+    backbone.processing_kwargs = {"text": {"padding": "max_length", "max_length": 16}}
+    model = SentenceTransformer(modules=[Router.for_query_document(queries, documents)])
+    texts = [MultimodalInput(text=text) for text in ["international", "is it on?", "how long does it take?"]]
+    widths = []
+    with model.register_forward_pre_hook(lambda module, args: widths.append(args[0]["input_ids"].shape[1])):
+        model.encode_query(texts, batch_size=2)
+        model.encode_document(texts, batch_size=2)
+
+    assert widths[:2] == [16, 16]
+    lengths = [model.preprocess([text], task="document")["input_ids"].shape[1] for text in texts]
+    assert widths[2:] == [max(lengths), min(lengths)]
+
+
+def test_token_sorting_skips_mixed_routes(stsb_bert_tiny_model: SentenceTransformer) -> None:
+    from copy import deepcopy
+
+    modules = cast(list[Module], list(stsb_bert_tiny_model))
+    model = SentenceTransformer(modules=[Router({"text": modules, "message": deepcopy(modules)})])
+    inputs = ["text", [{"role": "user", "content": "hello"}]]
+    assert model._get_input_transformer(inputs) is None
+    assert model._get_input_transformer(inputs, modality="text") is modules[0]
 
 
 @pytest.mark.parametrize("model_class", [SentenceTransformer, MultiVectorEncoder])
@@ -62,10 +289,12 @@ def test_preprocess_mixed_chat_and_text_matches_solo() -> None:
 @pytest.mark.parametrize("modality", ["text", ("image", "text")])
 def test_encode_output_value_none_keeps_modality(model_class, modality) -> None:
     model = model_class("sentence-transformers-testing/stsb-bert-tiny-safetensors")
+    texts = ["one", "a longer sentence", "two words", "three", "one more example"]
     with model.register_forward_hook(lambda module, args, output: output | {"modality": modality}):
-        outputs = model.encode(["Text one"] * 5, batch_size=5, output_value=None)
+        outputs = model.encode(texts, batch_size=2, output_value=None)
 
-    assert [output["modality"] for output in outputs] == [modality] * 5
+    assert [output["modality"] for output in outputs] == [modality] * len(texts)
+    assert model.tokenizer.batch_decode([output["input_ids"] for output in outputs], skip_special_tokens=True) == texts
     assert all(output["input_ids"].ndim == 1 for output in outputs)
     assert all(output["token_embeddings"].ndim == 2 for output in outputs)
 
