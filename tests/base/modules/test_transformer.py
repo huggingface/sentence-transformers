@@ -728,6 +728,19 @@ class TestPreprocess:
         result = bert_tiny_transformer.preprocess([text])
         assert result["num_truncated_tokens"].tolist() == [full_len - cap]
 
+    def test_preprocess_num_truncated_tokens_recount_does_not_warn(self, bert_tiny_transformer):
+        """The untruncated recount must not trigger transformers' over-length warning: the model only
+        ever sees the truncated input, so "will result in indexing errors" would be misleading."""
+        tokenizer = bert_tiny_transformer.tokenizer
+        # transformers warns once per tokenizer and records it in deprecation_warnings; reset it, as
+        # the fixture's tokenizer is shared with other tests.
+        warning_key = "sequence-length-is-longer-than-the-specified-maximum"
+        tokenizer.deprecation_warnings.pop(warning_key, None)
+        text = "alpha bravo charlie delta echo foxtrot golf hotel " * 80
+        result = bert_tiny_transformer.preprocess([text])
+        assert result["num_truncated_tokens"].item() > 0
+        assert not tokenizer.deprecation_warnings.get(warning_key, False)
+
     def test_causal_task_left_pads_by_default(self):
         """The module sets padding_side to "left" on load, so a ragged batch ends in real tokens."""
         transformer = Transformer(TINY_LLAMA, transformer_task="text-generation")

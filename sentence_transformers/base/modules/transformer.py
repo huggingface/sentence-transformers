@@ -2311,7 +2311,9 @@ class Transformer(InputModule):
             return counts
 
         subset = [texts[i] for i in candidates.tolist()]
-        tokenizer_kwargs.update(truncation=False, padding=False, return_tensors=None)
+        # verbose=False: these rows were already truncated for the model, so transformers'
+        # "sequence length is longer than the specified maximum" warning would be misleading.
+        tokenizer_kwargs.update(truncation=False, padding=False, return_tensors=None, verbose=False)
         full = self.processor(subset, **tokenizer_kwargs)
         for idx, ids in zip(candidates.tolist(), full["input_ids"]):
             counts[idx] = max(0, len(ids) - cap)
