@@ -53,8 +53,8 @@ Once you have `installed <../../installation.html>`_ Sentence Transformers, you 
 Detecting truncated text inputs
 -------------------------------
 
-On a checkout that includes truncation-count support, ``encode(..., output_value=None)`` returns
-one feature dictionary per input. For the text tokenizer path, each dictionary includes
+``encode(..., output_value=None)`` returns one feature dictionary per input. For the text
+tokenizer path, each dictionary includes
 ``num_truncated_tokens``: zero means tokenization kept the full input, while a positive integer
 is the number of tokens removed from that input. The count includes prompt and special tokens
 that are part of the tokenized sequence. It counts tokens, not documents.
@@ -90,9 +90,7 @@ that are part of the tokenized sequence. It counts tokens, not documents.
 ``output_value=None`` also returns other features such as token embeddings, so it can use more
 memory than the default ``encode`` call. The count is currently available on the text tokenizer
 path; multimodal processors and other processor types may not report it. A missing key therefore
-means that no count was reported, not that zero tokens were removed. This example describes the
-proposed feature on a checkout containing the change; it does not imply availability in a released
-PyPI version.
+means that no count was reported, not that zero tokens were removed.
 
 Some Sentence Transformer models support inputs beyond text, such as images, audio, or video. Use :attr:`model.modalities <sentence_transformers.sentence_transformer.model.SentenceTransformer.modalities>` and :meth:`model.supports() <sentence_transformers.sentence_transformer.model.SentenceTransformer.supports>` to check modality support. See :doc:`../../input_formats` for accepted representations, metadata, and batching.
 
