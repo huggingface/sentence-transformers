@@ -2032,6 +2032,17 @@ This pull request has been automatically generated to add {self.__class__.__name
         if not inputs:
             return []
         kwargs["show_progress_bar"] = False
+        # The input queue pickles in a feeder thread after ``put`` returns and only prints a failure there,
+        # so an argument that cannot be pickled would leave this call waiting forever for its results.
+        for name, value in kwargs.items():
+            try:
+                pickle.dumps(value)
+            except Exception as exc:
+                raise TypeError(
+                    f"`{name}` cannot be pickled, so it cannot be sent to the multi-process pool workers: {exc}. "
+                    "Pass a picklable value instead, e.g. a module-level function or a `torch.nn.Module` "
+                    "rather than a lambda or locally defined function."
+                ) from exc
 
         created_pool = False
         if pool is None and isinstance(device, list):
