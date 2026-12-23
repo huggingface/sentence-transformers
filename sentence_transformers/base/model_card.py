@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import html
 import json
 import logging
 import os
@@ -1937,11 +1938,12 @@ class BaseModelCardData(CardData):
         if isinstance(value, dict) and "array" in value and "video_metadata" in value:
             return "&lt;video&gt;"
         if isinstance(value, list) and len(value) > 5:
-            return str(value[:5])[:-1] + ", ...]"
-        if isinstance(value, str) and len(value) > 1000:
+            value = str(value[:5])[:-1] + ", ...]"
+        elif isinstance(value, str) and len(value) > 1000:
             value = value[:1000] + "..."
-        result = str(value).replace("\n", "<br>").replace("|", "\\|")
-        return result
+        # Escape HTML so that e.g. "List<String>" is shown as text rather than parsed as a tag
+        result = html.escape(str(value), quote=False)
+        return re.sub(r"\r\n?|\n", "<br>", result).replace("|", "\\|")
 
     def _format_snippet_value(self, value: Any) -> str:
         """Format a value for inclusion in a code snippet.
