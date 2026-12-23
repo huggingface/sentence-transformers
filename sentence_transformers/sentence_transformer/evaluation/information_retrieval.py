@@ -28,6 +28,9 @@ class InformationRetrievalEvaluator(BaseEvaluator):
     Given a set of queries and a large corpus set. It will retrieve for each query the top-k most similar document. It measures
     Mean Reciprocal Rank (MRR), Recall@k, and Normalized Discounted Cumulative Gain (NDCG)
 
+    Pass an empty list to skip a metric group. The primary metric uses the largest cutoff of the first
+    enabled metric in this order: NDCG, MRR, MAP, accuracy, recall.
+
     Args:
         queries (Dict[str, SingleInput]): A dictionary mapping query IDs to queries.
         corpus (Dict[str, SingleInput]): A dictionary mapping document IDs to documents.
@@ -47,7 +50,7 @@ class InformationRetrievalEvaluator(BaseEvaluator):
             If omitted, uses ``main_score_function`` when set, otherwise the model's ``similarity`` function on each call.
         main_score_function (Union[str, SimilarityFunction], optional): The score function to use for the primary
             metric. If set and ``score_functions`` is provided, must be one of its keys. Defaults to None (select the
-            highest NDCG among the evaluated score functions).
+            highest primary metric among the evaluated score functions).
         query_prompt (str, optional): The prompt to be used when encoding the corpus. Defaults to None.
         query_prompt_name (str, optional): The name of the prompt to be used when encoding the corpus. Defaults to None.
         corpus_prompt (str, optional): The prompt to be used when encoding the corpus. Defaults to None.
@@ -177,6 +180,8 @@ class InformationRetrievalEvaluator(BaseEvaluator):
         self.accuracy_at_k = list(dict.fromkeys(accuracy_at_k))
         self.precision_recall_at_k = list(dict.fromkeys(precision_recall_at_k))
         self.map_at_k = list(dict.fromkeys(map_at_k))
+        if not any(self._metric_cutoffs().values()):
+            raise ValueError("At least one retrieval metric cutoff is required.")
 
         self.show_progress_bar = show_progress_bar
         self.batch_size = batch_size
@@ -207,6 +212,15 @@ class InformationRetrievalEvaluator(BaseEvaluator):
         self.write_predictions = write_predictions
         if self.write_predictions:
             self.predictions_file = "Information-Retrieval_evaluation" + name + "_predictions.jsonl"
+
+    def _metric_cutoffs(self) -> dict[str, list[int]]:
+        return {
+            "ndcg": self.ndcg_at_k,
+            "mrr": self.mrr_at_k,
+            "map": self.map_at_k,
+            "accuracy": self.accuracy_at_k,
+            "recall": self.precision_recall_at_k,
+        }
 
     def _append_csv_headers(self, score_function_names):
         for score_name in score_function_names:
@@ -253,14 +267,13 @@ class InformationRetrievalEvaluator(BaseEvaluator):
         scores = self.compute_all_metrics(model, output_path=output_path, *args, **kwargs)
 
         if not self.primary_metric:
+            metric, cutoffs = next((name, ks) for name, ks in self._metric_cutoffs().items() if ks)
+            cutoff = max(cutoffs)
             if self.main_score_function is None:
-                score_function = max(
-                    [(name, scores[name]["ndcg@k"][max(self.ndcg_at_k)]) for name in self.score_function_names],
-                    key=lambda x: x[1],
-                )[0]
-                self.primary_metric = f"{score_function}_ndcg@{max(self.ndcg_at_k)}"
+                score_function = max(self.score_function_names, key=lambda name: scores[name][f"{metric}@k"][cutoff])
             else:
-                self.primary_metric = f"{self.main_score_function.value}_ndcg@{max(self.ndcg_at_k)}"
+                score_function = self.main_score_function.value
+            self.primary_metric = f"{score_function}_{metric}@{cutoff}"
 
         return {
             f"{score_function}_{metric_name.replace('@k', '@' + str(k))}": value
@@ -309,13 +322,7 @@ class InformationRetrievalEvaluator(BaseEvaluator):
         if corpus_model is None:
             corpus_model = model
 
-        max_k = max(
-            max(self.mrr_at_k),
-            max(self.ndcg_at_k),
-            max(self.accuracy_at_k),
-            max(self.precision_recall_at_k),
-            max(self.map_at_k),
-        )
+        max_k = max(k for cutoffs in self._metric_cutoffs().values() for k in cutoffs)
 
         # Compute embedding for the queries
         query_embeddings = self.embed_inputs(
