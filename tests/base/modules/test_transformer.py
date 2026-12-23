@@ -1818,6 +1818,55 @@ class TestModelLoading:
         assert reloaded.model.classifier.out_features == 1
         assert reloaded.model._hf_peft_config_loaded
 
+    @pytest.mark.skipif(not is_peft_available(), reason="PEFT must be available to test PEFT support.")
+    @pytest.mark.skipif(
+        parse_version(transformers_version) < Version("5.23.0"),
+        reason="Older transformers versions do not find adapters in a subfolder of a local directory.",
+    )
+    @pytest.mark.parametrize("transformer_task", ["feature-extraction", "sequence-classification"])
+    def test_peft_roundtrip_from_subfolder(self, tmp_path, transformer_task):
+        """The subfolder locates the adapter, the base model still loads from its own root."""
+        from peft import LoraConfig
+
+        module = Transformer(TINY_BERT, transformer_task=transformer_task)
+        module.model.add_adapter(LoraConfig(target_modules=["query", "value"], r=4, init_lora_weights=False))
+        module.save(str(tmp_path / "adapter"))
+
+        reloaded = Transformer.load(str(tmp_path), subfolder="adapter")
+        expected = module.model.get_adapter_state_dict()
+        actual = reloaded.model.get_adapter_state_dict()
+        assert expected.keys() == actual.keys()
+        assert all(torch.equal(expected[key], actual[key]) for key in expected)
+
+    @pytest.mark.skipif(not is_peft_available(), reason="PEFT must be available to test PEFT support.")
+    def test_peft_revision_and_subfolder_locate_adapter(self, monkeypatch):
+        """The revision and subfolder must reach the adapter weights, and not the base model."""
+
+        class FakePeftConfig:
+            base_model_name_or_path = TINY_BERT
+
+            @classmethod
+            def from_pretrained(cls, *args, **kwargs):
+                return cls()
+
+        import peft
+
+        monkeypatch.setattr(peft, "PeftConfig", FakePeftConfig)
+        monkeypatch.setattr(transformer_module, "find_adapter_config_file", lambda *a, **kw: "some_file")
+        captured = {}
+        from_pretrained = AutoModel.from_pretrained
+
+        def fake_from_pretrained(*args, **kwargs):
+            captured.update(kwargs)
+            return from_pretrained(TINY_BERT)
+
+        monkeypatch.setattr(AutoModel, "from_pretrained", fake_from_pretrained)
+
+        location = {"revision": "older-revision", "subfolder": "adapter"}
+        Transformer(TINY_BERT, model_kwargs={**location, "adapter_kwargs": {"token": "token"}})
+        assert captured["adapter_kwargs"] == {**location, "token": "token"}
+        assert not location.keys() & captured.keys()
+
     def test_peft_non_torch_backend_error(self, monkeypatch):
         """PEFT models should raise an error for non-torch backends."""
         monkeypatch.setattr(transformer_module, "find_adapter_config_file", lambda *a, **kw: "some_file")

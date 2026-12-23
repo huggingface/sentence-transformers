@@ -9,9 +9,14 @@ from copy import deepcopy
 from pathlib import Path
 from unittest.mock import MagicMock
 
+import numpy as np
 import pytest
 import torch
+from packaging.version import Version
+from packaging.version import parse as parse_version
 from torch import nn
+from transformers import __version__ as transformers_version
+from transformers.utils import is_peft_available
 
 from sentence_transformers import SentenceTransformer, SentenceTransformerTrainer, SentenceTransformerTrainingArguments
 from sentence_transformers.base.modality_types import Modality
@@ -1661,3 +1666,27 @@ def test_legacy_router_module_paths(tmp_path: Path, external: bool) -> None:
     else:
         load()
         assert loaded_paths == [module_path]
+
+
+@pytest.mark.skipif(not is_peft_available(), reason="PEFT must be available to test PEFT support.")
+@pytest.mark.skipif(
+    parse_version(transformers_version) < Version("5.23.0"),
+    reason="Older transformers versions do not find adapters in a subfolder of a local directory.",
+)
+@pytest.mark.parametrize("adapted_routes", [("query",), ("query", "document")])
+def test_router_save_load_with_adapters(stsb_bert_tiny_model, tmp_path, adapted_routes):
+    """Routes are saved in subfolders, from where their adapters must load on top of the base model."""
+    from peft import LoraConfig
+
+    routes = {name: deepcopy(stsb_bert_tiny_model) for name in ("query", "document")}
+    for name in adapted_routes:
+        routes[name].add_adapter(LoraConfig(target_modules=["query", "value"], r=4, init_lora_weights=False))
+    model = SentenceTransformer(
+        modules=[Router.for_query_document(list(routes["query"]), list(routes["document"]))], device="cpu"
+    )
+    model.save_pretrained(str(tmp_path))
+    reloaded = SentenceTransformer(str(tmp_path), device="cpu")
+
+    texts = ["Which planet is known as the Red Planet?"]
+    np.testing.assert_allclose(reloaded.encode_query(texts), model.encode_query(texts), atol=1e-6)
+    np.testing.assert_allclose(reloaded.encode_document(texts), model.encode_document(texts), atol=1e-6)

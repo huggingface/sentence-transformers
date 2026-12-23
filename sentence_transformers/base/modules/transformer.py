@@ -2374,11 +2374,13 @@ class Transformer(InputModule):
             model_kwargs (dict[str, Any]): Keyword arguments passed to the Hugging Face Transformers model.
         """
         if backend == "torch":
-            # When loading a PEFT model, we load the base model first. The revision
-            # (e.g. "main") refers to the adapter checkpoint, not the base model, so
-            # we must not pass it to the base model's from_pretrained.
+            # `from_pretrained` loads the base model first, then the adapter on top. The revision and subfolder
+            # locate the adapter, not the base model, so they may only be used for the former.
             if is_peft_model:
-                model_kwargs.pop("revision", None)
+                adapter_location = {
+                    key: value for key in ("revision", "subfolder") if (value := model_kwargs.pop(key, None))
+                }
+                model_kwargs["adapter_kwargs"] = {**adapter_location, **(model_kwargs.get("adapter_kwargs") or {})}
 
             if transformer_task == "feature-extraction":
                 model = self._load_encoder_only_model(model_name_or_path, config, **model_kwargs)
