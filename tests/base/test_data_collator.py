@@ -139,6 +139,16 @@ class TestGetPromptForColumn:
 
 
 class TestColumnOrderWarning:
+    def test_warns_once_for_overlapping_names(self, caplog):
+        collator = make_collator()
+        collator([{"text_1": "a", "text_2": "b", "label_text": "c", "label": 1}])
+        assert "overlapping prefixes" not in caplog.text
+
+        for row in ({"text_2": "a", "text": "b"}, {"text": "b", "text_2": "a"}):
+            collator([row])
+        assert caplog.text.count("overlapping prefixes") == 1
+        assert "Column 'text' also receives features from 'text_2'" in caplog.text
+
     def test_warns_on_wrong_order(self, caplog):
         collator = make_collator()
         features = [{"answer": "a", "question": "q"}]
