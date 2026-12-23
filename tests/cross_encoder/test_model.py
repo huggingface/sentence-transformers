@@ -1713,3 +1713,29 @@ class TestKeepInFP32Modules:
         if offload:
             assert restored.model.classifier.weight.device.type == "meta"
             assert restored.model(**restored.preprocess(pairs)).logits.dtype == torch.bfloat16
+
+
+def test_predict_combines_batches_not_rows(
+    reranker_bert_tiny_model: CrossEncoder, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Combining one tensor per pair is quadratic on MPS before torch 2.10, so predict must combine whole batches.
+
+    See https://github.com/huggingface/sentence-transformers/issues/1677.
+    """
+    model = reranker_bert_tiny_model
+    pairs = [("query", "word " * (idx % 7 + 1) + str(idx)) for idx in range(40)]
+    expected = np.array([model.predict(pair) for pair in pairs])
+
+    combined = []
+    for name in ("stack", "cat"):
+        original = getattr(torch, name)
+        monkeypatch.setattr(
+            torch,
+            name,
+            lambda tensors, *args, _fn=original, **kw: combined.append(len(tensors)) or _fn(tensors, *args, **kw),
+        )
+    scores = model.predict(pairs, batch_size=8)
+    monkeypatch.undo()
+
+    assert max(combined) <= 5
+    np.testing.assert_allclose(scores, expected, atol=1e-4)
