@@ -21,7 +21,11 @@ import sentence_transformers.multi_vector_encoder.losses.cached_multiple_negativ
 import sentence_transformers.multi_vector_encoder.losses.multiple_negatives_ranking as mnrl_module
 import sentence_transformers.util.distributed as distributed_module
 from sentence_transformers.base.losses.gradcache import _minibatch_ranges
-from sentence_transformers.base.losses.merged_forward import column_merging_disabled, merge_feature_batches
+from sentence_transformers.base.losses.merged_forward import (
+    _get_token_embeddings_and_mask,
+    column_merging_disabled,
+    merge_feature_batches,
+)
 from sentence_transformers.multi_vector_encoder.losses import (
     CachedMultiVectorMultipleNegativesRankingLoss,
     MultiVectorDistillKLDivLoss,
@@ -30,6 +34,18 @@ from sentence_transformers.multi_vector_encoder.losses import (
 )
 from sentence_transformers.multi_vector_encoder.modules import MultiVectorMask
 from sentence_transformers.util import maxsim, maxsim_pairwise
+
+
+def test_loss_restores_flattened_scoring_mask() -> None:
+    features = {
+        "token_embeddings": torch.arange(5.0).reshape(1, 5, 1),
+        "cu_seq_lens_q": torch.tensor([0, 2, 5]),
+        "attention_mask": torch.tensor([[False, True, True, False, True]]),
+    }
+    embeddings, mask = _get_token_embeddings_and_mask(features)
+    assert embeddings.shape == (2, 3, 1)
+    assert mask.tolist() == [[False, True, False], [True, False, True]]
+    assert "cu_seq_lens_q" in features
 
 
 class _PassthroughModel(nn.Module):

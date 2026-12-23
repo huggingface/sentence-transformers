@@ -151,7 +151,7 @@ def _chunked_outputs(
 
 def _get_token_embeddings_and_mask(output: dict[str, Any]) -> tuple[Tensor, Tensor]:
     """Return batched token embeddings and a boolean mask selecting the tokens that count toward the loss."""
-    if "cu_seq_lens_q" in output and output.get("attention_mask") is None:
+    if "cu_seq_lens_q" in output:
         output = repad_flattened_features(output.copy())
     embeddings = output["token_embeddings"]
     mask = output.get("attention_mask")

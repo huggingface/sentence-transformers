@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import gc
 import tempfile
+from unittest.mock import patch
 
 import numpy as np
 import pytest
@@ -390,10 +391,7 @@ def test_mask_skiplist_tasks_gate(mve_bert_tiny_model: MultiVectorEncoder) -> No
     assert query_side.forward(dict(features), task="query")["attention_mask"].tolist() == [[True, False, True]]
 
 
-def test_mask_repads_flash_attention_flattened_features(mve_bert_tiny_model: MultiVectorEncoder) -> None:
-    """Under FA2 unpadding the encoder hands the mask a flat ``(1, sum_lens, ...)`` batch described by
-    ``cu_seq_lens_q`` and no ``attention_mask``. The mask re-pads it back to ``(B, T, D)`` before
-    applying the skiplist, and this branch is otherwise reachable only with real flash attention."""
+def test_forward_keeps_flattened_scoring_mask(mve_bert_tiny_model: MultiVectorEncoder) -> None:
     model = mve_bert_tiny_model
     mask = MultiVectorMask(skiplist_words=["."])
     mask.resolve_with_tokenizer(model.tokenizer)
@@ -404,12 +402,72 @@ def test_mask_repads_flash_attention_flattened_features(mve_bert_tiny_model: Mul
         "token_embeddings": torch.arange(5.0).reshape(1, 5, 1),
         "cu_seq_lens_q": torch.tensor([0, 3, 5]),
     }
-    out = mask.forward(features, task="document")
+    del model[:2]
+    model[0] = mask
+    out = model(features, task="document")
 
-    assert out["token_embeddings"].shape == (2, 3, 1), "re-padded to (B, T_max, D)"
-    assert "cu_seq_lens_q" not in out, "FA2 metadata is dropped once re-padded"
-    # Row 0 keeps its 3 real tokens minus the period, row 1 keeps 2 minus the period then pads.
-    assert out["attention_mask"].tolist() == [[True, False, True], [True, False, False]]
+    assert out["token_embeddings"].shape == (1, 5, 1)
+    assert out["cu_seq_lens_q"].tolist() == [0, 3, 5]
+    assert out["attention_mask"].tolist() == [[True, False, True, True, False]]
+
+
+@pytest.mark.parametrize("skiplist", [[], ["."]])
+@pytest.mark.parametrize("custom_module", [None, "before_mask", "after_mask"])
+def test_encode_keeps_packed_tokens_through_mask(
+    mve_bert_tiny_model: MultiVectorEncoder, monkeypatch, skiplist, custom_module
+) -> None:
+    from transformers import DataCollatorWithFlattening
+
+    model = mve_bert_tiny_model
+    backbone, _, mask, _ = model
+    assert isinstance(backbone, Transformer)
+    assert isinstance(mask, MultiVectorMask)
+    mask.skiplist_words = skiplist
+    mask.resolve_with_tokenizer(model.tokenizer)
+    texts = ["hello.", "a longer document.", "one. two.", "hi"]
+
+    # Use token lookup alone so the CPU test needs no variable-length attention kernel.
+    def lookup(features, **kwargs):
+        features["token_embeddings"] = backbone.model.get_input_embeddings()(features["input_ids"])
+        return features
+
+    monkeypatch.setattr(backbone, "forward", lookup)
+    expected = model.encode_document(texts, batch_size=1)
+    backbone.can_flatten_inputs = True
+    backbone.data_collator = DataCollatorWithFlattening(return_flash_attn_kwargs=True)
+    backbone._flatten_position_offset = 0
+
+    class PaddedIdentity(torch.nn.Module):
+        def forward(self, features):
+            assert "cu_seq_lens_q" not in features
+            assert features["attention_mask"].shape == features["token_embeddings"].shape[:2]
+            return features
+
+    if custom_module is not None:
+        model.insert(2 if custom_module == "before_mask" else 3, PaddedIdentity())
+
+    packed_batches = []
+
+    def check_layout(module, args, output):
+        packed = "cu_seq_lens_q" in output
+        packed_batches.append(packed)
+        assert ("attention_mask" in output) == (not packed or bool(skiplist))
+
+    with (
+        mask.register_forward_hook(check_layout),
+        patch.object(model, "preprocess", wraps=model.preprocess) as preprocess,
+    ):
+        actual = model.encode_document(texts, batch_size=2)
+        assert packed_batches == [custom_module != "before_mask"] * 2
+        assert preprocess.call_args_list[0].args[0] == [max(texts, key=len), min(texts, key=len)]
+        raw = model.encode_document(texts, batch_size=2, output_value=None)
+    backbone.unpad_inputs = False
+    padded = model.encode_document(texts, batch_size=2)
+    torch.testing.assert_close(actual, expected)
+    torch.testing.assert_close(padded, expected)
+    for features, tokens in zip(raw, expected, strict=True):
+        assert "cu_seq_lens_q" not in features
+        torch.testing.assert_close(features["token_embeddings"][features["attention_mask"]], tokens)
 
 
 def test_mask_skiplist_tasks_round_trips_through_config(tmp_path) -> None:

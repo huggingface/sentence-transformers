@@ -7,7 +7,6 @@ from torch import Tensor
 from transformers.utils import logging
 
 from sentence_transformers.base.modules.module import Module
-from sentence_transformers.util.tensor import repad_flattened_features
 
 if TYPE_CHECKING:
     from sentence_transformers.base.model import BaseModel
@@ -36,9 +35,8 @@ class MultiVectorMask(Module):
     - When the batch has no ``input_ids`` (e.g. raw image tensors with no text), the
       ``attention_mask`` is used unchanged.
 
-    Reusing the ``attention_mask`` key means downstream consumers (encode(), losses, and any future
-    module that respects ``attention_mask``, e.g. :class:`~sentence_transformers.sentence_transformer.modules.Pooling`
-    in a hybrid setup) just work.
+    Flattened inputs stay flat. When every token counts, the mask can be absent. Otherwise
+    ``attention_mask`` selects tokens for scoring within each sequence in ``cu_seq_lens_q``.
 
     Args:
         skiplist_words: Tokens to drop from scoring. Defaults to ``[]`` (no skiplist). Pass
@@ -64,6 +62,7 @@ class MultiVectorMask(Module):
             to take effect.
     """
 
+    supports_flattened_inputs = True
     config_keys: list[str] = ["skiplist_words", "skiplist_tasks", "keep_only_token_ids"]
     forward_kwargs: set[str] = {"task"}
 
@@ -119,18 +118,15 @@ class MultiVectorMask(Module):
         self._skiplist_ids = torch.tensor(resolved, dtype=torch.long) if resolved else None
 
     def forward(self, features: dict[str, Tensor], task: str | None = None) -> dict[str, Tensor]:
-        # The MVE encode loop slices per-row by ``attention_mask``, so any FA2-flat encoder output
-        # is re-padded back to ``(B, T, D)`` here.
-        if "cu_seq_lens_q" in features:
-            features = repad_flattened_features(features)
-
         # If there's no token IDs, then we don't have to match against the skiplist
         if "input_ids" not in features:
             return features
 
         input_ids = features["input_ids"]
-        new_mask = features["attention_mask"].bool()
-        if task == "query":
+        new_mask = features.get("attention_mask")
+        if new_mask is not None:
+            new_mask = new_mask.bool()
+        if task == "query" and new_mask is not None:
             expansion_positions = features.get("query_expansion_positions")
             if expansion_positions is not None:
                 # Force-include the expansion positions in scoring, on top of the real tokens.
@@ -141,11 +137,14 @@ class MultiVectorMask(Module):
             and len(self._skiplist_ids) > 0
         ):
             skip = self._skiplist_ids.to(input_ids.device)
-            new_mask = ~torch.isin(input_ids, skip) & new_mask
+            allowed = ~torch.isin(input_ids, skip)
+            new_mask = allowed if new_mask is None else allowed & new_mask
         if task != "query" and self.keep_only_token_ids:
             keep = torch.as_tensor(self.keep_only_token_ids, dtype=torch.long, device=input_ids.device)
-            new_mask = torch.isin(input_ids, keep) & new_mask
-        features["attention_mask"] = new_mask
+            allowed = torch.isin(input_ids, keep)
+            new_mask = allowed if new_mask is None else allowed & new_mask
+        if new_mask is not None:
+            features["attention_mask"] = new_mask
         return features
 
     def save(self, output_path: str, *args, safe_serialization: bool = True, **kwargs) -> None:
