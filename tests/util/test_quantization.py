@@ -123,6 +123,22 @@ def test_quantize_clips_out_of_range_values(precision: str, shape: tuple[int, ..
 
 
 @pytest.mark.parametrize("precision", ["int8", "uint8"])
+@pytest.mark.parametrize("calibration_source", ["inferred", "ranges", "calibration_embeddings"])
+def test_scalar_quantize_reaches_last_bucket(precision: str, calibration_source: str) -> None:
+    """A rounded float32 step must not send the maximum to the penultimate bucket."""
+    below_one = np.nextafter(np.float32(1), np.float32(0))
+    embeddings = np.array([[0, -1, 3], [below_one, 0, 3], [1, 1, 3], [1, -1, 3]], dtype=np.float32)
+    kwargs = {} if calibration_source == "inferred" else {calibration_source: embeddings[[0, 2]]}
+
+    result = quantize_embeddings(embeddings, precision, **kwargs)
+
+    expected = np.array([[0, 0, 0], [254, 127, 0], [255, 255, 0], [255, 0, 0]])
+    if precision == "int8":
+        expected -= 128
+    np.testing.assert_array_equal(result, expected.astype(precision), strict=True)
+
+
+@pytest.mark.parametrize("precision", ["int8", "uint8"])
 @pytest.mark.parametrize("dtype", [np.float16, np.float32, np.float64])
 def test_scalar_quantize_preserves_bucket_edges_on_read_only_input(precision: str, dtype) -> None:
     embeddings = np.array(
