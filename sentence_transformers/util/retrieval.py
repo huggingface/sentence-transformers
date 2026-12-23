@@ -307,28 +307,20 @@ def community_detection(
 
     extracted_communities = []
 
-    # Maximum size for community
-    sort_max_size = min(max(2 * min_community_size, 50), len(embeddings))
-
     for start_idx in tqdm(
         range(0, len(embeddings), batch_size), desc="Finding clusters", disable=not show_progress_bar
     ):
         # Compute cosine similarity scores
         cos_scores = embeddings[start_idx : start_idx + batch_size] @ embeddings.T
 
-        top_k_values, _ = cos_scores.topk(k=min_community_size, largest=True)
-        large_enough_mask = top_k_values[:, -1] >= threshold
-        if not large_enough_mask.any():
+        # Size the top-k window for this batch, even if an earlier batch had a much larger community.
+        row_wise_count = (cos_scores >= threshold).sum(dim=1, dtype=torch.int32)
+        max_size = int(row_wise_count.max())
+        if max_size < min_community_size:
             continue
-        cos_scores = cos_scores[large_enough_mask]
-        top_k_values, top_k_indices = cos_scores.topk(k=sort_max_size, largest=True)
-
-        while sort_max_size < len(embeddings) and (top_k_values[:, -1] >= threshold).any():
-            sort_max_size = min(2 * sort_max_size, len(embeddings))
-            top_k_values, top_k_indices = cos_scores.topk(k=sort_max_size, largest=True)
-
-        row_wise_count = (top_k_values >= threshold).sum(1)
-        top_k_indices = top_k_indices.cpu()
+        large_enough_mask = row_wise_count >= min_community_size
+        row_wise_count = row_wise_count[large_enough_mask]
+        top_k_indices = cos_scores[large_enough_mask].topk(k=max_size).indices.cpu()
         centers = (large_enough_mask.nonzero(as_tuple=True)[0] + start_idx).tolist()
         for center, count, indices in zip(centers, row_wise_count.tolist(), top_k_indices):
             extracted_communities.append((center, indices[:count].numpy().astype(np.uint32)))
