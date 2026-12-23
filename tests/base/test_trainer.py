@@ -828,3 +828,71 @@ def test_multi_objective_training_only_updates_active_loss(loss_training_model, 
     )
     trainer.train()
     assert all(parameter.grad is None for parameter in parameters)
+
+
+def test_override_model_in_loss_forwards_device_for_wrapped_cross_encoder(reranker_bert_tiny_model, tmp_path) -> None:
+    from sentence_transformers import CrossEncoderTrainer, CrossEncoderTrainingArguments
+    from sentence_transformers.cross_encoder.losses import BinaryCrossEntropyLoss
+
+    class WrapperWithoutDevice(torch.nn.Module):
+        """Mimics wrappers like nn.DataParallel and FSDP that do not expose a `.device` attribute."""
+
+        def __init__(self, module: torch.nn.Module) -> None:
+            super().__init__()
+            self.module = module
+
+        def forward(self, *args, **kwargs):
+            return self.module(*args, **kwargs)
+
+    model = reranker_bert_tiny_model.to("cpu")
+    loss_fn = BinaryCrossEntropyLoss(model)
+    dataset = Dataset.from_dict(
+        {"sentence1": ["query 1", "query 2"], "sentence2": ["doc 1", "doc 2"], "label": [1.0, 0.0]}
+    )
+    trainer = CrossEncoderTrainer(
+        model=model,
+        args=CrossEncoderTrainingArguments(output_dir=str(tmp_path), use_cpu=True, report_to=[]),
+        train_dataset=dataset,
+        loss=loss_fn,
+    )
+
+    wrapped = WrapperWithoutDevice(model)
+    assert not hasattr(wrapped, "device")
+    trainer.model_wrapped = wrapped
+
+    batch = trainer.data_collator([dataset[0], dataset[1]])
+    loss = trainer.compute_loss(wrapped, batch)
+    loss.backward()
+
+    assert wrapped.device == model.device
+    assert any(param.grad is not None and param.grad.abs().sum() > 0 for param in model.parameters())
+
+
+def test_override_model_in_loss_device_precedence(reranker_bert_tiny_model) -> None:
+    from sentence_transformers import CrossEncoderTrainer
+    from sentence_transformers.cross_encoder.losses import BinaryCrossEntropyLoss
+
+    class Wrapper(torch.nn.Module):
+        def __init__(self, module: torch.nn.Module, **attrs) -> None:
+            super().__init__()
+            self.module = module
+            for key, value in attrs.items():
+                setattr(self, key, value)
+
+    model = reranker_bert_tiny_model.to("cpu")
+    trainer = CrossEncoderTrainer.__new__(CrossEncoderTrainer)
+
+    # FSDP compute_device takes precedence over child.device (e.g. CPU offload)
+    fsdp_like = Wrapper(model, compute_device=torch.device("meta"))
+    trainer.override_model_in_loss(BinaryCrossEntropyLoss(model), fsdp_like)
+    assert fsdp_like.device == torch.device("meta")
+
+    # DataParallel src_device_obj takes precedence over child.device
+    dp_like = Wrapper(model, src_device_obj=torch.device("meta"))
+    trainer.override_model_in_loss(BinaryCrossEntropyLoss(model), dp_like)
+    assert dp_like.device == torch.device("meta")
+
+    # Existing wrapper .device (e.g. DDP) is preserved untouched
+    ddp_like = Wrapper(model, device=torch.device("meta"))
+    trainer.override_model_in_loss(BinaryCrossEntropyLoss(model), ddp_like)
+    assert ddp_like.device == torch.device("meta")
