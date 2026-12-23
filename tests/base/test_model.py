@@ -20,13 +20,14 @@ from huggingface_hub import CommitInfo, HfApi, RepoUrl
 from PIL import Image
 from torch import Tensor, nn
 from transformers import AutoModel, BertConfig, BertModel, BertTokenizer, T5Config, T5EncoderModel
+from transformers.dynamic_module_utils import get_class_from_dynamic_module
 
 from sentence_transformers import CrossEncoder, MultiVectorEncoder, SentenceTransformer, SparseEncoder
 from sentence_transformers.base.evaluation import BaseEvaluator
 from sentence_transformers.base.modality_types import MessageDict
 from sentence_transformers.base.model import BaseModel
 from sentence_transformers.base.model_card import BaseModelCardData
-from sentence_transformers.base.modules import Dense
+from sentence_transformers.base.modules import Dense, Router
 from sentence_transformers.base.modules.module import Module
 
 
@@ -2225,6 +2226,41 @@ def test_private_load_with_module_classes_loads_without_trust_remote_code(tmp_pa
     reloaded.encode(["round trip"])
 
 
+@pytest.mark.parametrize("behind_router", [False, True])
+def test_save_keeps_custom_module_code_loadable(
+    word_embeddings_model: SentenceTransformer, tmp_path: Path, behind_router: bool
+) -> None:
+    """Custom code is only looked up in the model root when loading. A model that was loaded with it, e.g. for
+    fine-tuning, has to save it there as well, although the module itself is saved in a subfolder."""
+    code_path = tmp_path / "code"
+    code_path.mkdir()
+    (code_path / "scaling.py").write_text("FACTOR = 2.0\n")
+    (code_path / "scaled_normalize.py").write_text(
+        "from sentence_transformers.base.modules import Normalize\n\n"
+        "from .scaling import FACTOR\n\n\n"
+        "class ScaledNormalize(Normalize):\n"
+        "    def forward(self, features, **kwargs):\n"
+        "        features = super().forward(features, **kwargs)\n"
+        "        features['sentence_embedding'] = features['sentence_embedding'] * FACTOR\n"
+        "        return features\n"
+    )
+    custom = get_class_from_dynamic_module("scaled_normalize.ScaledNormalize", str(code_path))()
+    tail = Router({"query": [custom], "document": [custom]}) if behind_router else custom
+    model = SentenceTransformer(modules=[*word_embeddings_model, tail])
+    model_path = tmp_path / "model"
+    model.save_pretrained(model_path, create_model_card=False)
+
+    assert {file.name for file in model_path.glob("*.py")} == {"scaled_normalize.py", "scaling.py"}
+    config = (model_path / ("2_Router/router_config.json" if behind_router else "modules.json")).read_text()
+    assert '"scaled_normalize.ScaledNormalize"' in config
+    assert "transformers_modules" not in config, "the location in this machine's cache must not be saved"
+
+    reloaded = SentenceTransformer(model_path, trust_remote_code=True)
+    embeddings = reloaded.encode(["hello world"])
+    assert np.linalg.norm(embeddings) == pytest.approx(2.0)
+    np.testing.assert_array_equal(embeddings, model.encode(["hello world"]))
+
+
 def _save_cpu_dtype_checkpoint(path: Path, dtype: torch.dtype = torch.float16) -> str:
     config = BertConfig(vocab_size=5, hidden_size=8, num_hidden_layers=1, num_attention_heads=2, intermediate_size=16)
     BertModel(config).to(dtype).save_pretrained(path)
@@ -2232,6 +2268,31 @@ def _save_cpu_dtype_checkpoint(path: Path, dtype: torch.dtype = torch.float16) -
         vocab={token: i for i, token in enumerate(["[PAD]", "[UNK]", "[CLS]", "[SEP]", "[MASK]"])}
     ).save_pretrained(path)
     return str(path)
+
+
+def test_save_keeps_custom_backbone_in_router_loadable(tmp_path: Path) -> None:
+    """Transformers saves the code of a custom backbone next to its weights, which is a subfolder for a backbone in a
+    Router, but only looks for it in the model root."""
+    backbone_path = tmp_path / "backbone"
+    _save_cpu_dtype_checkpoint(backbone_path, torch.float32)
+    (backbone_path / "modeling_custom.py").write_text(
+        "from transformers import BertConfig, BertModel\n\n\n"
+        "class CustomConfig(BertConfig):\n    model_type = 'custom'\n\n\n"
+        "class CustomModel(BertModel):\n    config_class = CustomConfig\n"
+    )
+    config = json.loads((backbone_path / "config.json").read_text())
+    config["model_type"] = "custom"
+    config["auto_map"] = {"AutoConfig": "modeling_custom.CustomConfig", "AutoModel": "modeling_custom.CustomModel"}
+    (backbone_path / "config.json").write_text(json.dumps(config))
+
+    modules = list(SentenceTransformer(backbone_path, trust_remote_code=True))
+    model = SentenceTransformer(modules=[Router.for_query_document(modules, modules)])
+    model_path = tmp_path / "model"
+    model.save_pretrained(model_path, create_model_card=False)
+
+    reloaded = SentenceTransformer(model_path, trust_remote_code=True)
+    assert type(reloaded.transformers_model).__name__ == "CustomModel"
+    np.testing.assert_array_equal(reloaded.encode_query(["hello"]), model.encode_query(["hello"]))
 
 
 @pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16, torch.float32])

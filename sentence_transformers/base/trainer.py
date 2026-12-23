@@ -64,6 +64,7 @@ from sentence_transformers.util import (
 )
 from sentence_transformers.util.decorators import deprecated_kwargs
 from sentence_transformers.util.distributed import distributed_evaluation
+from sentence_transformers.util.misc import _get_class_ref
 
 if is_datasets_available():
     from datasets import Dataset, DatasetDict, IterableDataset, IterableDatasetDict, Sequence, Value
@@ -1116,7 +1117,9 @@ class BaseTrainer(Trainer, ABC):
         # Our own checkpoint of the model being trained, so its module classes are already imported here,
         # yet a programmatically built model never carries trust_remote_code (#3801). Handing those classes
         # over leaves the backbone on the model's own flag, where stale remote code stays unused.
-        module_classes = {fullname(module): type(module) for module in model.modules() if isinstance(module, Module)}
+        module_classes = {
+            _get_class_ref(module): type(module) for module in model.modules() if isinstance(module, Module)
+        }
         loaded_model = model.__class__._load_with_module_classes(
             checkpoint_path, module_classes, trust_remote_code=model.trust_remote_code, model_kwargs=model_kwargs
         )

@@ -20,6 +20,7 @@ from tokenizers.models import WordLevel
 from tokenizers.pre_tokenizers import Whitespace
 from transformers import TrainerCallback
 from transformers import __version__ as transformers_version
+from transformers.dynamic_module_utils import get_class_from_dynamic_module
 from transformers.utils import is_peft_available
 
 from sentence_transformers import (
@@ -388,16 +389,28 @@ class CustomNormalize(Normalize):
 
 
 @pytest.mark.parametrize("behind_router", [False, True])
+@pytest.mark.parametrize("remote_code", [False, True])
 def test_load_from_checkpoint_reloads_custom_module_classes(
-    static_embedding: StaticEmbedding, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, behind_router: bool
+    static_embedding: StaticEmbedding,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    behind_router: bool,
+    remote_code: bool,
 ) -> None:
     """Since v6.0, a module class outside Sentence Transformers requires ``trust_remote_code=True``, which a
     programmatically built model never carries. The trainer must still be able to reload its own checkpoint:
     otherwise ``load_best_model_at_end`` quietly keeps the final weights instead of the best ones, and
     ``resume_from_checkpoint`` raises. Handing over the classes it is already running is what gets it there,
     so the flag itself stays untouched and stale-remote-code backbones keep their native path. ``Router``
-    resolves its own routes, so a custom class nested behind one has to be covered too."""
-    custom = CustomNormalize()
+    resolves its own routes, so a custom class nested behind one has to be covered too. So does a class that
+    came from another model's remote code, as it is saved under a shorter name than it was imported with."""
+    custom_class = CustomNormalize
+    if remote_code:
+        (tmp_path / "custom_normalize.py").write_text(
+            "from sentence_transformers.base.modules import Normalize\n\n\nclass CustomNormalize(Normalize):\n    pass\n"
+        )
+        custom_class = get_class_from_dynamic_module("custom_normalize.CustomNormalize", str(tmp_path))
+    custom = custom_class()
     tail = Router({"query": [custom], "document": [custom]}) if behind_router else custom
     model = SentenceTransformer(modules=[static_embedding, tail])
     model.model_card_data.generate_widget_examples = False
