@@ -29,6 +29,7 @@ from transformers.trainer import (
     TRAINING_ARGS_NAME,
 )
 from transformers.trainer_utils import EvalLoopOutput, HubStrategy
+from transformers.training_args import ParallelMode
 from transformers.utils import (
     ADAPTER_CONFIG_NAME,
     ADAPTER_SAFE_WEIGHTS_NAME,
@@ -49,6 +50,7 @@ from sentence_transformers.base.model_card import BaseModelCardCallback, BaseMod
 from sentence_transformers.base.modules import Module, Router
 from sentence_transformers.base.sampler import (
     DefaultBatchSampler,
+    DistributedEvaluationBatchSampler,
     GroupByLabelBatchSampler,
     MultiDatasetDefaultBatchSampler,
     NoDuplicatesBatchSampler,
@@ -928,14 +930,21 @@ class BaseTrainer(Trainer, ABC):
             dataloader_params["batch_sampler"] = batch_sampler
 
         elif isinstance(dataset, Dataset):
+            # `dataloader_drop_last` is always True with DDP, to avoid hanging on an uneven last batch in training.
+            # Evaluation should use all samples, so there the number of batches is evened out instead.
+            is_distributed_evaluation = dataset_kind != "train" and self.args.parallel_mode == ParallelMode.DISTRIBUTED
             batch_sampler = self.get_batch_sampler(
                 dataset,
                 batch_size=batch_size,
-                drop_last=self.args.dataloader_drop_last,
+                drop_last=self.args.dataloader_drop_last and not is_distributed_evaluation,
                 valid_label_columns=data_collator.valid_label_columns,
                 generator=generator,
                 seed=self.args.seed,
             )
+            # With `split_batches`, Accelerate divides each batch over the processes and `even_batches` does this already
+            if is_distributed_evaluation and not self.accelerator.split_batches:
+                batch_sampler = DistributedEvaluationBatchSampler(batch_sampler, self.accelerator.num_processes)
+                self.accelerator.even_batches = False
             dataloader_params["batch_sampler"] = batch_sampler
         else:
             raise ValueError(
