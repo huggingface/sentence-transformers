@@ -1510,3 +1510,32 @@ def test_encode_precision_with_bfloat16_model(stsb_bert_tiny_model: SentenceTran
     embeddings = model.encode(sentences, precision=precision)
 
     np.testing.assert_array_equal(embeddings, util.quantize_embeddings(model.encode(sentences), precision=precision))
+
+
+@pytest.mark.parametrize("convert_to_tensor", [True, False])
+def test_encode_combines_batches_not_rows(
+    stsb_bert_tiny_model: SentenceTransformer, monkeypatch: pytest.MonkeyPatch, convert_to_tensor: bool
+) -> None:
+    """Combining one tensor per input is quadratic on MPS before torch 2.10, so encode must combine whole batches.
+
+    See https://github.com/huggingface/sentence-transformers/issues/1677.
+    """
+    model = stsb_bert_tiny_model
+    inputs = ["word " * (idx % 7 + 1) + str(idx) for idx in range(40)]
+    expected = torch.stack([model.encode(text, convert_to_tensor=True) for text in inputs])
+
+    combined = []
+    for name in ("stack", "cat"):
+        original = getattr(torch, name)
+        monkeypatch.setattr(
+            torch,
+            name,
+            lambda tensors, *args, _fn=original, **kw: combined.append(len(tensors)) or _fn(tensors, *args, **kw),
+        )
+    embeddings = model.encode(inputs, batch_size=8, convert_to_tensor=convert_to_tensor)
+    monkeypatch.undo()
+
+    assert max(combined) <= 5
+    torch.testing.assert_close(
+        torch.as_tensor(embeddings), expected.to(torch.as_tensor(embeddings).device), atol=1e-5, rtol=1e-4
+    )

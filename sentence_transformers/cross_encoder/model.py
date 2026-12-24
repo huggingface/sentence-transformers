@@ -733,11 +733,14 @@ class CrossEncoder(BaseModel, FitMixin):
             if apply_softmax and scores.ndim > 1:
                 scores = torch.nn.functional.softmax(scores, dim=1)
 
-            pred_scores.extend(scores)
+            pred_scores.append(scores)
 
-        pred_scores = [pred_scores[idx] for idx in np.argsort(length_sorted_idx)]
-
-        return torch.stack(pred_scores) if pred_scores else torch.tensor([], device=device)
+        if not pred_scores:
+            return torch.tensor([], device=device)
+        # Concatenate whole batches: stacking one tensor per input is quadratic on MPS before torch 2.10
+        pred_scores = torch.cat(pred_scores)
+        original_order = np.argsort(length_sorted_idx)
+        return pred_scores.index_select(0, torch.as_tensor(original_order, device=pred_scores.device))
 
     @cross_encoder_predict_rank_args_decorator
     def rank(

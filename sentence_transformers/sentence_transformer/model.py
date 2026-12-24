@@ -1007,14 +1007,20 @@ class SentenceTransformer(BaseModel, FitMixin):
                 if save_to_cpu:
                     embeddings = embeddings.cpu()
 
-            all_embeddings.extend(embeddings)
+            if output_value == "sentence_embedding":
+                all_embeddings.append(embeddings)
+            else:
+                all_embeddings.extend(embeddings)
 
-        all_embeddings = [all_embeddings[idx] for idx in np.argsort(length_sorted_idx)]
-
+        original_order = np.argsort(length_sorted_idx)
         if output_value == "sentence_embedding":
-            return torch.stack(all_embeddings) if all_embeddings else torch.tensor([], device=device)
+            if not all_embeddings:
+                return torch.tensor([], device=device)
+            # Concatenate whole batches: stacking one tensor per input is quadratic on MPS before torch 2.10
+            all_embeddings = torch.cat(all_embeddings)
+            return all_embeddings.index_select(0, torch.as_tensor(original_order, device=all_embeddings.device))
 
-        return all_embeddings
+        return [all_embeddings[idx] for idx in original_order]
 
     @staticmethod
     def _pad_features_for_hpu(features: dict[str, Tensor]) -> dict[str, Tensor]:
