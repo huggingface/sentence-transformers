@@ -793,7 +793,7 @@ The :class:`~sentence_transformers.cross_encoder.trainer.CrossEncoderTrainer` is
             ),
             model_kwargs={"torch_dtype": "float32"},
         )
-        print("Model max length:", model.max_length)
+        print("Model max length:", model.max_seq_length)
         print("Model num labels:", model.num_labels)
 
         # 2. Load the GooAQ dataset: https://huggingface.co/datasets/sentence-transformers/gooaq
@@ -943,7 +943,7 @@ The :class:`~sentence_transformers.cross_encoder.trainer.CrossEncoderTrainer` is
                 ),
                 model_kwargs={"torch_dtype": "float32"},
             )
-            print("Model max length:", model.max_length)
+            print("Model max length:", model.max_seq_length)
             print("Model num labels:", model.num_labels)
 
             # 2a. Load the GooAQ dataset: https://huggingface.co/datasets/sentence-transformers/gooaq
