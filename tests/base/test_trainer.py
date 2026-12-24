@@ -828,3 +828,41 @@ def test_multi_objective_training_only_updates_active_loss(loss_training_model, 
     )
     trainer.train()
     assert all(parameter.grad is None for parameter in parameters)
+
+
+@pytest.mark.parametrize("multi_dataset", [False, True])
+def test_auto_find_batch_size_retries_with_smaller_batches(
+    loss_training_model: SentenceTransformer, tmp_path: Path, multi_dataset: bool
+) -> None:
+    batch_sizes = []
+
+    class OutOfMemoryLoss(MultipleNegativesRankingLoss):
+        def forward(self, sentence_features, labels):
+            batch_sizes.append(len(sentence_features[0]["input_ids"]))
+            if batch_sizes[-1] > 4:
+                raise RuntimeError("CUDA out of memory.")
+            return super().forward(sentence_features, labels)
+
+    dataset = Dataset.from_dict({"a": ["hello"] * 8, "b": ["world"] * 8})
+    trainer = SentenceTransformerTrainer(
+        model=loss_training_model,
+        args=SentenceTransformerTrainingArguments(
+            output_dir=str(tmp_path),
+            use_cpu=True,
+            auto_find_batch_size=True,
+            per_device_train_batch_size=8,
+            num_train_epochs=1,
+            save_strategy="no",
+            report_to=[],
+            disable_tqdm=True,
+        ),
+        train_dataset=DatasetDict({"first": dataset, "second": dataset}) if multi_dataset else dataset,
+        loss=OutOfMemoryLoss(loss_training_model),
+    )
+    trainer.train()
+
+    # Every retry must use a smaller batch than the last, until one fits
+    attempts = batch_sizes[: batch_sizes.index(4) + 1]
+    assert attempts == sorted(set(attempts), reverse=True)
+    assert max(batch_sizes[batch_sizes.index(4) :]) == 4
+    assert sum(size for size in batch_sizes if size <= 4) == 8 * (2 if multi_dataset else 1)
