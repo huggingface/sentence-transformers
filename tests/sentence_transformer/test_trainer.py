@@ -147,6 +147,23 @@ def test_trainer_checkpointing(stsb_bert_tiny_model: SentenceTransformer, tmp_pa
     )
 
 
+@pytest.mark.parametrize("row_positive", [10, 20])
+def test_msmarco_example_excludes_positive_from_mined_negatives(row_positive: int) -> None:
+    from examples.sentence_transformer.training.ms_marco.train_bi_encoder_margin_mse_mnrl import add_mined_negatives
+
+    # The example keeps the first training positive across mining systems for a query.
+    entry = {"pid": 10, "neg_labels_by_pid": {11: 2.0}}
+    scores = {10: 5.0, 11: 3.0, 12: 5.0, 13: 6.0, 14: 2.0, 20: 4.0}
+    candidates = [row_positive, 10, 11, 99, 12, 13] + [14] * 44
+    row = {"positive": row_positive, **{f"negative_{i}": pid for i, pid in enumerate(candidates, start=1)}}
+
+    add_mined_negatives(entry, row, scores, limit=2)
+
+    # Skip positives, repeats and unscored IDs without using up the quota. A distinct
+    # passage tied with the positive is still a valid zero-margin negative.
+    assert entry["neg_labels_by_pid"] == {11: 2.0, 12: 0.0, 13: -1.0}
+
+
 def test_mlm_example_trains_with_transformers_v5(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     from tokenizers import Tokenizer, models, pre_tokenizers
     from transformers import BertConfig, BertForMaskedLM, PreTrainedTokenizerFast, TrainingArguments
