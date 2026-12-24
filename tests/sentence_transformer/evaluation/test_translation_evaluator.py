@@ -14,6 +14,14 @@ from sentence_transformers.sentence_transformer.evaluation import TranslationEva
 from sentence_transformers.sparse_encoder.evaluation import SparseTranslationEvaluator
 
 
+def test_translation_under_bfloat16_autocast(word_embeddings_model: SentenceTransformer) -> None:
+    sentences = ["hello", "world"]
+    evaluator = TranslationEvaluator(sentences, sentences)
+    with torch.autocast("cpu", dtype=torch.bfloat16):
+        metrics = evaluator(word_embeddings_model.cpu())
+    assert metrics["mean_accuracy"] == 1.0
+
+
 def test_repeated_sentences_count_as_correct_matches(stsb_bert_tiny_model: SentenceTransformer) -> None:
     """A repeated sentence ties with its own copy, and np.argmax takes the lowest index, so every
     later copy was counted wrong. Both indices are correct: the sentences are the same string."""
