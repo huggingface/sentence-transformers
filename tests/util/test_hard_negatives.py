@@ -2203,6 +2203,7 @@ def test_cross_encoder_batches_candidates_across_queries(use_faiss: bool) -> Non
     if use_faiss:
         pytest.importorskip("faiss")
     model = ControlledNegativeScoreModel()
+    model.similarity_pairwise = Mock(wraps=model.similarity_pairwise)
     queries = [str(i) for i in range(1400)]
     model.embeddings.update(dict.fromkeys(queries, model.embeddings["q"]))
     candidate_queries_per_call = []
@@ -2226,6 +2227,7 @@ def test_cross_encoder_batches_candidates_across_queries(use_faiss: bool) -> Non
         verbose=False,
     )
 
+    model.similarity_pairwise.assert_not_called()
     assert 1 < max(candidate_queries_per_call) < len(queries)
     assert result["negative"] == ["n_far"] * len(queries)
     assert result["scores"] == [[-1.0, float(query)] for query in queries]

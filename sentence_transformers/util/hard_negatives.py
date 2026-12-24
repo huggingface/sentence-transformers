@@ -605,13 +605,14 @@ def mine_hard_negatives(
     positive_query_indices = [idx for idx in range(n_queries) for _ in range(n_positives[idx])]
     flat_positive_indices = [idx for row in positive_indices for idx in row]
 
-    # Compute the positive scores
-    query_embeddings = query_embeddings[positive_query_indices]
-    positive_embeddings = corpus_embeddings[flat_positive_indices]
-    positive_scores = model.similarity_pairwise(query_embeddings, positive_embeddings).to(device)
+    # The CrossEncoder scores the positive pairs itself, so avoid gathering their embeddings in that case.
+    if cross_encoder is None:
+        query_embeddings = query_embeddings[positive_query_indices]
+        positive_embeddings = corpus_embeddings[flat_positive_indices]
+        positive_scores = model.similarity_pairwise(query_embeddings, positive_embeddings).to(device)
+        del positive_embeddings
 
     del query_embeddings
-    del positive_embeddings
     del corpus_embeddings
 
     # Rescore with cross_encoder
