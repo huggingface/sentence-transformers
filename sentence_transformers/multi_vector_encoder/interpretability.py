@@ -83,9 +83,18 @@ def real_query_token_slice(model: MultiVectorEncoder, query: str) -> slice:
         # Expansion models are plain text tokenizers (the pad strategies raise on chat-template
         # backbones), so the content length is simply the query's own token count.
         n_content = len(tokenizer(query, add_special_tokens=False)["input_ids"])
-    else:
-        n_content = len(query_ids) - len(empty_ids)
-    return slice(prefix, prefix + n_content)
+        return slice(prefix, prefix + n_content)
+
+    # Compare the shared suffix (e.g. ColPali's `<pad>` augmentation tail or chat-template end
+    # markers) rather than relying on `len(query_ids) - len(empty_ids)`: when the prompt ends with
+    # a space, SentencePiece/BPE can absorb it into the first query token (`"▁"` + `"cat"` ->
+    # `"▁cat"`), leaving the length diff one short and dropping the last real token (or the whole
+    # single-token query).
+    suffix = 0
+    max_suffix = min(len(empty_ids), len(query_ids)) - prefix
+    while suffix < max_suffix and empty_ids[-1 - suffix] == query_ids[-1 - suffix]:
+        suffix += 1
+    return slice(prefix, len(query_ids) - suffix)
 
 
 def get_n_patches(model: MultiVectorEncoder, image_size: tuple[int, int]) -> tuple[int, int]:
