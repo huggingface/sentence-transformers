@@ -834,9 +834,12 @@ class SentenceTransformer(BaseModel, FitMixin):
 
                 A single device moves the model there, unless a `device_map` or Accelerate hooks control placement. If a list is
                 provided, multi-process encoding will be used. Defaults to None.
-            normalize_embeddings (bool, optional): Whether to normalize returned vectors to have length 1.
+            normalize_embeddings (bool, optional): Whether to normalize returned vectors to have length 1. This happens
+                after truncation. If the model ends with a :class:`~sentence_transformers.sentence_transformer.modules.Normalize`
+                module, full-size embeddings have length 1 even when this is False.
             truncate_dim (int, optional): Maximum number of embedding dimensions to keep. Must be positive.
-                If None, uses the model's default.
+                If None, uses the model's default. Truncated embeddings generally don't have length 1, even if the model
+                ends with a Normalize module. Set ``normalize_embeddings=True`` to compare them with a dot product.
             pool (Dict[Literal["input", "output", "processes"], Any], optional): A pool created by
                 ``start_multi_process_pool()``.
             chunk_size (int, optional): Size of chunks for multi-process encoding.
