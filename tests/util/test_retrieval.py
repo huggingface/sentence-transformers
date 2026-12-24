@@ -443,6 +443,15 @@ def test_community_detection_numpy_input():
     np.testing.assert_array_equal(embeddings, original)
 
 
+def test_community_detection_smaller_communities_after_large_batch():
+    embeddings = torch.eye(3).repeat_interleave(torch.tensor([64, 4, 2]), dim=0)
+
+    communities = community_detection(embeddings, threshold=1.0, min_community_size=3, batch_size=64)
+
+    assert [community[0] for community in communities] == [0, 64]
+    assert [sorted(community) for community in communities] == [list(range(64)), list(range(64, 68))]
+
+
 def test_community_detection_large_batch_size():
     """Test case with a large dataset and batching."""
     embeddings = torch.rand(1000, 128)  # Random embeddings
