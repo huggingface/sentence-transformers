@@ -5,6 +5,7 @@ import inspect
 from collections.abc import Callable, Sequence
 from contextlib import contextmanager
 from dataclasses import fields
+from itertools import chain
 from typing import TYPE_CHECKING, Any, Literal, TypedDict, get_args, get_type_hints
 
 import torch
@@ -1241,23 +1242,39 @@ class Transformer(InputModule):
 
     def _should_flatten_inputs(
         self,
-        modality: Modality,
-        processor_inputs: dict[str, Any],
+        inputs: Sequence[SingleInput | PairInput],
         **kwargs: Any,
     ) -> bool:
         """Whether to pack variable-length text inputs into a single flat sequence (FA2 unpadding).
 
-        Only safe for text-only inputs, since :class:`DataCollatorWithFlattening` only handles
-        ``input_ids`` / ``labels``. Subclasses can override to opt out for specific tasks.
+        Called on the full input list before interleaving and on each batch during preprocessing.
+        Subclasses can override this to opt out for specific tasks.
         """
-        # FA2 unpadding would drop the pad positions before `preprocess` can swap them for the expansion
-        # token, so fall back to padded for expansion queries.
+        if not self.can_flatten_inputs or len(inputs) <= 1:
+            return False
+
+        # Query expansion replaces pad positions with expansion tokens.
         if kwargs.get("task") == "query" and self.query_expansion is not None:
             return False
-        return self.can_flatten_inputs and (
-            modality == "text"
-            or (modality == "message" and self.input_formatter.is_text_only_messages(processor_inputs["message"]))
-        )
+
+        # TODO: Investigate expanding flattening beyond text-only inputs by customizing DataCollatorWithFlattening
+        return self.modalities == ["text"] or all(self.input_formatter.is_text_only(sample) for sample in inputs)
+
+    def _can_adjust_padding(self, processing_kwargs: ProcessingKwargs | None = None) -> bool:
+        """Check whether the processing settings allow re-sorting to add or remove padding."""
+        # Re-sorting shouldn't override the user's requested padding behaviour.
+        options = self._merge_processing_kwargs(processing_kwargs)
+        for key in ("text", "common", "chat_template"):
+            values = options.get(key, {})
+            if (
+                values.get("padding", True) not in (True, "longest")
+                or values.get("pad_to_multiple_of")
+                or values.get("padding_side")
+                or values.get("return_overflowing_tokens")
+                or values.get("return_tensors", "pt") != "pt"
+            ):
+                return False
+        return True
 
     def _is_flash_attention_requested(self) -> bool:
         """Whether the loaded model was configured for FlashAttention-2 (via ``attn_implementation``)."""
@@ -1301,8 +1318,10 @@ class Transformer(InputModule):
             return {}
 
         common_kwargs = {"return_tensors": "pt"}
-        modality_kwargs = {
-            "text": {"padding": True, "truncation": "longest_first"},
+        # A single input skips flattening and must still work with tokenizers that have no pad token.
+        pad_text = len(inputs) > 1 or not self.can_flatten_inputs
+        modality_kwargs: dict[str, dict[str, Any]] = {
+            "text": {"padding": pad_text, "truncation": "longest_first"},
             "audio": {"padding": True},
             "image": {},
             "video": {},
@@ -1394,11 +1413,7 @@ class Transformer(InputModule):
         for modality_key, extra_kwargs in extra_modality_kwargs.items():
             modality_kwargs[modality_key].update(extra_kwargs)
 
-        # Flatten inputs to avoid padding overhead when using flash attention variable-length functions.
-        # Subclasses can override `_should_flatten_inputs` to opt out of flattening for specific tasks
-        # (e.g. ColBERT-style query expansion, which repurposes padding positions as [MASK] tokens and
-        # therefore can't have them dropped by FA2 unpadding).
-        should_flatten = self._should_flatten_inputs(modality, processor_inputs, **kwargs)
+        should_flatten = self._should_flatten_inputs(inputs, **kwargs)
         if should_flatten:
             del common_kwargs["return_tensors"]
             modality_kwargs["text"].pop("padding", None)
@@ -1456,10 +1471,15 @@ class Transformer(InputModule):
                 processor_output["num_videos_per_sample"] = torch.tensor(num_videos, dtype=torch.long)
 
         if should_flatten:
-            # DataCollatorWithFlattening expects list[dict], but the processor returns dict[str, list].
-            per_sample = [dict(zip(processor_output, values)) for values in zip(*processor_output.values())]
+            # DataCollatorWithFlattening drops segment IDs, which distinguish the two parts of a text pair.
+            token_type_ids = processor_output.get("token_type_ids")
+            per_sample = [{"input_ids": ids} for ids in processor_output["input_ids"]]
             processor_output = self.data_collator(per_sample)
             processor_output.pop("labels", None)
+            if token_type_ids is not None:
+                processor_output["token_type_ids"] = torch.tensor(
+                    [list(chain.from_iterable(token_type_ids))], dtype=torch.long
+                )
             if self._flatten_position_offset:
                 processor_output["position_ids"] = processor_output["position_ids"] + self._flatten_position_offset
 

@@ -37,6 +37,7 @@ from transformers import __version__ as transformers_version
 
 from sentence_transformers import CrossEncoder
 from sentence_transformers.base.modules import Dense
+from sentence_transformers.cross_encoder.modules import LogitScore, Transformer
 from sentence_transformers.sentence_transformer.modules import StaticEmbedding
 from sentence_transformers.util.decorators import (
     cross_encoder_init_args_decorator,
@@ -1259,6 +1260,64 @@ Judge whether the Document meets the requirements based on the Query and the Ins
 
     # Assert scores match expected values with tolerance
     assert scores == pytest.approx(expected_scores, abs=1e-4)
+
+
+@pytest.mark.parametrize("architecture", ["llama", "gpt2"])
+def test_causal_token_sorted_batches(tmp_path: Path, architecture: str) -> None:
+    if architecture == "llama":
+        config = LlamaConfig.from_dict(
+            {
+                "vocab_size": 4,
+                "hidden_size": 8,
+                "intermediate_size": 16,
+                "num_hidden_layers": 1,
+                "num_attention_heads": 2,
+            }
+        )
+        LlamaForCausalLM(config).save_pretrained(tmp_path)
+    else:
+        config = GPT2Config.from_dict(
+            {
+                "vocab_size": 4,
+                "n_embd": 8,
+                "n_layer": 1,
+                "n_head": 2,
+                "n_positions": 32,
+                "bos_token_id": 1,
+                "eos_token_id": 1,
+            }
+        )
+        GPT2LMHeadModel(config).save_pretrained(tmp_path)
+    tokenizer = Tokenizer(WordLevel({"[PAD]": 0, "[UNK]": 1, "yes": 2, "no": 3}, unk_token="[UNK]"))
+    tokenizer.pre_tokenizer = Whitespace()
+    PreTrainedTokenizerFast(
+        tokenizer_object=tokenizer, pad_token="[PAD]", unk_token="[UNK]", chat_template=RERANKER_TEMPLATE
+    ).save_pretrained(tmp_path)
+    transformer = Transformer(str(tmp_path), transformer_task="text-generation")
+    model = CrossEncoder(modules=[transformer, LogitScore(true_token_id=2, false_token_id=3)], device="cpu")
+    pairs = [("yes", "international"), ("yes", "yes no"), ("yes", "yes no yes no yes")]
+    options = {"text": {"logits_to_keep": 2}}
+    batches = list(
+        model._inference_batches(
+            inputs=pairs, batch_size=2, show_progress_bar=False, preprocess_kwargs={"processing_kwargs": options}
+        )
+    )
+    assert [indices.tolist() for indices, _ in batches] == [[2, 1], [0]]
+    for indices, batch in batches:
+        expected = model.preprocess([pairs[i] for i in indices], processing_kwargs=options)
+        assert batch["logits_to_keep"] == 2
+        assert batch["attention_mask"][:, -1].all()
+        for key in ("input_ids", "attention_mask"):
+            torch.testing.assert_close(batch[key], expected[key])
+
+    if architecture == "gpt2":
+        # Left padding shifts GPT-2's absolute positions, so compare with the same batch composition.
+        expected = np.concatenate([model.predict(pairs[:1]), model.predict(pairs[1:])])
+    else:
+        expected = model.predict(pairs, batch_size=1)
+    np.testing.assert_allclose(model.predict(pairs, batch_size=2), expected, atol=1e-5)
+    with pytest.raises(ValueError, match="ends in a padding token"):
+        model.predict(pairs, batch_size=2, processing_kwargs={"text": {"padding_side": "right"}})
 
 
 def test_default_logit_score_warning(tmp_path: Path, caplog) -> None:
