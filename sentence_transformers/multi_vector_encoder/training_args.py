@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 from dataclasses import dataclass, field
 from typing import Union
 
@@ -33,7 +34,7 @@ class MultiVectorEncoderTrainingArguments(BaseTrainingArguments):
 
     _VALID_DICT_FIELDS = [*BaseTrainingArguments._VALID_DICT_FIELDS, "max_length"]
 
-    max_length: Union[int, None, dict[str, int]] = field(  # noqa: UP007
+    max_length: Union[int, str, None, dict[str, int]] = field(  # noqa: UP007
         default=None,
         metadata={
             "help": "Maximum token length for training and evaluation-loss tokenization. Either 1) an int "
@@ -41,3 +42,15 @@ class MultiVectorEncoderTrainingArguments(BaseTrainingArguments):
             "inference, and the saved model keep the model's own configuration."
         },
     )
+
+    def __post_init__(self):
+        super().__post_init__()
+
+        if isinstance(self.max_length, str):
+            try:
+                self.max_length = json.loads(self.max_length)
+            except json.JSONDecodeError:
+                raise ValueError(
+                    "The `max_length` argument must be an integer or a dictionary mapping tasks to maximum lengths. "
+                    "A stringified integer or dictionary also works."
+                )
