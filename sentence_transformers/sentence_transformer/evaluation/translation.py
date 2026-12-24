@@ -8,6 +8,7 @@ import torch
 
 from sentence_transformers.base.evaluation.evaluator import BaseEvaluator
 from sentence_transformers.util import pytorch_cos_sim
+from sentence_transformers.util.tensor import _tensor_to_numpy
 
 if TYPE_CHECKING:
     from torch import Tensor
@@ -109,7 +110,7 @@ class TranslationEvaluator(BaseEvaluator):
         embeddings1 = torch.stack(self.embed_inputs(model, self.source_sentences))
         embeddings2 = torch.stack(self.embed_inputs(model, self.target_sentences))
 
-        cos_sims = pytorch_cos_sim(embeddings1, embeddings2).detach().cpu().numpy()
+        cos_sims = _tensor_to_numpy(pytorch_cos_sim(embeddings1, embeddings2).detach())
 
         correct_src2trg = 0
         correct_trg2src = 0
