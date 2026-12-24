@@ -19,7 +19,6 @@ def _make_loss(margin: float, mini_batch_size: int = 32) -> CachedGISTEmbedLoss:
     obj = CachedGISTEmbedLoss.__new__(CachedGISTEmbedLoss)
     torch.nn.Module.__init__(obj)
     obj.temperature = 0.01
-    obj.similarity_fct = torch.nn.CosineSimilarity(dim=-1)
     obj.mini_batch_size = mini_batch_size
     obj.show_progress_bar = False
     obj.margin_strategy = "absolute"
@@ -254,7 +253,6 @@ def _make_relative_loss(margin: float) -> CachedGISTEmbedLoss:
     obj = CachedGISTEmbedLoss.__new__(CachedGISTEmbedLoss)
     torch.nn.Module.__init__(obj)
     obj.temperature = 0.01
-    obj.similarity_fct = torch.nn.CosineSimilarity(dim=-1)
     obj.mini_batch_size = 32
     obj.show_progress_bar = False
     obj.margin_strategy = "relative"
