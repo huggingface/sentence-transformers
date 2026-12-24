@@ -210,3 +210,13 @@ def test_multi_process_empty_inputs_skip_pool_creation(monkeypatch):
     monkeypatch.setattr(SentenceTransformer, "start_multi_process_pool", start_pool)
     model = SentenceTransformer.__new__(SentenceTransformer)
     assert model._multi_process([], device=["cpu"]) == []
+
+
+def test_multi_process_rejects_unpicklable_arguments():
+    # The pool's queue pickles in a feeder thread that only prints failures, so the call would wait forever
+    pool = {"input": queue.Queue(), "output": queue.Queue(), "processes": [None]}
+    model = CrossEncoder.__new__(CrossEncoder)
+
+    with pytest.raises(TypeError, match="`activation_fn` cannot be pickled"):
+        model._multi_process(["a"], pool=pool, activation_fn=lambda scores: scores)
+    assert pool["input"].empty()
