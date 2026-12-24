@@ -1196,7 +1196,9 @@ class BaseTrainer(Trainer, ABC):
                     self.add_dataset_name_transform,
                     dataset_name=dataset_name,
                     **dataset._format_kwargs,
-                )
+                ),
+                columns=dataset._format_columns,
+                output_all_columns=dataset._output_all_columns,
             )
 
         # ... otherwise, we have an IterableDataset and we need to map it, which performs the same operation as above
