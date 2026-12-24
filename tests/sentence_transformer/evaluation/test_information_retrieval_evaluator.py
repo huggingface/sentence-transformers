@@ -255,6 +255,34 @@ def test_repeated_cutoffs_preserve_scores_and_headers(test_data, mock_model):
     assert repeated.csv_headers == baseline.csv_headers
 
 
+@pytest.mark.parametrize(
+    ("group", "metrics"),
+    [
+        ("ndcg", ["ndcg"]),
+        ("mrr", ["mrr"]),
+        ("map", ["map"]),
+        ("accuracy", ["accuracy"]),
+        ("precision_recall", ["recall", "precision"]),
+    ],
+)
+def test_single_metric_group(test_data, mock_model, group, metrics):
+    cutoffs = dict(mrr_at_k=[], ndcg_at_k=[], accuracy_at_k=[], precision_recall_at_k=[], map_at_k=[])
+    baseline = InformationRetrievalEvaluator(*test_data, **dict.fromkeys(cutoffs, [3, 1]))(mock_model)
+    cutoffs[f"{group}_at_k"] = [3, 1]
+    evaluator = InformationRetrievalEvaluator(*test_data, **cutoffs)
+
+    expected = {f"cosine_{metric}@{k}" for metric in metrics for k in (3, 1)}
+    assert evaluator(mock_model) == {key: baseline[key] for key in expected}
+    assert evaluator.primary_metric == f"cosine_{metrics[0]}@3"
+
+
+def test_no_metric_cutoffs(test_data):
+    with pytest.raises(ValueError, match="At least one retrieval metric cutoff"):
+        InformationRetrievalEvaluator(
+            *test_data, mrr_at_k=[], ndcg_at_k=[], accuracy_at_k=[], precision_recall_at_k=[], map_at_k=[]
+        )
+
+
 def test_metrics(test_data, mock_model, tmp_path: Path):
     queries, corpus, relevant_docs = test_data
 
