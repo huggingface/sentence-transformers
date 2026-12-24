@@ -444,6 +444,19 @@ class TestFormatExampleValue:
         result = BaseModelCardData._format_example_value("a|b")
         assert "\\|" in result
 
+    @pytest.mark.parametrize(
+        ("value", "expected"),
+        [
+            ("List<String> a &amp; b", "List&lt;String&gt; a &amp;amp; b"),
+            ("line1\r\nline2\rline3", "line1<br>line2<br>line3"),
+            (["a|<b>"] * 2, "['a\\|&lt;b&gt;', 'a\\|&lt;b&gt;']"),
+            (["a|<b>"] * 6, "[" + "'a\\|&lt;b&gt;', " * 5 + "...]"),
+        ],
+        ids=["html", "carriage_return", "short_list", "truncated_list"],
+    )
+    def test_text_is_safe_in_markdown_table(self, value, expected) -> None:
+        assert BaseModelCardData._format_example_value(value) == expected
+
     @pytest.mark.skipif(PILModule is None, reason="Pillow not installed")
     def test_pil_image_placeholder(self) -> None:
         img = _make_pil_image(100, 200)
