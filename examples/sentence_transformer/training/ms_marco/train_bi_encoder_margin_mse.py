@@ -112,7 +112,7 @@ def main():
         per_device_train_batch_size=train_batch_size,
         per_device_eval_batch_size=train_batch_size,
         learning_rate=5e-5,
-        warmup_ratio=0.1,
+        warmup_steps=0.1,
         bf16=True,
         # Optional tracking/debugging parameters:
         eval_strategy="steps",

@@ -176,7 +176,7 @@ def main():
         per_device_train_batch_size=train_batch_size,
         per_device_eval_batch_size=train_batch_size,
         learning_rate=3.2e-5,
-        warmup_ratio=0.1,
+        warmup_steps=0.1,
         bf16=True,
         batch_sampler=BatchSamplers.NO_DUPLICATES,  # MNRL benefits from no duplicates in a batch
         # Optional tracking/debugging parameters:

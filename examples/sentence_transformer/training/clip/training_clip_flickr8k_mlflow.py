@@ -82,7 +82,7 @@ args = SentenceTransformerTrainingArguments(
     learning_rate=2e-5,
     per_device_train_batch_size=train_batch_size,
     per_device_eval_batch_size=train_batch_size,
-    warmup_ratio=0.1,
+    warmup_steps=0.1,
     bf16=True,  # Replace with fp16=True if your GPU lacks BF16 support
     # Optional tracking/debugging parameters:
     eval_strategy="steps",
