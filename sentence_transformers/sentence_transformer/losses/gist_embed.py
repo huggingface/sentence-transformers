@@ -7,6 +7,7 @@ import torch
 from torch import Tensor, nn
 from transformers import PreTrainedTokenizerBase
 
+from sentence_transformers.base.losses.gradcache import has_static_embedding_input
 from sentence_transformers.base.losses.merged_forward import embed_columns
 from sentence_transformers.sentence_transformer.model import SentenceTransformer
 from sentence_transformers.sentence_transformer.modules import StaticEmbedding
@@ -38,7 +39,8 @@ class GISTEmbedLoss(nn.Module):
             - "relative": Discards negatives whose similarity score is greater than ``positive_score - abs(positive_score) * margin``.
 
         Args:
-            model: SentenceTransformer model based on a `transformers` model.
+            model: SentenceTransformer model based on a `transformers` model or a
+                :class:`~sentence_transformers.sentence_transformer.modules.StaticEmbedding`.
             guide: SentenceTransformer model to guide the in-batch negative sample selection.
                 Its parameters are frozen unless shared with ``model``.
             temperature: Temperature parameter to scale the cosine similarities. Inverse of the ``scale`` parameter
@@ -109,23 +111,24 @@ class GISTEmbedLoss(nn.Module):
         self.similarity_fct = nn.CosineSimilarity(dim=-1)
         if not hasattr(model, "tokenizer") or not hasattr(guide, "tokenizer"):
             raise ValueError("Both the training model and the guiding model must have a tokenizer attribute.")
-        if not isinstance(model.tokenizer, PreTrainedTokenizerBase) or not isinstance(
+        is_static = isinstance(model[0], StaticEmbedding)
+        if not is_static and has_static_embedding_input(model):
+            raise ValueError("GISTEmbedLoss is not compatible with a Router that contains a StaticEmbedding.")
+        if not (is_static or isinstance(model.tokenizer, PreTrainedTokenizerBase)) or not isinstance(
             guide.tokenizer, PreTrainedTokenizerBase
         ):
             raise ValueError(
-                "Both the training model and the guiding model must use a PreTrainedTokenizer from transformers."
+                "The guiding model must use a PreTrainedTokenizer from transformers, and so must the training model "
+                "unless it is based on a StaticEmbedding."
             )
+        # StaticEmbedding features are a flat token stream that the guide cannot embed, so always retokenize those.
         self.must_retokenize = (
-            model.tokenizer.get_vocab() != guide.tokenizer.get_vocab() or guide.max_seq_length < model.max_seq_length
+            is_static
+            or model.tokenizer.get_vocab() != guide.tokenizer.get_vocab()
+            or guide.max_seq_length < model.max_seq_length
         )
         if self.must_retokenize:
             self.tokenizer = self.model.tokenizer
-
-            if isinstance(self.model[0], StaticEmbedding):
-                raise ValueError(
-                    "If we must retokenize because the guide model has a different tokenizer, "
-                    "then the Sentence Transformer model must not be based on a StaticEmbedding."
-                )
 
         if margin_strategy not in ("absolute", "relative"):
             raise ValueError("margin_strategy must be 'absolute' or 'relative'.")
@@ -161,7 +164,14 @@ class GISTEmbedLoss(nn.Module):
                         input_ids = [
                             flat_input_ids[start:end] for start, end in zip(cu_seq_lens[:-1], cu_seq_lens[1:])
                         ]
-                    decoded = self.tokenizer.batch_decode(input_ids, skip_special_tokens=True)
+                    if "offsets" in sentence_feature:
+                        # StaticEmbedding: a flat token stream with the start of each text, and a `tokenizers` Tokenizer
+                        flat_input_ids = input_ids.tolist()
+                        offsets = [*sentence_feature["offsets"].tolist(), len(flat_input_ids)]
+                        input_ids = [flat_input_ids[start:end] for start, end in zip(offsets[:-1], offsets[1:])]
+                        decoded = self.tokenizer.decode_batch(input_ids, skip_special_tokens=True)
+                    else:
+                        decoded = self.tokenizer.batch_decode(input_ids, skip_special_tokens=True)
                     guide_features.append(batch_to_device(self.guide.preprocess(decoded), self.guide.device))
 
             guide_embeddings = embed_columns(self.guide, guide_features)
