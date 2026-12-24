@@ -437,7 +437,8 @@ def compute_count_vector(embeddings: torch.Tensor) -> torch.Tensor:
         if embeddings.values().numel() > 0:
             # Coalescing leaves at most one entry per sample and dimension.
             columns = embeddings.indices()[1]
-            count_vector.scatter_add_(0, columns, torch.ones_like(columns, dtype=count_vector.dtype))
+            ones = count_vector.new_ones(()).expand_as(columns)
+            count_vector.scatter_add_(0, columns, ones)
         return count_vector
     else:
         raise ValueError(f"Expected 1D or 2D tensor, got {embeddings.dim()}D")
