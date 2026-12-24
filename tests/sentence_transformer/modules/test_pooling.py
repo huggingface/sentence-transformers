@@ -844,6 +844,97 @@ def test_pooling_mean_external_normalizer_dtype(
     assert torch.isfinite(token_embeddings.grad).all()
 
 
+@requires_transformers_v5
+@pytest.mark.parametrize("pooling_mode", ["lasttoken", ("cls", "lasttoken"), ("lasttoken", "mean")])
+@pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16, torch.float32, torch.float64])
+def test_pooling_flattened_lasttoken_excludes_prompt_only_sequences(
+    pooling_mode: str | tuple[str, ...], dtype: torch.dtype, device: str
+) -> None:
+    torch.manual_seed(0)
+    base_embeddings = torch.randn(3, 5, 4, dtype=dtype, device=device)
+    attention_mask = torch.tensor(
+        [
+            [1, 1, 0, 0, 0],
+            [1, 1, 1, 0, 0],
+            [1, 1, 1, 1, 1],
+        ],
+        dtype=torch.long,
+        device=device,
+    )
+    padded_embeddings = base_embeddings.clone().requires_grad_(True)
+    flat_source = base_embeddings.clone().requires_grad_(True)
+
+    padded_features = {
+        "token_embeddings": padded_embeddings,
+        "attention_mask": attention_mask,
+        "prompt_length": 3,
+    }
+    flat_features = cast(dict[str, Any], _build_flattened_features(flat_source, attention_mask))
+    flat_features["prompt_length"] = 3
+
+    pooling = Pooling(embedding_dimension=4, pooling_mode=pooling_mode, include_prompt=False)
+    padded_output = pooling(padded_features)["sentence_embedding"]
+    flat_output = pooling(flat_features)["sentence_embedding"]
+
+    assert flat_output.dtype == padded_output.dtype
+    torch.testing.assert_close(flat_output, padded_output, rtol=0, atol=0)
+    if pooling_mode == "lasttoken":
+        assert torch.equal(flat_output[:2], torch.zeros_like(flat_output[:2]))
+        torch.testing.assert_close(flat_output[2], base_embeddings[2, 4], rtol=0, atol=0)
+
+    padded_output.sum().backward()
+    flat_output.sum().backward()
+    # Padded mean pooling overflows 1 / 1e-9 in float16 on prompt-only rows, producing NaN grads.
+    if dtype == torch.float16 and "mean" in pooling_mode:
+        assert torch.equal(flat_source.grad[:2], torch.zeros_like(flat_source.grad[:2]))
+        torch.testing.assert_close(flat_source.grad[2], padded_embeddings.grad[2], rtol=0, atol=0)
+    else:
+        torch.testing.assert_close(flat_source.grad, padded_embeddings.grad, rtol=0, atol=0)
+
+    if pooling_mode == "lasttoken":
+        include_pooling = Pooling(embedding_dimension=4, pooling_mode="lasttoken", include_prompt=True)
+        included_features = cast(dict[str, Any], _build_flattened_features(base_embeddings, attention_mask))
+        included_features["prompt_length"] = 3
+        included_output = include_pooling(included_features)["sentence_embedding"]
+        assert torch.all(included_output[:2].abs().sum(dim=1) > 0)
+
+
+@requires_transformers_v5
+def test_pooling_flattened_lasttoken_matches_padded_with_model(stsb_bert_tiny_model: SentenceTransformer) -> None:
+    transformer = stsb_bert_tiny_model[0]
+    features = transformer.preprocess(
+        ["hello", "world again"],
+        prompt="search query: ",
+        processing_kwargs={"text": {"max_length": 3, "truncation": True}},
+    )
+    assert "prompt_length" in features
+    assert (features["attention_mask"].sum(dim=1) <= features["prompt_length"]).all()
+
+    device_features = {
+        key: value.to(stsb_bert_tiny_model.device) if isinstance(value, torch.Tensor) else value
+        for key, value in features.items()
+    }
+    with torch.no_grad():
+        padded_features = transformer.forward(dict(device_features))
+
+    flat_features = cast(
+        dict[str, Any],
+        _build_flattened_features(padded_features["token_embeddings"], padded_features["attention_mask"]),
+    )
+    flat_features["prompt_length"] = padded_features["prompt_length"]
+
+    pooling = Pooling(
+        embedding_dimension=stsb_bert_tiny_model.get_embedding_dimension(),
+        pooling_mode="lasttoken",
+        include_prompt=False,
+    )
+    padded_output = pooling(padded_features)["sentence_embedding"]
+    flat_output = pooling(flat_features)["sentence_embedding"]
+
+    torch.testing.assert_close(flat_output, padded_output, rtol=0, atol=0)
+    assert torch.equal(flat_output, torch.zeros_like(flat_output))
+
+
 def test_pooling_invalid_mode_raises() -> None:
     with pytest.raises(ValueError, match="Invalid pooling mode"):
         Pooling(embedding_dimension=8, pooling_mode="nonexistent")
