@@ -463,7 +463,8 @@ class BaseTrainer(Trainer, ABC):
                             f"{type(loss).__name__} has trainable parameters outside `model` that DDP does not "
                             "synchronize. Use single-device training for this loss."
                         )
-                # Wrappers such as DDP may hide model methods that losses call in `forward`.
+                # Wrappers such as DDP, DataParallel, and FSDP may hide model methods/attributes
+                # that losses call in `forward`.
                 for attr in (
                     "preprocess",
                     "_can_flatten_inputs",
@@ -474,6 +475,15 @@ class BaseTrainer(Trainer, ABC):
                 ):
                     if hasattr(child, attr) and not hasattr(model, attr):
                         setattr(model, attr, getattr(child, attr))
+                if not hasattr(model, "device"):
+                    for device_attr in ("compute_device", "src_device_obj"):
+                        device = getattr(model, device_attr, None)
+                        if device is not None:
+                            break
+                    else:
+                        device = getattr(child, "device", None)
+                    if device is not None:
+                        setattr(model, "device", device)
                 loss.model = model
             elif isinstance(child, torch.nn.Module):
                 setattr(loss, name, self.override_model_in_loss(child, model))
