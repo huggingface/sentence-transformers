@@ -83,6 +83,28 @@ The following table shows the speedup of DDP over DP and no parallelism given a 
      - ``torchrun --nproc_per_node=4 train_script.py`` or ``accelerate launch --num_processes 4 train_script.py``
      - **6980 (2.562x speedup)**
 
+Batch size and in-batch comparisons
+-----------------------------------
+
+In DDP, each process computes the loss on its own batch unless the loss gathers examples from other processes.
+DDP synchronizes gradients, and ``gradient_accumulation_steps`` lets several batches contribute to one optimizer
+step. The loss still runs on each batch separately.
+
+A batch with ``per_device_train_batch_size=1`` can leave a loss without any comparisons, even with gradient
+accumulation.
+
+- With a dataset of labeled sentence pairs, :class:`~sentence_transformers.sentence_transformer.losses.CoSENTLoss`
+  and :class:`~sentence_transformers.sentence_transformer.losses.AnglELoss` compare pairs with different labels
+  within the same batch.
+- With only ``(anchor, positive)`` pairs and the default settings, including ``gather_across_devices=False``,
+  :class:`~sentence_transformers.sentence_transformer.losses.MultipleNegativesRankingLoss` needs another pair
+  in the same batch to provide an in-batch negative.
+
+Without these comparisons, these configurations produce zero loss and zero gradients. For example, using
+``per_device_train_batch_size=2`` and ``gradient_accumulation_steps=1`` puts two examples in each full batch.
+Using batch size 1 and accumulating two steps processes the same number of examples per optimizer step,
+but each loss calculation sees only one example.
+
 FSDP
 ----
 
