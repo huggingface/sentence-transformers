@@ -21,7 +21,7 @@ from sentence_transformers.base.modality_types import SingleInput
 from sentence_transformers.base.model import BaseModel
 from sentence_transformers.base.modules import Transformer
 from sentence_transformers.sentence_transformer.modules import Pooling
-from sentence_transformers.util import batch_to_device
+from sentence_transformers.util import batch_to_device, repad_flattened_features
 from sentence_transformers.util.decorators import deprecated_kwargs
 from sentence_transformers.util.misc import _to_list
 from sentence_transformers.util.quantization import quantize_embeddings
@@ -980,7 +980,6 @@ class SentenceTransformer(BaseModel, FitMixin):
 
             features = batch_to_device(features, device)
 
-            # Route through __call__ so that model.compile() applies to the forward pass.
             out_features = self(features, **kwargs)
             if is_hpu:
                 out_features = copy.deepcopy(out_features)
@@ -991,6 +990,8 @@ class SentenceTransformer(BaseModel, FitMixin):
             if output_value == "token_embeddings":
                 embeddings = _unpad_token_embeddings(out_features)
             elif output_value is None:
+                if "cu_seq_lens_q" in out_features and "token_embeddings" in out_features:
+                    out_features = repad_flattened_features(out_features)
                 embeddings = []
                 for idx in range(len(inputs_batch)):
                     batch_item = {}

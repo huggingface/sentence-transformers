@@ -51,6 +51,7 @@ class SparseAutoEncoder(Module):
         dead_threshold: Threshold for dead neurons. Neurons with non-zero activations below this threshold are considered dead. Defaults to 30.
     """
 
+    supports_flattened_inputs = True
     config_keys = ["input_dim", "hidden_dim", "k", "k_aux", "normalize", "dead_threshold"]
 
     forward_kwargs = {"max_active_dims"}

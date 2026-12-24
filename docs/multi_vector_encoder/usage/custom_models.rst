@@ -67,6 +67,11 @@ To reproduce the full classic recipe, initialize the modules explicitly::
 An optional :class:`~sentence_transformers.multi_vector_encoder.modules.HierarchicalTokenPooling`
 module can be appended after ``Normalize`` to bake document token pooling into the checkpoint.
 
+If you add a custom module after ``MultiVectorMask``, keep in mind that even
+:ref:`flattened inputs <custom-module-flattened-inputs>` can have an ``attention_mask``.
+It marks which tokens count toward scoring. For example, a punctuation token can be present
+in ``token_embeddings`` but excluded from scoring.
+
 What Released Checkpoints Configure
 -----------------------------------
 

@@ -15,7 +15,7 @@ from torch import Tensor, nn
 
 from sentence_transformers.base.modules.module import Module
 from sentence_transformers.util.kernels import _configure_kernel, use_kernel_forward_from_hub
-from sentence_transformers.util.tensor import _unpad_token_embeddings
+from sentence_transformers.util.tensor import _restore_padded_inputs, _unpad_token_embeddings
 
 if TYPE_CHECKING:
     from transformers import KernelConfig
@@ -75,6 +75,7 @@ class BaseTokenPooling(Module, ABC):
             encoded without a task count as ``"document"``.
     """
 
+    supports_flattened_inputs = True
     config_keys: list[str] = ["tasks"]
     forward_kwargs: set[str] = {"task"}
 
@@ -113,6 +114,8 @@ class BaseTokenPooling(Module, ABC):
 
         features["token_embeddings"] = pooled_embeddings
         features["attention_mask"] = pooled_mask
+        if "cu_seq_lens_q" in features:
+            _restore_padded_inputs(features)
         return features
 
     @overload

@@ -310,6 +310,23 @@ class TestPicklability:
 
 
 class TestPipelineModuleForward:
+    def test_pooling_restores_packed_sequence_boundaries(self) -> None:
+        pooling = LambdaTokenPooling(pool_fn=lambda tokens: tokens[::2])
+        features = {
+            "token_embeddings": torch.arange(7.0).reshape(1, 7, 1),
+            "input_ids": torch.arange(1, 8).reshape(1, 7),
+            "attention_mask": torch.tensor([[1, 0, 1, 1, 1, 0, 1]]),
+            "cu_seq_lens_q": torch.tensor([0, 4, 7]),
+            "cu_seq_lens_k": torch.tensor([0, 4, 7]),
+            "position_ids": torch.tensor([[0, 1, 2, 3, 0, 1, 2]]),
+        }
+        assert pooling(features, task="query") is features
+        out = pooling(features, task="document")
+        assert set(out) == {"token_embeddings", "input_ids", "attention_mask"}
+        assert out["input_ids"].tolist() == [[1, 2, 3, 4], [5, 6, 7, 0]]
+        assert out["token_embeddings"].squeeze(-1).tolist() == [[0, 3], [4, 0]]
+        assert out["attention_mask"].tolist() == [[True, True], [True, False]]
+
     def test_forward_pools_documents(self) -> None:
         pooling = HierarchicalTokenPooling(pool_factor=2)
         features = {

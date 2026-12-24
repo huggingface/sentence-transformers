@@ -26,8 +26,123 @@ from sentence_transformers.base.evaluation import BaseEvaluator
 from sentence_transformers.base.modality_types import MessageDict
 from sentence_transformers.base.model import BaseModel
 from sentence_transformers.base.model_card import BaseModelCardData
-from sentence_transformers.base.modules import Dense
+from sentence_transformers.base.modules import Dense, Normalize, Router
 from sentence_transformers.base.modules.module import Module
+from sentence_transformers.sentence_transformer.modules import Pooling
+
+
+@pytest.mark.parametrize("routed", [False, True])
+def test_repad_before_incompatible_module(routed: bool) -> None:
+    class PaddedNormalize(Normalize):
+        supports_flattened_inputs = False
+
+        def forward(self, features):
+            assert "cu_seq_lens_q" not in features
+            assert "position_ids" not in features
+            assert features["input_ids"].tolist() == [[1, 2, 3], [4, 5, 0]]
+            assert features["all_layer_embeddings"][0].shape == (2, 3, 1)
+            assert features["attention_mask"].tolist() == [[True, False, True], [False, False, False]]
+            return features
+
+    class FlatNormalize(Normalize):
+        def forward(self, features):
+            assert features["token_embeddings"].shape == (1, 5, 1)
+            return features
+
+    modules: list[Module] = [FlatNormalize(), PaddedNormalize()]
+    model = SentenceTransformer(modules=[Router({"text": modules})] if routed else [*modules], device="cpu")
+    embeddings = torch.arange(5.0).reshape(1, 5, 1).requires_grad_()
+    features = {
+        "token_embeddings": embeddings,
+        "all_layer_embeddings": (embeddings,),
+        "input_ids": torch.arange(1, 6).reshape(1, 5),
+        "position_ids": torch.tensor([[0, 1, 2, 0, 1]]),
+        "attention_mask": torch.tensor([[True, False, True, False, False]]),
+        "cu_seq_lens_q": torch.tensor([0, 3, 5]),
+    }
+    calls = []
+    with (
+        modules[0].register_forward_hook(lambda module, args, output: calls.append(output["token_embeddings"].shape)),
+        modules[1].register_forward_pre_hook(lambda module, args: calls.append(args[0]["token_embeddings"].shape)),
+    ):
+        out = model(features)
+    assert calls == [(1, 5, 1), (2, 3, 1)]
+    assert out["token_embeddings"].shape == (2, 3, 1)
+    out["token_embeddings"][out["attention_mask"]].sum().backward()
+    torch.testing.assert_close(embeddings.grad, torch.tensor([[[1.0], [0.0], [1.0], [0.0], [0.0]]]))
+
+
+def test_custom_module_decides_flattened_support_per_batch() -> None:
+    class CustomModule(nn.Identity):
+        def supports_flattened_inputs(self, features):
+            return "attention_mask" not in features
+
+    model = SentenceTransformer(modules=[CustomModule()], device="cpu")
+    features = {"token_embeddings": torch.ones(1, 5, 1), "cu_seq_lens_q": torch.tensor([0, 2, 5])}
+    assert model(features.copy())["token_embeddings"].shape == (1, 5, 1)
+    features["attention_mask"] = torch.tensor([[True, False, True, True, True]])
+    assert model(features)["token_embeddings"].shape == (2, 3, 1)
+
+
+def test_dense_and_normalize_keep_flattened_tokens() -> None:
+    model = SentenceTransformer(
+        modules=[Dense(4, 2, module_input_name="token_embeddings"), Normalize(module_input_name="token_embeddings")],
+        device="cpu",
+    )
+    tokens = torch.randn(1, 5, 4)
+    expected = [model({"token_embeddings": row})["token_embeddings"] for row in tokens.split([2, 3], dim=1)]
+    out = model({"token_embeddings": tokens, "cu_seq_lens_q": torch.tensor([0, 2, 5])})
+    assert out["cu_seq_lens_q"].tolist() == [0, 2, 5]
+    torch.testing.assert_close(out["token_embeddings"], torch.cat(expected, dim=1))
+
+
+def test_pooling_uses_attention_mask_only_for_padded_inputs() -> None:
+    model = SentenceTransformer(modules=[Pooling(1)], device="cpu")
+    tokens = torch.tensor([[[1.0], [9.0]], [[3.0], [7.0]]])
+    mask = torch.tensor([[True, False], [True, True]])
+    padded = model({"token_embeddings": tokens, "attention_mask": mask})
+    flat = model(
+        {
+            "token_embeddings": tokens.reshape(1, 4, 1),
+            "attention_mask": mask.reshape(1, 4),
+            "cu_seq_lens_q": torch.tensor([0, 2, 4]),
+        }
+    )
+    assert padded["sentence_embedding"].flatten().tolist() == [1.0, 5.0]
+    assert flat["sentence_embedding"].flatten().tolist() == [5.0, 5.0]
+
+
+@pytest.mark.parametrize(
+    ("model_class", "pooled"), [(SentenceTransformer, False), (SentenceTransformer, True), (MultiVectorEncoder, False)]
+)
+def test_flattened_token_output_layout(model_class, pooled: bool, monkeypatch: pytest.MonkeyPatch) -> None:
+    module = Pooling(1) if pooled else Normalize(module_input_name="token_embeddings")
+    model = model_class(modules=[module], device="cpu")
+    features = {
+        "token_embeddings": torch.tensor([[[1.0], [1.0], [1.0], [-1.0], [-1.0]]]),
+        "cu_seq_lens_q": torch.tensor([0, 3, 5]),
+    }
+    original_forward = model.forward
+
+    def forward(input, task=None):
+        return original_forward(input, task=task)
+
+    monkeypatch.setattr(model, "forward", forward)
+    monkeypatch.setattr(model, "preprocess", lambda inputs, **kwargs: features.copy())
+    direct = model(features.copy())
+    assert direct["token_embeddings"].shape == (1, 5, 1)
+    assert direct["cu_seq_lens_q"].tolist() == [0, 3, 5]
+
+    texts = ["longer", "a"]
+    tokens = model.encode(texts, output_value="token_embeddings", convert_to_numpy=False)
+    raw = model.encode(texts, output_value=None)
+    for i, (row, embedding) in enumerate(zip(raw, tokens, strict=True)):
+        assert "cu_seq_lens_q" not in row
+        assert row["token_embeddings"].shape == (3, 1)
+        assert len(embedding) == (3, 2)[i]
+        torch.testing.assert_close(row["token_embeddings"][row["attention_mask"]], embedding)
+        if pooled:
+            torch.testing.assert_close(row["sentence_embedding"], direct["sentence_embedding"][i])
 
 
 @pytest.mark.parametrize("model_class", [SentenceTransformer, MultiVectorEncoder])
@@ -56,6 +171,21 @@ def test_preprocess_mixed_chat_and_text_matches_solo() -> None:
     torch.testing.assert_close(mixed["input_ids"][0], solo["input_ids"][0])
     torch.testing.assert_close(mixed["pixel_values"], solo["pixel_values"])
     assert mixed["num_images_per_sample"].tolist() == [1, 0]
+
+
+@pytest.mark.parametrize("model_class", [SentenceTransformer, MultiVectorEncoder])
+def test_raw_output_without_token_embeddings(model_class, monkeypatch: pytest.MonkeyPatch) -> None:
+    class CustomOutput(torch.nn.Module):
+        supports_flattened_inputs = True
+
+        def forward(self, features):
+            return {"lengths": features["cu_seq_lens_q"].diff(), "cu_seq_lens_q": features["cu_seq_lens_q"]}
+
+    model = model_class(modules=[CustomOutput()], device="cpu")
+    features = {"token_embeddings": torch.ones(1, 5, 1), "cu_seq_lens_q": torch.tensor([0, 3, 5])}
+    monkeypatch.setattr(model, "preprocess", lambda inputs, **kwargs: features.copy())
+    raw = model.encode(["longer", "a"], output_value=None)
+    assert [row["lengths"].item() for row in raw] == [3, 2]
 
 
 @pytest.mark.parametrize("model_class", [SentenceTransformer, MultiVectorEncoder])

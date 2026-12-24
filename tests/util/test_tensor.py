@@ -22,10 +22,18 @@ from sentence_transformers.util.tensor import (
 )
 
 
-def test_unpad_token_embeddings_preserves_masked_rows_and_gradients(inference_device: str) -> None:
+@pytest.mark.parametrize("packed", [False, True])
+def test_unpad_token_embeddings_preserves_masked_rows_and_gradients(inference_device: str, packed: bool) -> None:
     embeddings = torch.arange(36.0, device=inference_device).reshape(3, 4, 3).requires_grad_()
     mask = torch.tensor([[0, 1, 0, 1], [0, 0, 0, 0], [1, 1, 1, 0]], device=inference_device)
-    rows = _unpad_token_embeddings({"token_embeddings": embeddings, "attention_mask": mask})
+    features = {"token_embeddings": embeddings, "attention_mask": mask}
+    if packed:
+        features = {
+            "token_embeddings": embeddings.reshape(1, 12, 3),
+            "attention_mask": mask.reshape(1, 12),
+            "cu_seq_lens_q": torch.tensor([0, 4, 8, 12], device=inference_device, dtype=torch.int32),
+        }
+    rows = _unpad_token_embeddings(features)
 
     assert len(rows) == 3
     for i, expected in enumerate(([1, 3], [], [0, 1, 2])):

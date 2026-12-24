@@ -17,8 +17,8 @@ from transformers.utils import logging
 from sentence_transformers.base.modality import format_modality, infer_batch_modality, is_message_dict
 from sentence_transformers.base.modality_types import MODALITY_TO_PROCESSOR_ARG, Modality, PairInput, SingleInput
 from sentence_transformers.base.modules.input_module import InputModule
-from sentence_transformers.base.modules.module import Module
-from sentence_transformers.util import import_module_class, load_dir_path
+from sentence_transformers.base.modules.module import Module, _requires_repadding
+from sentence_transformers.util import import_module_class, load_dir_path, repad_flattened_features
 from sentence_transformers.util.file_io import _validate_relative_path
 
 if TYPE_CHECKING:
@@ -28,6 +28,7 @@ logger = logging.get_logger(__name__)
 
 
 class Router(InputModule):
+    supports_flattened_inputs = True
     forward_kwargs = {"task", "modality"}
     config_keys: list[str] = ["default_route", "allow_empty_key", "route_mappings"]
     config_file_name = "router_config.json"
@@ -502,6 +503,8 @@ class Router(InputModule):
                 for key, value in kwargs.items()
                 if hasattr(module, "forward_kwargs") and key in module.forward_kwargs
             }
+            if _requires_repadding(module, features):
+                features = repad_flattened_features(features)
             features = module(features, **module_kwargs)
         return features
 

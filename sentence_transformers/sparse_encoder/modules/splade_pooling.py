@@ -24,6 +24,9 @@ class SpladePooling(Module):
     The resulting embeddings are highly sparse and capture lexical information,
     making them suitable for efficient information retrieval.
 
+    For padded inputs, pooling uses ``attention_mask`` to exclude masked tokens. For flattened
+    inputs, pooling uses ``cu_seq_lens_q`` for sequence boundaries and ignores ``attention_mask``.
+
     Args:
         pooling_strategy (str): Pooling method across token dimensions. Choices:
             - `sum`: Sum pooling (used in original SPLADE see https://huggingface.co/papers/2107.05720).
@@ -42,6 +45,7 @@ class SpladePooling(Module):
 
     SPLADE_POOLING_MODES = ("sum", "max")
     SPLADE_ACTIVATION = ["relu", "log1p_relu"]
+    supports_flattened_inputs = True
     config_keys: list[str] = ["pooling_strategy", "activation_function", "embedding_dimension"]
     config_key_renames = {"word_embedding_dimension": "embedding_dimension"}
 
@@ -72,7 +76,8 @@ class SpladePooling(Module):
         Args:
             features: Dictionary containing input features. Expects:
                 - 'token_embeddings': MLM logits (shape: batch_size, seq_length, vocab_size).
-                - 'attention_mask': Attention mask (shape: batch_size, seq_length).
+                - 'attention_mask': Required for padded inputs (shape: batch_size, seq_length).
+                - 'cu_seq_lens_q': Sequence boundaries for flattened inputs.
         Returns:
             Dictionary containing SPLADE pooled embeddings
         """
