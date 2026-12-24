@@ -15,6 +15,7 @@ from sentence_transformers.util.tensor import (
     _move_tensors_to_device,
     _unpad_token_embeddings,
     batch_to_device,
+    compute_count_vector,
     normalize_embeddings,
     select_max_active_dims,
     to_scipy_coo,
@@ -319,3 +320,14 @@ def test_truncate_embeddings(embeddings: np.ndarray | torch.Tensor) -> None:
     for dim in (0, -1):
         with pytest.raises(ValueError, match="truncate_dim"):
             truncate_embeddings(embeddings, dim)
+
+
+def test_compute_count_vector_coalesces_repeated_coordinates(inference_device: str) -> None:
+    embeddings = torch.sparse_coo_tensor(
+        [[0, 0, 2, 2], [1, 1, 1, 3]], [1.0, 2.0, 3.0, -1.0], (3, 5), device=inference_device
+    )
+    expected = torch.tensor([0, 2, 0, 1, 0], dtype=torch.int32, device=inference_device)
+    torch.testing.assert_close(compute_count_vector(embeddings), expected)
+    torch.testing.assert_close(compute_count_vector(embeddings.to_dense()), expected)
+    for empty in (torch.zeros_like(embeddings), torch.zeros(3, 5, device=inference_device).to_sparse(1)):
+        torch.testing.assert_close(compute_count_vector(empty), torch.zeros_like(expected))

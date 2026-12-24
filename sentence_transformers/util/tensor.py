@@ -434,13 +434,10 @@ def compute_count_vector(embeddings: torch.Tensor) -> torch.Tensor:
         count_vector[embeddings.indices().squeeze()] = 1
         return count_vector
     elif embeddings.dim() == 2:
-        # Batch case
         if embeddings.values().numel() > 0:
-            indices = embeddings.indices()
-            # Count how many samples have non-zero values in each dimension
-            unique_dims, counts = torch.unique(indices[1], return_counts=True)
-            count_vector[unique_dims] = counts.int()
-
+            # Coalescing leaves at most one entry per sample and dimension.
+            columns = embeddings.indices()[1]
+            count_vector.scatter_add_(0, columns, torch.ones_like(columns, dtype=count_vector.dtype))
         return count_vector
     else:
         raise ValueError(f"Expected 1D or 2D tensor, got {embeddings.dim()}D")
