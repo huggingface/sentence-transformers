@@ -13,6 +13,7 @@ from functools import partial
 from typing import Any
 
 import torch
+import torch.distributed as dist
 from torch import nn
 from torch.utils.data import BatchSampler, ConcatDataset, DataLoader, RandomSampler
 from transformers import EvalPrediction, PreTrainedTokenizerBase, Trainer, TrainerCallback
@@ -572,6 +573,38 @@ class BaseTrainer(Trainer, ABC):
             self.accum_loss_components[training_type]["steps"] = torch.tensor(0, dtype=int, device=value.device)
         self.accum_loss_components[training_type]["steps"] += 1
 
+    def _synchronized_loss_components(self, accum: dict[str, torch.Tensor]) -> dict[str, torch.Tensor]:
+        """Return the accumulated loss components with the same keys, in the same order, on every rank.
+
+        Datasets can be paired with losses that report different components, so each rank can
+        accumulate a different set of keys. ``nested_gather`` walks the dictionary in insertion
+        order and runs one collective per tensor, so two ranks with different key sets deadlock
+        on the first logging step. Exchanging the key sets first and filling the gaps with zeros
+        keeps every rank's gather identical.
+        """
+        if not (dist.is_available() and dist.is_initialized()) or dist.get_world_size() < 2:
+            return accum
+
+        local_keys = {key: str(value.dtype).removeprefix("torch.") for key, value in accum.items()}
+        gathered_keys: list[dict[str, str] | None] = [None] * dist.get_world_size()
+        dist.all_gather_object(gathered_keys, local_keys)
+
+        merged_keys: dict[str, str] = {}
+        for keys in gathered_keys:
+            if keys is not None:
+                merged_keys.update(keys)
+
+        # Always rebuild in sorted order: two ranks can hold the same keys in a different order,
+        # and gathering by position would then pair a component with a different one.
+        device = next(iter(accum.values())).device if accum else self.args.device
+        synchronized: dict[str, torch.Tensor] = {}
+        for key in sorted(merged_keys):
+            if key in accum:
+                synchronized[key] = accum[key]
+            else:
+                synchronized[key] = torch.zeros((), dtype=getattr(torch, merged_keys[key]), device=device)
+        return synchronized
+
     def log(self, logs: dict[str, float], start_time: float | None = None) -> None:
         training_type = None
         if "loss" in logs:
@@ -585,25 +618,29 @@ class BaseTrainer(Trainer, ABC):
             logs = logs.copy()
             # Transformers v4/v5 compatibility: v5.2 moves _nested_gather to `transformers.trainer_pt_utils`,
             # see https://github.com/huggingface/transformers/pull/43744
+            loss_components = self._synchronized_loss_components(self.accum_loss_components[training_type])
             if hasattr(self, "_nested_gather"):
-                accum_losses = self._nested_gather(self.accum_loss_components[training_type])
+                accum_losses = self._nested_gather(loss_components)
             else:
                 from transformers.trainer_pt_utils import nested_gather
 
-                accum_losses = nested_gather(
-                    self.accum_loss_components[training_type], parallel_mode=self.args.parallel_mode
-                )
+                accum_losses = nested_gather(loss_components, parallel_mode=self.args.parallel_mode)
             if "steps" in accum_losses and (steps := accum_losses["steps"].sum().item()):
-                self.accum_loss_components[training_type]["steps"] *= 0
+                # The gathered components can hold keys this rank never accumulated, so reset by
+                # assignment rather than in place.
+                self.accum_loss_components[training_type]["steps"] = torch.tensor(
+                    0, dtype=accum_losses["steps"].dtype, device=accum_losses["steps"].device
+                )
 
                 for key, value in accum_losses.items():
                     if key == "steps":
                         continue
                     log_key = f"{self._eval_metric_key_prefix}_{key}" if training_type == "eval" else key
                     logs[log_key] = round((value.sum() / steps).item(), 4)
-                    self.accum_loss_components[training_type][key] = torch.tensor(
-                        0.0, dtype=value.dtype, device=value.device
-                    )
+                    if key in self.accum_loss_components[training_type]:
+                        self.accum_loss_components[training_type][key] = torch.tensor(
+                            0.0, dtype=value.dtype, device=value.device
+                        )
 
         return super().log(logs, start_time=start_time)
 

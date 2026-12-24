@@ -576,6 +576,70 @@ def test_log_skips_loss_components_with_zero_steps(loss_training_model: Sentence
         assert key not in mnrl_log
 
 
+def _run_ddp_log_with_mixed_loss_components(rank: int, world_size: int, init_method: str, tmp_dir: str) -> None:
+    os.environ["RANK"] = str(rank)
+    os.environ["WORLD_SIZE"] = str(world_size)
+    os.environ["LOCAL_RANK"] = str(rank)
+    os.environ["LOCAL_WORLD_SIZE"] = str(world_size)
+    dist.init_process_group(
+        "gloo",
+        init_method=init_method,
+        rank=rank,
+        world_size=world_size,
+        timeout=timedelta(seconds=30),
+    )
+    try:
+        tokenizer = Tokenizer(WordLevel({"[UNK]": 0, "hello": 1, "world": 2}, unk_token="[UNK]"))
+        tokenizer.pre_tokenizer = Whitespace()
+        weights = torch.arange(24, dtype=torch.float32).reshape(3, 8) / 24
+        model = SentenceTransformer(modules=[StaticEmbedding(tokenizer, embedding_weights=weights)], device="cpu")
+        dataset = Dataset.from_dict({"anchor": ["hello", "world"], "positive": ["world", "hello"]})
+        trainer = SentenceTransformerTrainer(
+            model=model,
+            args=SentenceTransformerTrainingArguments(
+                output_dir=os.path.join(tmp_dir, f"out_{rank}"),
+                max_steps=4,
+                per_device_train_batch_size=1,
+                logging_steps=1,
+                multi_dataset_batch_sampler=MultiDatasetBatchSamplers.ROUND_ROBIN,
+                use_cpu=True,
+                save_strategy="no",
+                report_to=[],
+                ddp_timeout=30,
+            ),
+            train_dataset={"gor": dataset, "mnrl": dataset},
+            loss={"gor": GlobalOrthogonalRegularizationLoss(model), "mnrl": MultipleNegativesRankingLoss(model)},
+        )
+        # Same components in a different insertion order on each rank: the gather pairs tensors by
+        # position, so the mapping has to be rebuilt in a shared order before it is gathered.
+        local_order = ["ranking", "regularizer"] if rank == 0 else ["regularizer", "ranking"]
+        local_values = {"ranking": 1.0, "regularizer": 6.0} if rank == 0 else {"ranking": 3.0, "regularizer": 8.0}
+        accumulated = {key: torch.tensor(local_values[key]) for key in local_order}
+        synchronized = trainer._synchronized_loss_components(accumulated)
+        assert list(synchronized) == ["ranking", "regularizer"]
+        assert synchronized["ranking"].item() == pytest.approx(local_values["ranking"])
+        assert synchronized["regularizer"].item() == pytest.approx(local_values["regularizer"])
+
+        trainer.train()
+        (Path(tmp_dir) / f"done_rank_{rank}").touch()
+    finally:
+        if dist.is_initialized():
+            dist.destroy_process_group()
+
+
+def test_log_gathers_different_loss_components_across_ranks(tmp_path: Path) -> None:
+    """Ranks whose datasets report different loss components must not deadlock in log().
+
+    log() gathers the accumulated components with one collective per tensor, in dictionary order.
+    A rank that only saw the dataset with the richer loss gathers more tensors than the other rank,
+    so without a synchronized key set the two block on each other at the first logging step.
+    """
+    init_method = (tmp_path / "store").as_uri()
+    mp.spawn(_run_ddp_log_with_mixed_loss_components, args=(2, init_method, str(tmp_path)), nprocs=2, join=True)
+
+    assert sorted(path.name for path in tmp_path.glob("done_rank_*")) == ["done_rank_0", "done_rank_1"]
+
+
 def _run_ddp_evaluation_loop(
     rank: int, world_size: int, init_method: str, tmp_dir: str, sharded_backend: str | None = None
 ) -> None:
