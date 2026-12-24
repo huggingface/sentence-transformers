@@ -57,7 +57,7 @@ from sentence_transformers.util import (
     save_to_hub_args_decorator,
 )
 from sentence_transformers.util.file_io import _resolve_model_revision, _validate_relative_path
-from sentence_transformers.util.misc import ORIGINAL_TRANSFORMER_MODELS
+from sentence_transformers.util.misc import ORIGINAL_TRANSFORMER_MODELS, _get_class_ref
 
 if TYPE_CHECKING:
     from accelerate.hooks import ModelHook
@@ -809,33 +809,26 @@ class BaseModel(nn.Sequential, PeftAdapterMixin, ABC):
             except TypeError:
                 module.save(model_path)
 
-            class_ref = type(module).__module__
-            # For remote modules, we want to remove "transformers_modules.{repo_name}":
-            if class_ref.startswith("transformers_modules."):
-                class_file = sys.modules[class_ref].__file__
-
-                # Save the custom module file
-                dest_file = Path(model_path) / (Path(class_file).name)
-                shutil.copy(class_file, dest_file)
-
-                # Save all files imported in the custom module file
-                for needed_file in get_relative_import_files(class_file):
-                    dest_file = Path(model_path) / (Path(needed_file).name)
-                    shutil.copy(needed_file, dest_file)
-
-                # For remote modules, we want to ignore the "transformers_modules.{repo_id}" part,
-                # i.e. we only want the filename
-                class_ref = f"{class_ref.split('.')[-1]}.{type(module).__name__}"
-            else:
-                class_ref = f"{class_ref}.{type(module).__name__}"
-
-            module_config = {"idx": idx, "name": name, "path": os.path.basename(model_path), "type": class_ref}
+            module_config = {
+                "idx": idx,
+                "name": name,
+                "path": os.path.basename(model_path),
+                "type": _get_class_ref(module),
+            }
             if self.module_kwargs and name in self.module_kwargs and (module_kwargs := self.module_kwargs[name]):
                 module_config["kwargs"] = module_kwargs
             modules_config.append(module_config)
 
         with open(os.path.join(path, "modules.json"), "w", encoding="utf8") as fOut:
             json.dump(modules_config, fOut, indent=2)
+
+        # Loading only looks for custom code in the model root, so save it there for every module, with the files that
+        # it imports. The module itself may be in a subfolder, e.g. a custom pooling module or a backbone in a Router
+        for class_module in dict.fromkeys(type(module).__module__ for module in self.modules()):
+            if class_module.startswith("transformers_modules."):
+                class_file = sys.modules[class_module].__file__
+                for code_file in (class_file, *get_relative_import_files(class_file)):
+                    shutil.copy(code_file, path)
 
         if create_model_card:
             self._create_model_card(path, model_name, train_datasets)
