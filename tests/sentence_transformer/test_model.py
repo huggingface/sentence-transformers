@@ -1510,3 +1510,181 @@ def test_encode_precision_with_bfloat16_model(stsb_bert_tiny_model: SentenceTran
     embeddings = model.encode(sentences, precision=precision)
 
     np.testing.assert_array_equal(embeddings, util.quantize_embeddings(model.encode(sentences), precision=precision))
+
+
+def _save_hf_checkpoint_with_chat_template(
+    stsb_bert_tiny_model: SentenceTransformer,
+    save_dir: Path,
+    chat_template: str | dict[str, str],
+) -> Path:
+    """Save a plain Hugging Face checkpoint (no modules.json) carrying a custom chat template."""
+    stsb_bert_tiny_model[0].model.save_pretrained(save_dir)
+    tokenizer = copy.deepcopy(stsb_bert_tiny_model.tokenizer)
+    tokenizer.chat_template = chat_template
+    tokenizer.save_pretrained(save_dir)
+    return save_dir
+
+
+def test_encode_raises_when_chat_template_drops_system_prompt(
+    stsb_bert_tiny_model: SentenceTransformer, tmp_path: Path
+) -> None:
+    """A GritLM-style template that ignores 'system' must raise on plain-text prompts instead of dropping them."""
+    user_and_assistant_template = (
+        "{% for message in messages %}"
+        "{% if message['role'] == 'user' %}<|user|>\n{{ message['content'] }}\n"
+        "{% elif message['role'] == 'assistant' %}<|assistant|>\n{{ message['content'] }}\n{% endif %}"
+        "{% endfor %}"
+    )
+    system_and_user_template = (
+        "{% for message in messages %}"
+        "{% if message['role'] == 'system' %}<|system|>\n{{ message['content'] }}\n"
+        "{% elif message['role'] == 'user' %}<|user|>\n{{ message['content'] }}\n{% endif %}"
+        "{% endfor %}"
+    )
+    checkpoint = _save_hf_checkpoint_with_chat_template(stsb_bert_tiny_model, tmp_path, user_and_assistant_template)
+    model = SentenceTransformer(str(checkpoint), prompts={"query": "Retrieve: "})
+    assert "message" in model[0].modality_config
+
+    with pytest.raises(ValueError, match="cannot carry a prompt as a 'system' message") as exc_info:
+        model.encode(["Paris"], prompt="Retrieve: ")
+    message = str(exc_info.value)
+    assert "does not reach the rendered prompt" in message
+    assert 'processor_kwargs={"chat_template": None}' in message
+
+    with pytest.raises(ValueError, match="cannot carry a prompt as a 'system' message"):
+        model.encode_query(["Paris"])
+
+    # No prompt or empty prompt does not prepend a system message and keeps working
+    without_prompt = model.encode(["Paris"], convert_to_tensor=True)
+    empty_prompt = model.encode(["Paris"], prompt="", convert_to_tensor=True)
+    assert torch.equal(without_prompt, empty_prompt)
+
+    # Replacing the template on the loaded model takes effect and lets the prompt reach the model
+    model.processor.chat_template = system_and_user_template
+    with_prompt = model.encode(["Paris"], prompt="Retrieve: ", convert_to_tensor=True)
+    assert not torch.equal(with_prompt, model.encode(["Paris"], convert_to_tensor=True))
+
+    # Reloading with chat_template=None falls back to plain-text prompt prepending
+    reloaded = SentenceTransformer(str(checkpoint), processor_kwargs={"chat_template": None})
+    assert "message" not in reloaded[0].modality_config
+    prompted = reloaded.encode(["Paris"], prompt="Retrieve: ", convert_to_tensor=True)
+    manual = reloaded.encode(["Retrieve: Paris"], convert_to_tensor=True)
+    assert torch.equal(prompted, manual)
+
+
+def test_encode_raises_when_chat_template_rejects_system_role(
+    stsb_bert_tiny_model: SentenceTransformer, tmp_path: Path
+) -> None:
+    """A Gemma 2-style template that raises on 'system' must produce actionable ValueError guidance."""
+    gemma2_style_template = (
+        "{% if messages[0]['role'] == 'system' %}{{ raise_exception('System role not supported') }}{% endif %}"
+        "{% for message in messages %}{{ message['role'] }}: {{ message['content'] }}\n{% endfor %}"
+    )
+    checkpoint = _save_hf_checkpoint_with_chat_template(stsb_bert_tiny_model, tmp_path, gemma2_style_template)
+    model = SentenceTransformer(str(checkpoint))
+
+    with pytest.raises(ValueError, match="cannot carry a prompt as a 'system' message") as exc_info:
+        model.encode(["Paris"], prompt="Retrieve: ")
+    message = str(exc_info.value)
+    assert "System role not supported" in message
+    assert 'processor_kwargs={"chat_template": None}' in message
+
+    # Without a prompt, encoding still succeeds
+    assert model.encode(["Paris"]).shape == (1, model.get_embedding_dimension())
+
+
+def test_encode_with_prompt_skips_probe_for_caller_supplied_messages(
+    stsb_bert_tiny_model: SentenceTransformer, tmp_path: Path
+) -> None:
+    """Caller-supplied message conversations with prompts are not intercepted by the plain-text probe."""
+    gpt_oss_template = (
+        "{% for message in messages %}"
+        "{% if message['role'] == 'system' %}<|system|>{{ message['content'] }}<|end|>\n"
+        "{% elif message['role'] == 'user' %}<|user|>{{ message['content'] }}<|end|>\n"
+        "{% elif message['role'] == 'assistant' %}<|assistant|>{{ message['content'] }}"
+        "{% for tc in message.get('tool_calls', []) %}"
+        "<|call|>{{ tc['function']['name'] }}({{ tc['function']['arguments'] }})<|end|>"
+        "{% endfor %}\n"
+        "{% elif message['role'] == 'tool' %}<|tool|>{{ message['content'] }}<|end|>\n"
+        "{% endif %}"
+        "{% endfor %}"
+    )
+    tool_checkpoint = _save_hf_checkpoint_with_chat_template(
+        stsb_bert_tiny_model, tmp_path / "tool_calls", gpt_oss_template
+    )
+    tool_model = SentenceTransformer(str(tool_checkpoint))
+    conversation = [
+        {"role": "user", "content": "What is the weather in Paris?"},
+        {
+            "role": "assistant",
+            "content": "",
+            "tool_calls": [
+                {"type": "function", "function": {"name": "get_weather", "arguments": '{"city": "Paris"}'}}
+            ],
+        },
+        {"role": "tool", "content": "18C and sunny"},
+    ]
+    with_prompt = tool_model.encode([conversation], prompt="Summarize tool usage: ", convert_to_tensor=True)
+    without_prompt = tool_model.encode([conversation], convert_to_tensor=True)
+    assert with_prompt.shape == (1, tool_model.get_embedding_dimension())
+    assert not torch.equal(with_prompt, without_prompt)
+
+    user_and_assistant_template = (
+        "{% for message in messages %}"
+        "{% if message['role'] == 'user' %}<|user|>\n{{ message['content'] }}\n"
+        "{% elif message['role'] == 'assistant' %}<|assistant|>\n{{ message['content'] }}\n{% endif %}"
+        "{% endfor %}"
+    )
+    no_system_checkpoint = _save_hf_checkpoint_with_chat_template(
+        stsb_bert_tiny_model, tmp_path / "no_system", user_and_assistant_template
+    )
+    no_system_model = SentenceTransformer(str(no_system_checkpoint))
+    chat = [
+        {"role": "user", "content": "Hello"},
+        {"role": "assistant", "content": "Hi there"},
+    ]
+    # Caller-supplied message inputs bypass the plain-text system-prompt probe
+    embeddings = no_system_model.encode([chat], prompt="System note: ")
+    assert embeddings.shape == (1, no_system_model.get_embedding_dimension())
+    # Plain text on the same model still fails loudly
+    with pytest.raises(ValueError, match="cannot carry a prompt as a 'system' message"):
+        no_system_model.encode(["Hello"], prompt="System note: ")
+
+
+def test_encode_system_prompt_probe_respects_per_call_chat_template_kwargs(
+    stsb_bert_tiny_model: SentenceTransformer, tmp_path: Path
+) -> None:
+    """Per-call chat_template kwargs select the probed template and strip non-render kwargs."""
+    named_templates = {
+        "default": (
+            "{% for message in messages %}"
+            "{% if message['role'] == 'user' %}<|user|>\n{{ message['content'][0]['text'] }}\n{% endif %}"
+            "{% endfor %}"
+        ),
+        "with_system": (
+            "{% for message in messages %}"
+            "{% if message['role'] == 'system' %}<|system|>\n{{ message['content'][0]['text'] }}\n"
+            "{% elif message['role'] == 'user' %}<|user|>\n{{ message['content'][0]['text'] }}\n{% endif %}"
+            "{% endfor %}"
+        ),
+    }
+    checkpoint = _save_hf_checkpoint_with_chat_template(stsb_bert_tiny_model, tmp_path, named_templates)
+    model = SentenceTransformer(str(checkpoint))
+
+    with pytest.raises(ValueError, match="cannot carry a prompt as a 'system' message"):
+        model.encode(["Paris"], prompt="Retrieve: ")
+
+    processing_kwargs = {"chat_template": {"chat_template": "with_system", "restore_suffix": False, "max_length": 32}}
+    with_prompt = model.encode(
+        ["Paris"],
+        prompt="Retrieve: ",
+        processing_kwargs=processing_kwargs,
+        convert_to_tensor=True,
+    )
+    without_prompt = model.encode(
+        ["Paris"],
+        processing_kwargs=processing_kwargs,
+        convert_to_tensor=True,
+    )
+    assert with_prompt.shape == (1, model.get_embedding_dimension())
+    assert not torch.equal(with_prompt, without_prompt)

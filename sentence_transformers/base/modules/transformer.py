@@ -129,6 +129,12 @@ _TRANSFORMERS_SUPPORTS_IS_CAUSAL_FALSE = parse_version(transformers_version) >= 
 
 # The size/output kwargs of apply_chat_template, which a bare tokenizer wants as top-level kwargs.
 _APPLY_CHAT_TEMPLATE_TOP_LEVEL_KWARGS = frozenset({"padding", "truncation", "max_length", "return_tensors"})
+# Tokenize-only and ST-only kwargs that must not be forwarded to tokenize=False template probes.
+_CHAT_TEMPLATE_PROBE_IGNORED_KWARGS = _APPLY_CHAT_TEMPLATE_TOP_LEVEL_KWARGS | {
+    "restore_suffix",
+    "sanitize_control_tokens",
+    "return_assistant_tokens_mask",
+}
 _CHAT_TEMPLATE_SUFFIX_CACHE_SIZE = 256
 
 TransformerTask = Literal[
@@ -1405,6 +1411,7 @@ class Transformer(InputModule):
             modality_kwargs["text"]["return_attention_mask"] = False
 
         # Always convert to the message format if it's supported, since it's most flexible with e.g. defaults
+        converted_plain_text = False
         if "message" in self.modality_config and modality != "message":
             if expansion is not None and modality == "text":
                 # The expansion length would be applied as max_length to the chat-rendered
@@ -1418,6 +1425,9 @@ class Transformer(InputModule):
                     "template itself (it receives task='query'), or pin modality_config to the plain "
                     "text modality."
                 )
+            converted_plain_text = modality == "text" and any(
+                not self.input_formatter.is_text_pair(text) for text in processor_inputs["text"]
+            )
             modality, processor_inputs = self.input_formatter.batch_to_message(modality, processor_inputs)
         elif modality not in self.modality_config:
             raise_unsupported_modality_error(inputs, modality, list(self.modality_config.keys()), "Transformer module")
@@ -1429,6 +1439,8 @@ class Transformer(InputModule):
         # Incorporate prompt into inputs if applicable
         prompt_length = None
         if prompt and modality == "message":
+            if converted_plain_text:
+                self._verify_system_prompt_supported(chat_template_kwargs)
             processor_inputs["message"] = self.input_formatter.prepend_prompt_to_messages(
                 processor_inputs["message"], prompt
             )
@@ -1536,13 +1548,7 @@ class Transformer(InputModule):
         # Checked before the probe, which costs a render, so batches without a pair never pay for it
         if not self.input_formatter.has_pair_roles(messages_batch):
             return
-        # Drop what never reaches the Jinja render: size kwargs (tokenization only) and the ST-only restore_suffix
-        probe_kwargs = {
-            key: value
-            for key, value in chat_template_kwargs.items()
-            if key not in _APPLY_CHAT_TEMPLATE_TOP_LEVEL_KWARGS and key != "restore_suffix"
-        }
-        failure = self.input_formatter.pair_roles_failure(probe_kwargs)
+        failure = self.input_formatter.pair_roles_failure(self._chat_template_probe_kwargs(chat_template_kwargs))
         if failure is None:
             return
         model_name = getattr(self.config, "name_or_path", None) or "this model"
@@ -1562,6 +1568,33 @@ class Transformer(InputModule):
             f"{example}"
             'via `processor_kwargs={"chat_template": ...}` when loading, `model.processor.chat_template = ...` '
             "afterwards, or a `chat_template.jinja` file alongside the model."
+        )
+
+    @staticmethod
+    def _chat_template_probe_kwargs(chat_template_kwargs: dict[str, Any]) -> dict[str, Any]:
+        """Drop kwargs that never reach a ``tokenize=False`` Jinja render."""
+        return {
+            key: value for key, value in chat_template_kwargs.items() if key not in _CHAT_TEMPLATE_PROBE_IGNORED_KWARGS
+        }
+
+    def _verify_system_prompt_supported(self, chat_template_kwargs: dict[str, Any]) -> None:
+        """Raise if the chat template cannot carry a plain-text prompt prepended as a ``system`` message.
+
+        When a chat template is active, plain-text inputs are wrapped in a ``user`` message and prompts are
+        prepended as a ``system`` message. Templates that omit or reject the ``system`` role would otherwise
+        silently drop the prompt or fail with an opaque template error.
+        """
+        failure = self.input_formatter.system_prompt_failure(self._chat_template_probe_kwargs(chat_template_kwargs))
+        if failure is None:
+            return
+        model_name = getattr(self.config, "name_or_path", None) or "this model"
+        raise ValueError(
+            f"The chat template of {model_name} cannot carry a prompt as a 'system' message ({failure}). "
+            "Plain-text prompts are prepended as a 'system' message when a chat template is active, so the prompt "
+            'would not reach the model. Either reload with `processor_kwargs={"chat_template": None}` to prepend '
+            "the prompt as plain text, or set a chat template that renders the 'system' role via "
+            '`processor_kwargs={"chat_template": ...}` when loading or `model.processor.chat_template = ...` '
+            "afterwards."
         )
 
     def _verify_left_padding(

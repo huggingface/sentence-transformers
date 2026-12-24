@@ -1141,6 +1141,43 @@ def test_probe_uses_the_configured_chat_template_kwargs() -> None:
     assert "< query > : how many people live in berlin?" in decoded
 
 
+def test_predict_with_prompt_keeps_working_for_reranker_template() -> None:
+    """Reranker templates that expect query/document roles must keep working with prompts on pair batches."""
+    qwen3_reranker_template = (
+        "{% set queries = messages | selectattr('role', 'eq', 'query') | map(attribute='content') | list %}"
+        "{% set docs = messages | selectattr('role', 'eq', 'document') | map(attribute='content') | list %}"
+        "{% if not queries or not docs %}"
+        "{{ raise_exception('Reranker template requires query and document messages') }}"
+        "{% endif %}"
+        "<|im_start|>system\n"
+        'Judge whether the Document meets the requirements based on the Query and the Instruct provided. Note that the answer can only be "yes" or "no".<|im_end|>\n'
+        "<|im_start|>user\n"
+        '<Instruct>: {{ messages | selectattr("role", "eq", "system") | map(attribute="content") | first | default("default") }}\n'
+        "<Query>: {{ queries[0] }}\n"
+        "<Document>: {{ docs[0] }}<|im_end|>\n"
+    )
+    instruction = "Find relevant passages"
+    model = CrossEncoder(
+        "cross-encoder-testing/reranker-bert-tiny-gooaq-bce",
+        processor_kwargs={"chat_template": qwen3_reranker_template},
+        prompts={"web_search": instruction},
+        default_prompt_name="web_search",
+    )
+    transformer = model[0]
+    assert transformer.input_formatter.system_prompt_failure() is not None
+
+    scores = model.predict(BERLIN_PAIRS)
+    assert scores.shape == (len(BERLIN_PAIRS),)
+
+    features = transformer.preprocess(BERLIN_PAIRS[:1], prompt=instruction)
+    decoded = transformer.tokenizer.decode(features["input_ids"][0], skip_special_tokens=True)
+    assert "find relevant passages" in decoded
+    assert "how many people live in berlin?" in decoded
+
+    with pytest.raises(ValueError, match="cannot carry a prompt as a 'system' message"):
+        transformer.preprocess(["a solo text", BERLIN_PAIRS[0]], prompt=instruction)
+
+
 # Test suite converted from demo_3406_simple_og.py
 def format_queries(query, instruction=None):
     """Helper function to format queries with the template."""
