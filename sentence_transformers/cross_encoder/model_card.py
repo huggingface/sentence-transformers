@@ -3,7 +3,9 @@ from __future__ import annotations
 import logging
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Literal
+
+from torch import nn
 
 from sentence_transformers.base.model_card import BaseModelCardCallback, BaseModelCardData
 from sentence_transformers.util import is_datasets_available
@@ -96,6 +98,28 @@ class CrossEncoderModelCardData(BaseModelCardData):
 
     # Passed via `register_model` only
     model: CrossEncoder | None = field(default=None, init=False, repr=False)
+
+    def extract_dataset_metadata(
+        self,
+        dataset: Dataset | DatasetDict,
+        dataset_metadata: list[dict[str, Any]],
+        loss: nn.Module | dict[str, nn.Module],
+        dataset_type: Literal["train", "eval"],
+        router_mapping: dict[str, str] | None = None,
+    ) -> list[dict[str, Any]]:
+        # The base model card expects per-column tasks. CrossEncoder routes all
+        # input columns together, with one task selected for each dataset.
+        if isinstance(dataset, DatasetDict) and router_mapping:
+            column_mapping = {
+                name: dict.fromkeys(inner_dataset.column_names, router_mapping[name])
+                for name, inner_dataset in dataset.items()
+                if name in router_mapping
+            }
+        else:
+            column_mapping = {}
+        return super().extract_dataset_metadata(
+            dataset, dataset_metadata, loss, dataset_type, router_mapping=column_mapping
+        )
 
     def set_widget_examples(self, dataset: Dataset | DatasetDict) -> None:
         """
