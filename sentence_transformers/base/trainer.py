@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import contextlib
 import inspect
 import json
 import logging
@@ -15,7 +16,7 @@ from typing import Any
 import torch
 from torch import nn
 from torch.utils.data import BatchSampler, ConcatDataset, DataLoader, RandomSampler
-from transformers import EvalPrediction, PreTrainedTokenizerBase, Trainer, TrainerCallback
+from transformers import EvalPrediction, PreTrainedModel, PreTrainedTokenizerBase, Trainer, TrainerCallback
 from transformers.feature_extraction_utils import FeatureExtractionMixin
 from transformers.image_processing_utils import BaseImageProcessor
 from transformers.integrations import WandbCallback
@@ -79,6 +80,12 @@ try:
     from transformers.integrations import TrackioCallback
 except ImportError:
     TrackioCallback = None
+
+# The NEFTune hook lives in trainer_utils until v5.2 of transformers
+try:
+    from transformers.integrations import neftune_post_forward_hook
+except ImportError:
+    from transformers.trainer_utils import neftune_post_forward_hook
 
 
 class _OptimizerZeroGradCallback(TrainerCallback):
@@ -368,6 +375,44 @@ class BaseTrainer(Trainer, ABC):
         self._eval_dataloaders: dict[str, DataLoader] = {}
         self.add_model_card_callback(default_args_dict)
         self.add_callback(_OptimizerZeroGradCallback())
+        # Prevent the Transformers Trainer from calling model.get_input_embeddings(), see _inner_training_loop instead
+        self.neftune_noise_alpha = None
+
+    def _inner_training_loop(self, *args, **kwargs):
+        """Add noise to the token embeddings while training if ``neftune_noise_alpha`` is set.
+
+        The Transformers Trainer only does so for the one layer returned by ``model.get_input_embeddings()``, which
+        doesn't exist on our models, as they can contain multiple transformers models, e.g. with a Router.
+        """
+        if self.args.neftune_noise_alpha is None:
+            return super()._inner_training_loop(*args, **kwargs)
+
+        # Include nested models: e.g. T5 returns a layer that it doesn't use, but its encoder returns the one it does
+        layers = set()
+        for module in self.model.modules():
+            if isinstance(module, PreTrainedModel):
+                with contextlib.suppress(NotImplementedError):
+                    layers.add(module.get_input_embeddings())
+        # Vision models return e.g. None, a convolution, or a module with position embeddings but no weight of its own.
+        # Don't require the layer itself to be an nn.Embedding, as PEFT can wrap it
+        layers = [
+            layer
+            for layer in layers
+            if hasattr(layer, "weight") and any(isinstance(module, nn.Embedding) for module in layer.modules())
+        ]
+        if not layers:
+            raise ValueError("`neftune_noise_alpha` requires a transformers model with token embeddings.")
+
+        for layer in layers:
+            layer.neftune_noise_alpha = self.args.neftune_noise_alpha
+        handles = [layer.register_forward_hook(neftune_post_forward_hook) for layer in layers]
+        try:
+            return super()._inner_training_loop(*args, **kwargs)
+        finally:
+            for handle in handles:
+                handle.remove()
+            for layer in layers:
+                del layer.neftune_noise_alpha
 
     def get_data_collator(
         self,
