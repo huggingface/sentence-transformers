@@ -597,6 +597,70 @@ def test_sample_value_str_unpicklable_falls_back_to_str() -> None:
     assert _sample_value_str(unpicklable) == str(unpicklable)
 
 
+@pytest.mark.parametrize("precompute_hashes", [False, True])
+@pytest.mark.parametrize("label", [None, "stored", "added"])
+def test_no_duplicates_batch_sampler_uses_transformed_columns(label: str | None, precompute_hashes: bool) -> None:
+    if precompute_hashes and not is_xxhash_available():
+        pytest.skip("xxhash not installed")
+
+    # Every text occurs twice, but only the transform turns the ids into texts.
+    dataset = Dataset.from_dict({"text_id": [i % 8 for i in range(16)], "score": [1.0] * 16})
+
+    def transform(batch: dict) -> dict:
+        output = {"text": [f"text {text_id}" for text_id in batch["text_id"]]}
+        if label == "stored":
+            output["score"] = batch["score"]
+        elif label == "added":
+            output["label"] = [1.0] * len(batch["text_id"])
+        return output
+
+    dataset.set_transform(transform)
+    sampler = NoDuplicatesBatchSampler(
+        dataset=dataset,
+        batch_size=4,
+        drop_last=False,
+        valid_label_columns=["label", "score"],
+        generator=torch.Generator(),
+        precompute_hashes=precompute_hashes,
+        precompute_num_proc=PRECOMPUTE_NUM_PROC,
+    )
+
+    batches = list(sampler)
+
+    assert sorted(index for batch in batches for index in batch) == list(range(16))
+    # Equal labels are not duplicates, equal texts are.
+    assert max(len(batch) for batch in batches) == 4
+    for batch in batches:
+        texts = dataset[batch]["text"]
+        assert len(set(texts)) == len(texts)
+
+
+@pytest.mark.parametrize("precompute_hashes", [False, True])
+def test_no_duplicates_batch_sampler_compares_columns_next_to_a_transform(precompute_hashes: bool) -> None:
+    if precompute_hashes and not is_xxhash_available():
+        pytest.skip("xxhash not installed")
+
+    # The transform only gets the ids, and output_all_columns adds the positives to its output.
+    dataset = Dataset.from_dict({"id": list(range(16)), "positive": [f"text {i % 8}" for i in range(16)]})
+    dataset.set_transform(
+        lambda batch: {"anchor": [f"anchor {i}" for i in batch["id"]]}, columns=["id"], output_all_columns=True
+    )
+    sampler = NoDuplicatesBatchSampler(
+        dataset=dataset,
+        batch_size=4,
+        drop_last=False,
+        generator=torch.Generator(),
+        precompute_hashes=precompute_hashes,
+        precompute_num_proc=PRECOMPUTE_NUM_PROC,
+    )
+
+    batches = list(sampler)
+
+    assert sorted(index for batch in batches for index in batch) == list(range(16))
+    for batch in batches:
+        assert len({index % 8 for index in batch}) == len(batch)
+
+
 def test_no_duplicates_batch_sampler_uses_int64_indices_when_int32_range_is_exceeded(
     dummy_dataset: Dataset, monkeypatch: pytest.MonkeyPatch
 ) -> None:

@@ -408,6 +408,13 @@ def _hash_batch(
     return {"__hashes": hashes}
 
 
+def _hash_transformed_rows(
+    batch: dict[str, list[int]], dataset: Dataset, exclude_columns: set[str]
+) -> dict[str, list[list[int]]]:
+    rows = dataset[batch["index"]]
+    return _hash_batch(rows, columns=list(rows), exclude_columns=exclude_columns)
+
+
 class NoDuplicatesBatchSampler(DefaultBatchSampler):
     def __init__(
         self,
@@ -468,7 +475,10 @@ class NoDuplicatesBatchSampler(DefaultBatchSampler):
             generator=generator,
             seed=seed,
         )
-        if label_columns := set(dataset.column_names) & set(self.valid_label_columns or []):
+        self._exclude_columns = _EXCLUDE_DATASET_COLUMNS | set(self.valid_label_columns or [])
+        # Labels are never compared, so do not load them, unless a dataset transform may read them.
+        label_columns = set(dataset.column_names) & set(self.valid_label_columns or [])
+        if label_columns and dataset.format["type"] != "custom":
             dataset = dataset.remove_columns(list(label_columns))
         self.dataset = dataset
         self.precompute_hashes = precompute_hashes
@@ -492,16 +502,24 @@ class NoDuplicatesBatchSampler(DefaultBatchSampler):
         # Hashes depend on dataset content, not epoch seed/order.
         if not self.precompute_hashes or self._row_hashes is not None:
             return
-        columns = list(self.dataset.column_names)
+        dataset, function = self.dataset, _hash_batch
+        columns = list(dataset.column_names)
+        fn_kwargs = {"columns": columns, "exclude_columns": self._exclude_columns}
+        if dataset.format["type"] == "custom":
+            # Dataset.map does not run a transform on the same columns as reading rows does, so map over
+            # the indices and read the rows as in training.
+            function = _hash_transformed_rows
+            fn_kwargs = {"dataset": dataset, "exclude_columns": self._exclude_columns}
+            dataset, columns = Dataset.from_dict({"index": list(range(len(dataset)))}), ["index"]
         # Precompute hash values once to avoid repeated string processing per batch.
         # Use num_proc to parallelize hashing across CPU cores.
-        hash_ds = self.dataset.map(
-            _hash_batch,
+        hash_ds = dataset.map(
+            function,
             batched=True,
             batch_size=self.precompute_batch_size,
             num_proc=self.precompute_num_proc,
             remove_columns=columns,
-            fn_kwargs={"columns": columns, "exclude_columns": _EXCLUDE_DATASET_COLUMNS},
+            fn_kwargs=fn_kwargs,
             desc="Hashing dataset values",
         )
         import pyarrow as pa
@@ -562,7 +580,7 @@ class NoDuplicatesBatchSampler(DefaultBatchSampler):
                 return {
                     _sample_value_str(value)
                     for key, value in self.dataset[index].items()
-                    if key not in _EXCLUDE_DATASET_COLUMNS
+                    if key not in self._exclude_columns
                 }
 
         def _has_overlap(sample_values: set[str] | np.ndarray, batch_values: set[str | np.int64]) -> bool:
