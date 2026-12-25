@@ -78,5 +78,5 @@ jobs:
         run: uv pip install model2vec --system
 
       - name: Run unit tests
-        run: |
-          python -m pytest --durations 20 -sv tests/
+        # one pytest-xdist worker per CPU (4 on GitHub's runners); 'auto' would start one per physical core, 2 there
+        run: python -m pytest -n logical --durations 20 -sv tests/

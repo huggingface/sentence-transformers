@@ -67,4 +67,14 @@ jobs:
         run: uv pip list --system | grep -iE 'transformers|huggingface|torch|numpy|scikit|scipy|typing.ext|tqdm|accelerate'
 
       - name: Run unit tests
-        run: python -m pytest --durations 20 -sv tests/
+        # One pytest-xdist worker per CPU (4 on GitHub's runners; 'auto' would start one per physical core, 2 there).
+        # The tests that spawn DDP ranks (marked ddp) run on their own afterwards: while other workers load the
+        # machine, torch 2.2's gloo backend can deadlock tearing a process group down (its destructor holds the GIL
+        # while joining a worker thread that is still freeing tensors and needs the GIL). A command-line -m replaces
+        # the one in pyproject's addopts, hence "not slow and not custom".
+        shell: bash
+        run: |
+          status=0
+          python -m pytest -n logical --durations 20 -sv tests/ -m "not ddp and not slow and not custom" || status=$?
+          python -m pytest --durations 20 -sv tests/ -m "ddp and not slow and not custom" || status=$?
+          exit $status

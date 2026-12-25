@@ -29,6 +29,30 @@ if is_datasets_available():
     from datasets import DatasetDict, load_dataset
 
 
+# The small models most tests load. Under pytest-xdist, the controller downloads them once before the workers
+# start: on Windows, a worker that opens a model file while another worker's download is moving the same file into
+# the cache gets a PermissionError.
+_SHARED_TEST_MODELS = [
+    "sentence-transformers-testing/stsb-bert-tiny-safetensors",
+    "cross-encoder-testing/reranker-bert-tiny-gooaq-bce",
+    "multi-vector-encoder-testing/bert-tiny-multi-vector",
+    "sparse-encoder-testing/splade-bert-tiny-nq",
+    "sparse-encoder-testing/inference-free-splade-bert-tiny-nq",
+]
+
+
+def pytest_configure(config: pytest.Config) -> None:
+    if hasattr(config, "workerinput") or not getattr(config.option, "numprocesses", None):
+        return  # an xdist worker, or no xdist
+    from huggingface_hub import snapshot_download
+
+    for model_id in _SHARED_TEST_MODELS:
+        try:
+            snapshot_download(model_id)
+        except Exception:  # offline or rate limited: the tests download it themselves, as without xdist
+            pass
+
+
 def _clear_warning_once_cache() -> None:
     # Nothing to clear when warning_once is not the lru_cache-wrapped transformers version, as then
     # it does not suppress repeats in the first place.
