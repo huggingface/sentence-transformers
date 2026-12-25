@@ -198,7 +198,7 @@ class Pooling(Module):
 
             elif mode in ("mean", "mean_sqrt_len_tokens"):
                 if mean_sum is None:
-                    mask = attention_mask.unsqueeze(-1).to(token_embeddings.dtype)
+                    mask = attention_mask.unsqueeze(-1).to(accumulation_dtype)
                     mean_sum = (token_embeddings * mask).sum(dim=1, dtype=accumulation_dtype)
                     if "token_weights_sum" in features:
                         mean_mask = features["token_weights_sum"].unsqueeze(-1)

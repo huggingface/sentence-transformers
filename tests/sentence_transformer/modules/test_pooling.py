@@ -816,10 +816,8 @@ def test_pooling_weightedmean_low_precision(dtype: torch.dtype, flattened: bool,
 
 @pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16, torch.float32, torch.float64])
 @pytest.mark.parametrize("weight_dtype", [torch.float16, torch.bfloat16, torch.float32, torch.float64])
-@pytest.mark.parametrize(
-    ("pooling_mode", "empty_prompt"),
-    [("mean", False), ("mean_sqrt_len_tokens", False), ("weightedmean", False), ("weightedmean", True)],
-)
+@pytest.mark.parametrize("pooling_mode", ["mean", "mean_sqrt_len_tokens", "weightedmean"])
+@pytest.mark.parametrize("empty_prompt", [False, True])
 def test_pooling_mean_external_normalizer_dtype(
     dtype: torch.dtype, weight_dtype: torch.dtype, empty_prompt: bool, pooling_mode: str, device: str
 ) -> None:
@@ -842,6 +840,56 @@ def test_pooling_mean_external_normalizer_dtype(
     torch.testing.assert_close(output, expected, rtol=0, atol=0)
     output.sum().backward()
     assert torch.isfinite(token_embeddings.grad).all()
+    if empty_prompt:
+        assert torch.equal(token_embeddings.grad, torch.zeros_like(token_embeddings))
+
+
+@pytest.mark.parametrize("pooling_mode", ["mean", "mean_sqrt_len_tokens"])
+@pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16, torch.float32, torch.float64])
+@pytest.mark.parametrize("grad_scale", [1.0, 1024.0])
+def test_pooling_mean_empty_mask_low_precision_backward(
+    pooling_mode: str, dtype: torch.dtype, grad_scale: float, device: str
+) -> None:
+    torch.manual_seed(0)
+    base = torch.randn(3, 5, 4, dtype=dtype, device=device)
+    token_embeddings = base.clone().requires_grad_(True)
+    attention_mask = torch.tensor(
+        [
+            [0, 0, 0, 0, 0],  # all-zero mask
+            [1, 1, 0, 0, 0],  # prompt-only sequence (seq_length <= prompt_length)
+            [1, 1, 1, 1, 1],  # normal sequence with non-prompt tokens
+        ],
+        dtype=torch.long,
+        device=device,
+    )
+    pooling = Pooling(embedding_dimension=4, pooling_mode=pooling_mode, include_prompt=False)
+    output = pooling(
+        {
+            "token_embeddings": token_embeddings,
+            "attention_mask": attention_mask,
+            "prompt_length": 2,
+        }
+    )["sentence_embedding"]
+
+    reference_input = base.double().requires_grad_(True)
+    expected = pooling(
+        {
+            "token_embeddings": reference_input,
+            "attention_mask": attention_mask,
+            "prompt_length": 2,
+        }
+    )["sentence_embedding"]
+
+    assert output.dtype == dtype
+    torch.testing.assert_close(output, expected.to(dtype))
+
+    grad_out = torch.full_like(output, grad_scale)
+    output.backward(grad_out)
+    expected.backward(grad_out.double())
+
+    assert torch.isfinite(token_embeddings.grad).all()
+    assert torch.equal(token_embeddings.grad[:2], torch.zeros_like(token_embeddings.grad[:2]))
+    torch.testing.assert_close(token_embeddings.grad[2], reference_input.grad[2].to(dtype))
 
 
 def test_pooling_invalid_mode_raises() -> None:
