@@ -29,6 +29,7 @@ from transformers.trainer import (
     TRAINING_ARGS_NAME,
 )
 from transformers.trainer_utils import EvalLoopOutput, HubStrategy
+from transformers.training_args import ParallelMode
 from transformers.utils import (
     ADAPTER_CONFIG_NAME,
     ADAPTER_SAFE_WEIGHTS_NAME,
@@ -49,6 +50,7 @@ from sentence_transformers.base.model_card import BaseModelCardCallback, BaseMod
 from sentence_transformers.base.modules import Module, Router
 from sentence_transformers.base.sampler import (
     DefaultBatchSampler,
+    DistributedEvaluationBatchSampler,
     GroupByLabelBatchSampler,
     MultiDatasetDefaultBatchSampler,
     NoDuplicatesBatchSampler,
@@ -928,14 +930,27 @@ class BaseTrainer(Trainer, ABC):
             dataloader_params["batch_sampler"] = batch_sampler
 
         elif isinstance(dataset, Dataset):
+            # `dataloader_drop_last` is always True with DDP, to avoid hanging on an uneven last batch in training.
+            # Evaluation should use all samples, so there the number of batches is evened out instead. That does not
+            # work for losses that gather embeddings, as they need equally large batches on every process.
+            losses = torch.nn.ModuleList(self.loss.values() if isinstance(self.loss, dict) else [self.loss])
+            even_out_batches = (
+                dataset_kind != "train"
+                and self.args.parallel_mode == ParallelMode.DISTRIBUTED
+                and not any(getattr(module, "gather_across_devices", False) for module in losses.modules())
+            )
             batch_sampler = self.get_batch_sampler(
                 dataset,
                 batch_size=batch_size,
-                drop_last=self.args.dataloader_drop_last,
+                drop_last=self.args.dataloader_drop_last and not even_out_batches,
                 valid_label_columns=data_collator.valid_label_columns,
                 generator=generator,
                 seed=self.args.seed,
             )
+            # With `split_batches`, Accelerate divides each batch over the processes and `even_batches` does this already
+            if even_out_batches and not self.accelerator.split_batches:
+                batch_sampler = DistributedEvaluationBatchSampler(batch_sampler, self.accelerator.num_processes)
+                self.accelerator.even_batches = False
             dataloader_params["batch_sampler"] = batch_sampler
         else:
             raise ValueError(
@@ -1000,7 +1015,8 @@ class BaseTrainer(Trainer, ABC):
 
         # If 'even_batches' is True, it will use the initial few samples to pad out the last sample. This can
         # cause issues with multi-dataset training, so we want to set this to False during training.
-        # For evaluation, setting 'even_batches' to False results in hanging, so we keep it as True here.
+        # For evaluation, setting 'even_batches' to False results in hanging, so we keep it as True here, unless
+        # `_build_dataloader` evens out the number of batches itself.
         self.accelerator.even_batches = True
         dataloader = self.accelerator.prepare(
             self._build_dataloader(eval_dataset, self.args.eval_batch_size, dataset_kind="eval")
@@ -1024,7 +1040,8 @@ class BaseTrainer(Trainer, ABC):
         """
         # If 'even_batches' is True, it will use the initial few samples to pad out the last sample. This can
         # cause issues with multi-dataset training, so we want to set this to False during training.
-        # For evaluation, setting 'even_batches' to False results in hanging, so we keep it as True here.
+        # For evaluation, setting 'even_batches' to False results in hanging, so we keep it as True here, unless
+        # `_build_dataloader` evens out the number of batches itself.
         self.accelerator.even_batches = True
         return self.accelerator.prepare(
             self._build_dataloader(test_dataset, self.args.eval_batch_size, dataset_kind="test")

@@ -691,6 +691,72 @@ def test_sharded_evaluator_participates_on_all_ranks(tmp_path: Path, sharded_bac
     assert len(csv_files[0].read_text().splitlines()) == 2
 
 
+def _create_in_batch_loss_trainer(output_dir: Path, num_samples: int, **loss_kwargs) -> SentenceTransformerTrainer:
+    vocab = {f"word{idx}": idx for idx in range(20)}
+    tokenizer = Tokenizer(WordLevel(vocab, unk_token="word0"))
+    weights = torch.rand(len(vocab), 16, generator=torch.Generator().manual_seed(12))
+    model = SentenceTransformer(modules=[StaticEmbedding(tokenizer, embedding_weights=weights)], device="cpu")
+    dataset = Dataset.from_dict(
+        {
+            "anchor": [f"word{idx}" for idx in range(num_samples)],
+            "positive": [f"word{idx + 10}" for idx in range(num_samples)],
+        }
+    )
+    args = SentenceTransformerTrainingArguments(
+        output_dir=str(output_dir),
+        per_device_train_batch_size=4,
+        per_device_eval_batch_size=4,
+        report_to=[],
+        use_cpu=True,
+        ddp_timeout=30,
+    )
+    return SentenceTransformerTrainer(
+        model=model,
+        args=args,
+        train_dataset=dataset,
+        eval_dataset=dataset,
+        loss=MultipleNegativesRankingLoss(model, **loss_kwargs),
+    )
+
+
+def _run_ddp_evaluation_loss(
+    rank: int, world_size: int, init_method: str, tmp_path: Path, expected_losses: dict[int, float]
+) -> None:
+    os.environ["RANK"] = str(rank)
+    os.environ["WORLD_SIZE"] = str(world_size)
+    os.environ["LOCAL_RANK"] = str(rank)
+    os.environ["LOCAL_WORLD_SIZE"] = str(world_size)
+    dist.init_process_group(
+        "gloo",
+        init_method=init_method,
+        rank=rank,
+        world_size=world_size,
+        timeout=timedelta(seconds=30),
+    )
+    try:
+        for num_samples, expected_loss in expected_losses.items():
+            trainer = _create_in_batch_loss_trainer(tmp_path / f"out_{rank}", num_samples)
+            assert trainer.evaluate()["eval_loss"] == pytest.approx(expected_loss)
+            # Training still only uses complete batches, and equally many on every rank
+            assert len(trainer.get_train_dataloader()) == num_samples // (4 * world_size)
+        # Gathering embeddings needs equally large batches on every rank, so then the incomplete batch is left out
+        trainer = _create_in_batch_loss_trainer(tmp_path / f"out_{rank}", 10, gather_across_devices=True)
+        assert len(trainer.get_eval_dataloader()) == 1
+        assert "eval_loss" in trainer.evaluate()
+    finally:
+        dist.destroy_process_group()
+
+
+def test_ddp_eval_loss_matches_single_process(tmp_path: Path) -> None:
+    """Use every evaluation sample once, also if the batches can't be divided equally over the ranks."""
+    expected_losses = {
+        num_samples: _create_in_batch_loss_trainer(tmp_path, num_samples).evaluate()["eval_loss"]
+        for num_samples in (3, 6, 8, 10)
+    }
+    init_method = (tmp_path / "store").as_uri()
+    mp.spawn(_run_ddp_evaluation_loss, args=(2, init_method, tmp_path, expected_losses), nprocs=2, join=True)
+
+
 @pytest.fixture
 def loss_training_model() -> SentenceTransformer:
     tokenizer = Tokenizer(WordLevel({"[UNK]": 0, "hello": 1, "world": 2}, unk_token="[UNK]"))

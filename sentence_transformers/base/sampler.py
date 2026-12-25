@@ -6,7 +6,7 @@ import pickle
 from abc import ABC, abstractmethod
 from collections import defaultdict, deque
 from collections.abc import Callable, Iterator
-from itertools import accumulate
+from itertools import accumulate, cycle, islice
 from typing import Any
 
 import numpy as np
@@ -678,6 +678,35 @@ class NoDuplicatesBatchSampler(DefaultBatchSampler):
             return len(self.dataset) // self.batch_size
         else:
             return (len(self.dataset) + self.batch_size - 1) // self.batch_size
+
+
+class DistributedEvaluationBatchSampler(BatchSampler):
+    """
+    Repeats the first batches of a batch sampler until every process can evaluate equally many batches.
+
+    The alternatives are dropping the last batches, which leaves samples out of the evaluation, or filling up the last
+    batch with other samples, which changes the loss for losses that compare the samples within a batch.
+
+    Args:
+        batch_sampler (BatchSampler): The batch sampler for the full evaluation dataset.
+        num_processes (int): Number of processes that the batches are divided over.
+    """
+
+    def __init__(self, batch_sampler: BatchSampler, num_processes: int) -> None:
+        batches = list(batch_sampler)
+        self.batches = batches + list(islice(cycle(batches), -len(batches) % num_processes))
+        self.drop_last = False
+        # Given a batch size, Accelerate leaves the repeated batches out of the loss, but it skips incomplete batches
+        # before the last one, which e.g. NoDuplicatesBatchSampler can yield. Without a batch size, it uses all batches.
+        self.batch_size = getattr(batch_sampler, "batch_size", None)
+        if any(len(batch) != self.batch_size for batch in batches[:-1]):
+            self.batch_size = None
+
+    def __iter__(self) -> Iterator[list[int]]:
+        return iter(self.batches)
+
+    def __len__(self) -> int:
+        return len(self.batches)
 
 
 class MultiDatasetDefaultBatchSampler(SetEpochMixin, BatchSampler, ABC):
