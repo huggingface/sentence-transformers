@@ -19,7 +19,7 @@ from torch import Tensor
 
 from sentence_transformers import CrossEncoder
 from sentence_transformers.sentence_transformer.model import SentenceTransformer
-from sentence_transformers.sentence_transformer.modules import StaticEmbedding
+from sentence_transformers.sentence_transformer.modules import BoW, StaticEmbedding
 from sentence_transformers.util import cos_sim, mine_hard_negatives, pairwise_cos_sim
 
 pytest.importorskip("datasets", exc_type=ModuleNotFoundError)
@@ -1109,6 +1109,21 @@ def test_formatted_dataset(
     expected = mine_hard_negatives(dataset, model, output_scores=True, verbose=False)
     result = mine_hard_negatives(dataset.with_format(dataset_format), model, output_scores=True, verbose=False)
     assert result.to_dict() == expected.to_dict()
+
+
+def test_mining_counts_positives_after_query_transform() -> None:
+    def normalize(batch):
+        return {name: [text.strip().lower() for text in texts] for name, texts in batch.items()}
+
+    dataset = Dataset.from_dict(
+        {
+            "query": ["Refund", "REFUND", "refund", "refund "],
+            "positive": ["refund time", "refund policy", "refund method", "refund status"],
+        }
+    ).with_transform(normalize)
+    model = SentenceTransformer(modules=[BoW(["refund", "shipping"])], device="cpu")
+    result = mine_hard_negatives(dataset, model, corpus=["shipping"], num_negatives=1, verbose=False)
+    assert result["negative"][:] == ["shipping"] * 4
 
 
 def test_custom_dataset_transform(dataset: Dataset, static_retrieval_mrl_en_v1_model: SentenceTransformer) -> None:
