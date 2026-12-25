@@ -103,6 +103,7 @@ def _train_triplet_ddp(rank, init_method, output_dir, loss_class, model):
         dist.destroy_process_group()
 
 
+@pytest.mark.ddp
 @pytest.mark.skipif(not dist.is_available() or not dist.is_gloo_available(), reason="Gloo is unavailable")
 @pytest.mark.parametrize(
     "loss_class",

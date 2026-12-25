@@ -173,7 +173,8 @@ testpaths = [
 addopts = "--strict-markers -m 'not slow and not custom'"
 markers = [
     "slow: marks tests as slow",
-    "custom: marks tests for third-party models with custom modules"
+    "custom: marks tests for third-party models with custom modules",
+    "ddp: marks tests that spawn torch.distributed ranks"
 ]
 env = [
     # Avoid any ReadTimeout when making requests to the Hub (default is 10)

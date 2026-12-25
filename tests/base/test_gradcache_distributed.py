@@ -184,6 +184,7 @@ def _run_gradcache_ddp(rank, world_size, init_method, static_graph=False, accumu
         dist.destroy_process_group()
 
 
+@pytest.mark.ddp
 @pytest.mark.skipif(not dist.is_available() or not dist.is_gloo_available(), reason="Gloo is unavailable")
 @pytest.mark.parametrize("world_size", [1, 2])
 @pytest.mark.parametrize("static_graph, accumulate", [(False, True), (True, False), (True, True)])
