@@ -4,6 +4,7 @@ import hashlib
 import logging
 import os
 import random
+from collections import Counter
 from typing import TYPE_CHECKING, Literal
 
 import numpy as np
@@ -294,7 +295,6 @@ def mine_hard_negatives(
 
     from datasets import Dataset
 
-    # If a dataset has duplicate queries, assume that all duplicates are positive pairs.
     columns = dataset.column_names
 
     for argument, column_name in (
@@ -366,15 +366,13 @@ def mine_hard_negatives(
             f"Setting `absolute_margin` to `{absolute_margin}`."
         )
 
-    # Count positives per query without materializing unused dataset columns in pandas.
-    positives_per_query = (
-        dataset.select_columns([anchor_column_name, positive_column_name])
-        .to_pandas()
-        .groupby(anchor_column_name)
-        .count()[positive_column_name]
-        .tolist()
-    )
-    max_positives = max(positives_per_query)
+    # Count the same queries we encode. A dataset transform can map several
+    # stored queries to a single anchor with multiple positives.
+    all_queries = _to_list(dataset[anchor_column_name])
+    positives_per_query = Counter(all_queries)
+    max_positives = max(positives_per_query.values())
+    queries = list(positives_per_query)
+    del positives_per_query
 
     # range_max is derived from num_negatives below, so a non-positive value has to be rejected first: it would
     # otherwise surface as a confusing range_min/range_max error, or mine nothing at all without saying so.
@@ -429,7 +427,6 @@ def mine_hard_negatives(
         )
 
     log_counters = {}
-    queries = _to_list(dataset[anchor_column_name])
     positives = _to_list(dataset[positive_column_name])
     corpus = positives if corpus is None else _to_list(corpus)
 
@@ -441,9 +438,6 @@ def mine_hard_negatives(
     # This position does not necessarily matches the original corpus, as it was de-duplicated.
     corpus_idx = {text: idx for idx, text in enumerate(corpus)}
 
-    # Deduplicate the queries, but keep the original one for later reference.
-    all_queries = queries.copy()
-    queries = list(dict.fromkeys(queries))
     queries_idx = {query: idx for idx, query in enumerate(queries)}
     n_queries = len(queries)
     batch_idx = torch.arange(n_queries).unsqueeze(-1)
@@ -455,7 +449,7 @@ def mine_hard_negatives(
         print(f"Found {n_queries} unique queries out of {len(all_queries)} total queries.")
 
     if max_positives > 1 and verbose:
-        avg_positives_per_query = np.mean(positives_per_query)
+        avg_positives_per_query = len(all_queries) / n_queries
         print(f"Found an average of {avg_positives_per_query:.3f} positives per query.")
 
     corpus_embeddings = None
