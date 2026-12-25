@@ -698,7 +698,7 @@ class DistributedEvaluationBatchSampler(BatchSampler):
         self.drop_last = False
         # Given a batch size, Accelerate leaves the repeated batches out of the loss, but it skips incomplete batches
         # before the last one, which e.g. NoDuplicatesBatchSampler can yield. Without a batch size, it uses all batches.
-        self.batch_size = batch_sampler.batch_size
+        self.batch_size = getattr(batch_sampler, "batch_size", None)
         if any(len(batch) != self.batch_size for batch in batches[:-1]):
             self.batch_size = None
 

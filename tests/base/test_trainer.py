@@ -691,7 +691,7 @@ def test_sharded_evaluator_participates_on_all_ranks(tmp_path: Path, sharded_bac
     assert len(csv_files[0].read_text().splitlines()) == 2
 
 
-def _create_in_batch_loss_trainer(output_dir: Path, num_samples: int) -> SentenceTransformerTrainer:
+def _create_in_batch_loss_trainer(output_dir: Path, num_samples: int, **loss_kwargs) -> SentenceTransformerTrainer:
     vocab = {f"word{idx}": idx for idx in range(20)}
     tokenizer = Tokenizer(WordLevel(vocab, unk_token="word0"))
     weights = torch.rand(len(vocab), 16, generator=torch.Generator().manual_seed(12))
@@ -715,7 +715,7 @@ def _create_in_batch_loss_trainer(output_dir: Path, num_samples: int) -> Sentenc
         args=args,
         train_dataset=dataset,
         eval_dataset=dataset,
-        loss=MultipleNegativesRankingLoss(model),
+        loss=MultipleNegativesRankingLoss(model, **loss_kwargs),
     )
 
 
@@ -739,6 +739,10 @@ def _run_ddp_evaluation_loss(
             assert trainer.evaluate()["eval_loss"] == pytest.approx(expected_loss)
             # Training still only uses complete batches, and equally many on every rank
             assert len(trainer.get_train_dataloader()) == num_samples // (4 * world_size)
+        # Gathering embeddings needs equally large batches on every rank, so then the incomplete batch is left out
+        trainer = _create_in_batch_loss_trainer(tmp_path / f"out_{rank}", 10, gather_across_devices=True)
+        assert len(trainer.get_eval_dataloader()) == 1
+        assert "eval_loss" in trainer.evaluate()
     finally:
         dist.destroy_process_group()
 
