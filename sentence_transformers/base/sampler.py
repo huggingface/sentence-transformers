@@ -305,7 +305,9 @@ class GroupByLabelBatchSampler(DefaultBatchSampler):
     def _determine_labels_to_use(dataset: Dataset, valid_label_columns: list[str] | None) -> list[Any]:
         for column_name in valid_label_columns or []:
             if column_name in dataset.column_names:
-                return _to_list(dataset[column_name])
+                labels = _to_list(dataset[column_name])
+                # Tensors, e.g. from .with_format("torch"), hash by identity, so equal labels would not be grouped
+                return [label.item() if isinstance(label, torch.Tensor) else label for label in labels]
         raise ValueError(
             f"None of the valid_label_columns {valid_label_columns} are in the dataset, "
             f"which only has these columns: {dataset.column_names}."
