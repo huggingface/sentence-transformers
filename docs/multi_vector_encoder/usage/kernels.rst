@@ -97,6 +97,57 @@ By default, losses use the model's kernel-enabled similarity function. Pass
 ``similarity_fct`` if you want different scoring for training and inference.
 Standalone utilities such as ``util.maxsim`` keep their usual non-kernelized implementation.
 
+Accelerating MaxSim scoring on Apple silicon
+--------------------------------------------
+
+On Apple GPUs, ``use_kernels=True`` does not select a MaxSim kernel, so scoring
+uses PyTorch. The community kernel
+`m4zar/maxsim-metal <https://huggingface.co/kernels/m4zar/maxsim-metal>`_ fuses
+MaxSim into a Metal shader. It requires macOS 26 and PyTorch 2.11 or newer.
+Otherwise, the provider falls back to that same PyTorch scoring. The first
+call in a process compiles the shader, so it is slower than later calls.
+
+To enable the kernel, pass a ``kernel_config`` (see `Choosing your own kernels`_):
+
+.. code-block:: python
+
+   from sentence_transformers import MultiVectorEncoder
+   from transformers import KernelConfig
+
+   model = MultiVectorEncoder(
+       "lightonai/mLateOn",
+       device="mps",
+       kernel_config=KernelConfig(
+           {
+               "STMaxSim": {
+                   "mps": ("m4zar/maxsim-metal:MaxSim", {"version": 0, "trust_remote_code": True}),
+               },
+               "STMaxSimPairwise": {
+                   "mps": ("m4zar/maxsim-metal:MaxSimPairwise", {"version": 0, "trust_remote_code": True}),
+               },
+           },
+       ),
+   )
+
+   queries = ["What is the capital of France?", "Which planet is known as the Red Planet?"]
+   documents = ["Paris is the capital of France.", "Mars is known as the Red Planet."]
+
+   query_embeddings = model.encode_query(queries)
+   document_embeddings = model.encode_document(documents)
+
+   scores = model.similarity(query_embeddings, document_embeddings)
+   print(scores)
+   # tensor([[ 9.6580,  9.3469],
+   #         [11.2298, 11.5492]], device='mps:0')
+
+On CUDA, this mapping disables the default Triton MaxSim kernel, so keep
+``use_kernels=True`` without this configuration.
+
+The kernel converts its inputs to ``float16`` and accumulates in ``float32``, so
+scores can differ slightly from PyTorch's. When document tokens are
+nearly tied, a different token may be selected, which can also affect training
+gradients.
+
 Accelerating token pooling
 --------------------------
 
