@@ -268,8 +268,10 @@ class StubSearchClient:
         self.init_kwargs = kwargs
         self.indices = StubSearchIndices()
         self.uploaded = []
+        self.searches = []
 
     def search(self, *args, **kwargs):
+        self.searches.append(kwargs)
         return {"hits": {"hits": [{"_id": "0", "_score": 1.0}]}}
 
 
@@ -327,3 +329,16 @@ def test_elasticsearch_client_cloud_id(stub_search_clients, cloud_id, expected_h
 
     assert client.hosts == expected_hosts
     assert client.init_kwargs == {"cloud_id": cloud_id, "api_key": "secret"}
+
+
+def test_elasticsearch_scores_by_dot_product(stub_search_clients) -> None:
+    # rank_feature defaults to the saturation function; "linear" makes the summed clauses a dot product
+    _, _, (client, _) = semantic_search_elasticsearch(
+        [[("cat", 2.0), ("dog", 0.5)]], [[("cat", 0.5), ("dog", 0.25)]], output_index=True
+    )
+
+    clauses = client.searches[0]["body"]["query"]["bool"]["should"]
+    assert [clause["rank_feature"] for clause in clauses] == [
+        {"field": "tokens.cat", "linear": {}, "boost": 2.0},
+        {"field": "tokens.dog", "linear": {}, "boost": 0.5},
+    ]
