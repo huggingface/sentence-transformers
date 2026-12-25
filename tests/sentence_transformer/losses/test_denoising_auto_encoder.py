@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+import pytest
 import torch
+from transformers import DataCollatorWithFlattening
 
 from sentence_transformers import SentenceTransformer
 from sentence_transformers.sentence_transformer.losses import DenoisingAutoEncoderLoss
@@ -96,3 +98,30 @@ def test_tie_without_decoder_name_does_not_require_it(stsb_bert_tiny_model: Sent
     """When tying, ``decoder_name_or_path`` may be omitted: it defaults to the encoder's checkpoint."""
     loss = DenoisingAutoEncoderLoss(stsb_bert_tiny_model, tie_encoder_decoder=True)
     assert loss.decoder is not None
+
+
+@pytest.mark.parametrize("encoder_has_pad_token", [True, False])
+@pytest.mark.parametrize("retokenize", [False, True])
+def test_flattened_inputs_match_padded_inputs(
+    stsb_bert_tiny_model: SentenceTransformer,
+    monkeypatch: pytest.MonkeyPatch,
+    retokenize: bool,
+    encoder_has_pad_token: bool,
+) -> None:
+    """With flash attention the batch arrives as one row without an ``attention_mask``."""
+    model = stsb_bert_tiny_model.to("cpu")
+    loss = DenoisingAutoEncoderLoss(model).eval()
+    loss.need_retokenization = retokenize
+    # The encoder needs a GPU for flattened inputs, so only the decoder side runs here
+    embeddings = torch.randn(3, model.get_embedding_dimension(), generator=torch.Generator().manual_seed(12))
+    monkeypatch.setattr(model, "forward", lambda features: {"sentence_embedding": embeddings})
+
+    texts = ["A short text", "A text that is quite a bit longer than the others", "Another one"]
+    expected = loss([model.preprocess(texts), model.preprocess(texts)], labels=None)
+
+    if not encoder_has_pad_token:
+        model.tokenizer.pad_token = None
+    collator = DataCollatorWithFlattening(return_flash_attn_kwargs=True)
+    flattened = collator([{"input_ids": model.tokenizer(text)["input_ids"]} for text in texts])
+    assert flattened["input_ids"].shape[0] == 1 and "attention_mask" not in flattened
+    torch.testing.assert_close(loss([flattened, flattened], labels=None), expected)
