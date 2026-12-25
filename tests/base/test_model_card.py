@@ -1009,6 +1009,61 @@ def test_dataset_metrics_respect_router_mapping(word_embeddings_model, tmp_path,
     ] == expected_stats
 
 
+def test_dataset_metrics_use_router_default_route(word_embeddings_model: SentenceTransformer, tmp_path) -> None:
+    """Columns missing from `router_mapping` are trained with the default route, whatever that route is called."""
+    left_modules = deepcopy(list(word_embeddings_model))
+    left_modules[0].max_seq_length = 1
+    router = Router({"left": left_modules, "right": list(word_embeddings_model)}, default_route="right")
+    model = SentenceTransformer(modules=[router])
+    model.model_card_data.generate_widget_examples = False
+    trainer = SentenceTransformerTrainer(
+        model=model,
+        args=SentenceTransformerTrainingArguments(
+            output_dir=tmp_path, router_mapping={"anchor": "left"}, max_steps=1, report_to="none", use_cpu=True
+        ),
+        train_dataset=Dataset.from_dict({"anchor": ["hello", "hello world"], "positive": ["world", "world hello"]}),
+        loss=MultipleNegativesRankingLoss(model),
+    )
+
+    stats = model.model_card_data.train_datasets[0]["stats"]
+    assert stats["anchor"]["data"]["max"] == "1 tokens"
+    assert stats["positive"]["data"]["max"] == "2 tokens"
+    batch = trainer.data_collator(list(trainer.train_dataset))
+    assert batch["anchor_attention_mask"].sum(dim=1).max() == 1
+    assert batch["positive_attention_mask"].sum(dim=1).max() == 2
+
+
+def test_dataset_metrics_without_default_route(word_embeddings_model: SentenceTransformer) -> None:
+    """With no task and no default route to fall back on, the statistics still use the "document" route."""
+    router = Router(
+        {"query": list(word_embeddings_model), "document": list(word_embeddings_model)}, allow_empty_key=False
+    )
+    model = SentenceTransformer(modules=[router])
+    dataset = Dataset.from_dict({"text": ["hello", "hello world"]})
+    result = model.model_card_data.compute_dataset_metrics(dataset, {"name": "test"}, _FakeLoss())
+    assert result["stats"]["text"]["data"]["max"] == "2 tokens"
+
+
+def test_dataset_metrics_ignore_document_length_without_task(
+    stsb_bert_tiny_model: SentenceTransformer, tmp_path
+) -> None:
+    """Without a `router_mapping`, columns are trained without a task, so `document_length` isn't applied."""
+    model = stsb_bert_tiny_model
+    model[0].document_length = 4
+    sentence = "This is a sentence of more than four tokens"
+    trainer = SentenceTransformerTrainer(
+        model=model,
+        args=SentenceTransformerTrainingArguments(output_dir=tmp_path, report_to="none", use_cpu=True),
+        train_dataset=Dataset.from_dict({"anchor": [sentence], "positive": [sentence]}),
+        loss=MultipleNegativesRankingLoss(model),
+    )
+
+    batch = trainer.data_collator(list(trainer.train_dataset))
+    num_tokens = batch["anchor_attention_mask"].sum().item()
+    assert num_tokens > 4
+    assert model.model_card_data.train_datasets[0]["stats"]["anchor"]["data"]["max"] == f"{num_tokens} tokens"
+
+
 class TestComputeDatasetMetricsStringMediaPath:
     """Test dataset statistics for string columns containing media file paths."""
 
