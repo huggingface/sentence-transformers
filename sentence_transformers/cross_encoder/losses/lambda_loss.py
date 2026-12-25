@@ -156,6 +156,8 @@ class LambdaLoss(nn.Module):
         Requirements:
             1. Query with multiple documents (listwise approach)
             2. Documents must have relevance scores/labels. Both binary and continuous labels are supported.
+               If a query's labels contain negative values (e.g. raw cross-encoder logits), they are shifted so
+               that its lowest label is 0.
 
         Inputs:
             +----------------------------------------+--------------------------------+-------------------------------+
@@ -286,14 +288,23 @@ class LambdaLoss(nn.Module):
         ndcg_at_k_mask[:k, :] = 1
         ndcg_at_k_mask[:, :k] = 1
 
-        # Calculate gains and discounts
-        true_sorted_by_preds.clamp_(min=0.0)
-        labels_matrix_sorted.clamp_(min=0.0)
+        # Calculate gains and discounts. The gains (2**label - 1) need labels >= 0, so shift each query's labels
+        # so that the lowest one is 0 if it is negative (e.g. raw cross-encoder logits), then clamp the -inf padding.
+        min_labels = labels_matrix.masked_fill(labels_matrix == float("-inf"), float("inf")).amin(dim=1, keepdim=True)
+        label_shifts = min_labels.clamp(max=0.0)
+        true_sorted_by_preds.sub_(label_shifts).clamp_(min=0.0)
+        labels_matrix_sorted.sub_(label_shifts).clamp_(min=0.0)
+        # A shift can make the label spread large enough for 2**label to overflow, so for shifted queries the gains
+        # and maxDCG are both divided by 2**(max label), which leaves their ratio unchanged.
+        gain_exponent_offsets = torch.where(label_shifts < 0, labels_matrix_sorted[:, :1], 0.0)
+        gain_offsets = torch.pow(2, -gain_exponent_offsets)
 
         pos_idxs = torch.arange(1, max_docs + 1).to(self.model.device)
         discount = torch.log2(1.0 + pos_idxs.float())[None, :]
-        maxDCGs = torch.sum(((torch.pow(2, labels_matrix_sorted) - 1) / discount)[:, :k], dim=-1).clamp(min=self.eps)
-        gain = (torch.pow(2, true_sorted_by_preds) - 1) / maxDCGs[:, None]
+        maxDCGs = torch.sum(
+            ((torch.pow(2, labels_matrix_sorted - gain_exponent_offsets) - gain_offsets) / discount)[:, :k], dim=-1
+        ).clamp(min=self.eps)
+        gain = (torch.pow(2, true_sorted_by_preds - gain_exponent_offsets) - gain_offsets) / maxDCGs[:, None]
 
         # Apply weighting scheme
         weights = self.weighting_scheme(gain, discount, true_sorted_by_preds)
