@@ -81,6 +81,59 @@ def test_pooling_respects_include_prompt(
 
 
 @pytest.mark.parametrize("padding_side", ["right", "left"])
+def test_include_prompt_false_keeps_wordpiece_fused_text(
+    stsb_bert_tiny_model: SentenceTransformer, padding_side: str
+) -> None:
+    """A prompt that does not end on a token boundary can fuse with the text.
+
+    ``pre`` + ``fix`` is one WordPiece, ``prefix``. ``include_prompt=False`` must pool that
+    token. Excluding the prompt-only length (``[CLS]`` plus ``pre``) would leave only ``[SEP]``.
+    A prompt that already ends on a boundary stays one shared length, and a batch that mixes a
+    fused row with an unfused row keeps a length per row.
+    """
+    model = stsb_bert_tiny_model
+    model.tokenizer.padding_side = padding_side
+    assert model[1].pooling_mode == "mean", "the hand check below is a mean pool"
+    model.set_pooling_include_prompt(False)
+    prompt = "pre"
+
+    fused = model.preprocess(["fix"], prompt=prompt)
+    fused_ids = fused["input_ids"][0][fused["attention_mask"][0].bool()]
+    fused_pieces = model.tokenizer.convert_ids_to_tokens(fused_ids.tolist())
+    assert fused_pieces == ["[CLS]", "prefix", "[SEP]"]
+    assert fused["prompt_length"] == 1
+    prompt_only = model[0]._get_prompt_length(prompt)
+    assert prompt_only == 2
+
+    with torch.no_grad():
+        pooled = model(fused)["sentence_embedding"]
+        sep_only = model({**fused, "prompt_length": prompt_only})["sentence_embedding"]
+    assert not torch.allclose(pooled, sep_only, atol=1e-4)
+
+    encoded = model.encode("fix", prompt=prompt, convert_to_tensor=True, show_progress_bar=False)
+    assert torch.allclose(encoded, pooled.squeeze(0), atol=1e-5)
+
+    # The same fusion on every row stays a single int, including inside a batch.
+    assert model.preprocess(["fix", "fix"], prompt=prompt)["prompt_length"] == 1
+
+    mixed = model.preprocess(["fix", "hello"], prompt=prompt)
+    hello_ids = mixed["input_ids"][1][mixed["attention_mask"][1].bool()]
+    hello_pieces = model.tokenizer.convert_ids_to_tokens(hello_ids.tolist())
+    assert hello_pieces[1] == "pre"
+    assert isinstance(mixed["prompt_length"], torch.Tensor)
+    assert mixed["prompt_length"].tolist() == [1, 2]
+
+    encoded_batch = model.encode(["fix", "hello"], prompt=prompt, convert_to_tensor=True, show_progress_bar=False)
+    with torch.no_grad():
+        mixed_pooled = model(mixed)["sentence_embedding"]
+    assert torch.allclose(encoded_batch, mixed_pooled, atol=1e-5)
+
+    boundary = model.preprocess(["hello", "world"], prompt="query: ")
+    assert isinstance(boundary["prompt_length"], int)
+    assert boundary["prompt_length"] == model[0]._get_prompt_length("query: ")
+
+
+@pytest.mark.parametrize("padding_side", ["right", "left"])
 def test_pooling_prompt_exclusion_is_idempotent(stsb_bert_tiny_model: SentenceTransformer, padding_side: str) -> None:
     """The wrapper losses re-embed the dicts they were given, e.g. once per layer in
     AdaptiveLayerLoss. Narrowing ``attention_mask`` in place would hide the prompt from the encoder
@@ -233,6 +286,23 @@ def test_pooling_flattened_cls_falls_back_when_prompt_covers_sequence(
     output = pooling(features)["sentence_embedding"]
 
     torch.testing.assert_close(output, torch.tensor(expected, device=device))
+
+
+def test_pooling_flattened_mean_uses_per_row_prompt_lengths(device: str) -> None:
+    """Flat sequences have no attention mask, so per-row prompt lengths are applied by index."""
+    pooling = Pooling(embedding_dimension=1, pooling_mode="mean", include_prompt=False)
+    # seq 0: 1, 10, 100, 1000 (drop the first). seq 1: 2, 20, 200, 2000 (drop the first two).
+    features = {
+        "token_embeddings": torch.tensor(
+            [[1.0, 10.0, 100.0, 1000.0, 2.0, 20.0, 200.0, 2000.0]], device=device
+        ).unsqueeze(-1),
+        "cu_seq_lens_q": torch.tensor([0, 4, 8], dtype=torch.int32, device=device),
+        "prompt_length": torch.tensor([1, 2], device=device),
+    }
+
+    output = pooling(features)["sentence_embedding"]
+
+    torch.testing.assert_close(output, torch.tensor([[370.0], [1100.0]], device=device))
 
 
 def test_pooling_cls_right_padded_uses_position_zero() -> None:
@@ -474,6 +544,34 @@ def test_pooling_excludes_prompt_tokens_directly(padding_side: str, prompt_lengt
 
     expected = (token_embeddings * pooled_mask.unsqueeze(-1)).sum(dim=1) / pooled_mask.sum(dim=1, keepdim=True)
     assert torch.allclose(outputs["sentence_embedding"], expected, atol=1e-6)
+
+
+@pytest.mark.parametrize("padding_side", ["right", "left"])
+def test_pooling_excludes_distinct_prompt_lengths_per_row(padding_side: str) -> None:
+    """Rows can need different prompt lengths when only some of them fused the prompt into the text."""
+    pooling = Pooling(embedding_dimension=1, pooling_mode="mean", include_prompt=False)
+    token_embeddings = torch.tensor(
+        [
+            [[1.0], [10.0], [100.0], [1000.0]],
+            [[2.0], [20.0], [200.0], [2000.0]],
+        ]
+    )
+    if padding_side == "right":
+        attention_mask = torch.tensor([[1, 1, 1, 0], [1, 1, 1, 1]], dtype=torch.int64)
+        # Drop 1 real token on row 0 and 2 on row 1.
+        expected = torch.tensor([[55.0], [1100.0]])
+    else:
+        attention_mask = torch.tensor([[0, 1, 1, 1], [0, 1, 1, 1]], dtype=torch.int64)
+        expected = torch.tensor([[550.0], [2000.0]])
+
+    outputs = pooling(
+        {
+            "token_embeddings": token_embeddings,
+            "attention_mask": attention_mask,
+            "prompt_length": torch.tensor([1, 2]),
+        }
+    )
+    torch.testing.assert_close(outputs["sentence_embedding"], expected)
 
 
 def test_pooling_compiles_with_prompt_exclusion() -> None:
