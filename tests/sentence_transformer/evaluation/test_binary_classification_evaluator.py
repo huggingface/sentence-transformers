@@ -61,6 +61,7 @@ def test_BinaryClassificationEvaluator_find_best_accuracy_and_threshold() -> Non
         pytest.param([0.5], [0], 1.0, 0.0, id="single-negative"),
         pytest.param([0.9, 0.5, 0.1], [0, 0, 1], 2 / 3, 0.5, id="reversed-ranking"),
         pytest.param(np.array([3, 2, 1]), [1, 0, 0], 1.0, 1.0, id="integer-scores"),
+        pytest.param([1.0] * 257 + [0.0], np.array([1] * 257 + [0], dtype=np.uint8), 1.0, 1.0, id="uint8-labels"),
         pytest.param(
             np.array([1.0000001, 1.0000001, 1.0, 1.0], dtype=np.float32),
             [1, 1, 0, 0],
