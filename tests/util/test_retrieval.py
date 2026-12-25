@@ -39,6 +39,32 @@ def test_semantic_search() -> None:
             assert np.abs(hits[qid][hit_num]["score"] - cos_scores_values[qid][hit_num]) < 0.001
 
 
+@pytest.mark.parametrize(("sparse_query", "sparse_corpus"), [(True, True), (True, False), (False, True)])
+def test_semantic_search_sparse_euclidean_near_neighbors(sparse_query: bool, sparse_corpus: bool) -> None:
+    query = torch.tensor([[1.0, 0.0]], dtype=torch.float32)
+    corpus = torch.tensor([[1 - 2**-13, 3 * 2**-14], [1 + 2**-12, 0.0]], dtype=torch.float32)
+    expected = -torch.linalg.vector_norm(query.double() - corpus.double(), dim=1)
+
+    hits = semantic_search(
+        query.to_sparse() if sparse_query else query,
+        corpus.to_sparse() if sparse_corpus else corpus,
+        score_function=euclidean_sim,
+        corpus_chunk_size=1,
+        top_k=1,
+    )
+
+    assert hits[0][0]["corpus_id"] == expected.argmax().item()
+    assert hits[0][0]["score"] == pytest.approx(expected.max().item())
+
+
+def test_semantic_search_sparse_euclidean_duplicate_indices() -> None:
+    query = torch.sparse_coo_tensor([[0, 0, 0], [0, 0, 0]], [2**24, 1, -(2**24)], (1, 2), dtype=torch.float32)
+    corpus = torch.tensor([[0.0, 0.0], [1.0, 0.0]]).to_sparse()
+
+    expected = semantic_search(query.coalesce(), corpus, score_function=euclidean_sim, top_k=1)
+    assert semantic_search(query, corpus, score_function=euclidean_sim, top_k=1) == expected
+
+
 @pytest.mark.parametrize(
     "query_format", ["tensor", "numpy", "tensor_list", "numpy_list", "single_tensor", "single_numpy"]
 )
