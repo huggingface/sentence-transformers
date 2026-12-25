@@ -21,6 +21,22 @@ from .tensor import (
 logger = logging.get_logger(__name__)
 
 
+def _pairwise_item_count(embeddings: Tensor) -> int:
+    """A 1D vector is one item. Batched embeddings use the leading dimension."""
+    if embeddings.ndim <= 1:
+        return 1
+    return embeddings.shape[0]
+
+
+def _check_pairwise_item_counts(a: Tensor, b: Tensor) -> None:
+    a_count = _pairwise_item_count(a)
+    b_count = _pairwise_item_count(b)
+    if a_count != b_count:
+        raise ValueError(
+            f"`a` and `b` must hold the same number of items to score as pairs, got {a_count} and {b_count}."
+        )
+
+
 def _match_layouts(a: Tensor, b: Tensor) -> tuple[Tensor, Tensor]:
     """
     Converts the dense tensor to sparse COO if exactly one of the two inputs is sparse, so that mixed inputs can
@@ -88,6 +104,7 @@ def pairwise_cos_sim(a: list | np.ndarray | Tensor, b: list | np.ndarray | Tenso
     """
     a = _convert_to_float_tensor(a)
     b = _convert_to_float_tensor(b)
+    _check_pairwise_item_counts(a, b)
 
     # Handle sparse tensors
     if a.is_sparse or b.is_sparse:
@@ -128,6 +145,7 @@ def pairwise_dot_score(a: list | np.ndarray | Tensor, b: list | np.ndarray | Ten
     """
     a = _convert_to_float_tensor(a)
     b = _convert_to_float_tensor(b)
+    _check_pairwise_item_counts(a, b)
 
     return (a * b).sum(dim=-1).to_dense()
 
@@ -173,6 +191,7 @@ def pairwise_manhattan_sim(a: list | np.ndarray | Tensor, b: list | np.ndarray |
     """
     a = _convert_to_float_tensor(a)
     b = _convert_to_float_tensor(b)
+    _check_pairwise_item_counts(a, b)
     a, b = _match_layouts(a, b)
 
     return -torch.sum(torch.abs(a - b), dim=-1).to_dense()
@@ -223,6 +242,7 @@ def pairwise_euclidean_sim(a: list | np.ndarray | Tensor, b: list | np.ndarray |
     """
     a = _convert_to_float_tensor(a)
     b = _convert_to_float_tensor(b)
+    _check_pairwise_item_counts(a, b)
     a, b = _match_layouts(a, b)
 
     diff = a - b
@@ -833,6 +853,7 @@ def pairwise_angle_sim(x: list | np.ndarray | Tensor, y: list | np.ndarray | Ten
     """
     x = _convert_to_float_tensor(x)
     y = _convert_to_float_tensor(y)
+    _check_pairwise_item_counts(x, y)
 
     if x.is_sparse or y.is_sparse:
         logger.warning_once("Pairwise angle similarity does not support sparse tensors. Converting to dense.")
