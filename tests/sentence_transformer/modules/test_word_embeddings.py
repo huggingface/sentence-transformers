@@ -182,3 +182,32 @@ def test_word_embeddings_encode_empty_tokens_batch_invariance(encoder, batch_siz
 
     torch.testing.assert_close(embeddings, expected)
     torch.testing.assert_close(embeddings[1:], torch.zeros_like(embeddings[1:]))
+
+
+@pytest.mark.parametrize("do_lower_case", [True, False])
+def test_phrase_tokenizer_respects_do_lower_case(do_lower_case):
+    """PhraseTokenizer.tokenize must lowercase text when do_lower_case=True, matching WhitespaceTokenizer."""
+    pytest.importorskip("nltk", exc_type=ImportError)
+
+    vocab = ["New_York", "The", "apple"]
+    ws = WhitespaceTokenizer(vocab=vocab, stop_words={"the"}, do_lower_case=do_lower_case)
+    phrase = PhraseTokenizer(vocab=vocab, stop_words={"the"}, do_lower_case=do_lower_case)
+
+    text = "The New York apple"
+    if do_lower_case:
+        assert phrase.tokenize(text) == ws.tokenize(text) == [2]
+    else:
+        assert phrase.tokenize(text) == [1, 0, 2]
+
+
+def test_phrase_tokenizer_prefers_lowercase_ngram_and_round_trips(tmp_path):
+    """With do_lower_case=True, lowercase phrases win over cased entries and survive save/load."""
+    pytest.importorskip("nltk", exc_type=ImportError)
+
+    phrase = PhraseTokenizer(vocab=["New_York", "new_york", "apple"], stop_words=set(), do_lower_case=True)
+    assert phrase.tokenize("New York Apple") == [1, 2]
+
+    phrase.save(str(tmp_path))
+    loaded = PhraseTokenizer.load(str(tmp_path))
+    assert loaded.do_lower_case is True
+    assert loaded.tokenize("New York Apple") == [1, 2]
