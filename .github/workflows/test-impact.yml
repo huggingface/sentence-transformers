@@ -1,0 +1,73 @@
+name: Test impact
+
+# Records which code each unit test runs. On a pull request, the test-impact job in tests.yml and
+# min-versions.yml then picks the tests the change can reach, and the test jobs run only those.
+# The first run records every test; later pushes re-record only the tests a push affects.
+# Off with the repository variable TEST_IMPACT=off.
+on:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+
+env:
+  TRANSFORMERS_IS_CI: 1
+  HF_HUB_DISABLE_PROGRESS_BARS: 1  # The Transformers v5 weight loading progress bars heavily expand the logs
+  HF_TOKEN: ${{ secrets.HF_TOKEN }}  # Read token to avoid rate limits / gated-repo failures when downloading from the Hub
+
+permissions: {}
+
+concurrency:
+  # pushes take turns: each one updates the recording
+  group: ${{ github.workflow }}
+  cancel-in-progress: false
+
+jobs:
+  record:
+    permissions:
+      contents: read
+      actions: write  # keeps the recording in the Actions cache, replacing the previous entry
+    name: Record test coverage
+    if: github.repository == 'huggingface/sentence-transformers' && vars.TEST_IMPACT != 'off'
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - name: Remove unnecessary files
+        run: |
+          sudo rm -rf \
+            "$AGENT_TOOLSDIRECTORY" \
+            /opt/google/chrome \
+            /opt/microsoft/msedge \
+            /opt/microsoft/powershell \
+            /opt/pipx \
+            /usr/lib/mono \
+            /usr/local/julia* \
+            /usr/local/lib/android \
+            /usr/local/lib/node_modules \
+            /usr/local/share/chromium \
+            /usr/local/share/powershell \
+            /usr/share/dotnet \
+            /usr/share/swift
+
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+
+      - name: Setup Python environment
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+        with:
+          python-version: "3.12"
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951  # v10.4.2
+
+      - name: Install dependencies
+        run: |
+          echo "pyctcdecode" > excludes.txt
+          uv pip install '.[train,merge]' --group test --excludes excludes.txt --system
+          uv pip install model2vec --system
+
+      - name: Record test coverage
+        uses: FalkorDB/auryn-test-impact@a0f37fbd67ea97aae5ff4a347f7bccd04b30a547  # v1.11.0
+        with:
+          auryn-version: 1.9.9
+          runners: pytest
