@@ -10,7 +10,7 @@ import torch
 from sentence_transformers import SentenceTransformer
 from sentence_transformers.base.evaluation import SequentialEvaluator
 from sentence_transformers.sentence_transformer.evaluation import InformationRetrievalEvaluator
-from sentence_transformers.util import cos_sim
+from sentence_transformers.util import cos_sim, dot_score
 
 
 @pytest.fixture
@@ -223,6 +223,45 @@ def test_metrics_are_independent_of_corpus_chunk_size(stsb_bert_tiny_model: Sent
     assert baseline["chunked_cosine_accuracy@1"] == 0.5
 
 
+@pytest.mark.parametrize("query_chunk_size", [1, 2, 5, 8])
+def test_query_chunks_preserve_rankings_and_encoding(test_data, mock_model, tmp_path, monkeypatch, query_chunk_size):
+    shapes = []
+    encoded = []
+
+    def record_scores(queries, documents):
+        shapes.append((len(queries), len(documents)))
+        return cos_sim(queries, documents)
+
+    def record_encode(sentences, **kwargs):
+        encoded.append(sentences)
+        return mock_model.encode(sentences, **kwargs)
+
+    monkeypatch.setattr(mock_model, "encode_document", record_encode)
+    monkeypatch.setattr(mock_model, "encode_query", record_encode)
+    kwargs = dict(
+        corpus_chunk_size=3, score_functions={"cosine": record_scores, "dot": dot_score}, write_predictions=True
+    )
+    baseline = InformationRetrievalEvaluator(*test_data, **kwargs)
+    expected = baseline(mock_model, output_path=tmp_path / "baseline")
+    assert shapes == [(5, 3), (5, 2)]
+    shapes.clear()
+    encoded.clear()
+
+    chunked = InformationRetrievalEvaluator(*test_data, query_chunk_size=query_chunk_size, **kwargs)
+    assert chunked(mock_model, output_path=tmp_path / "chunked") == expected
+    assert max(rows for rows, _ in shapes) == min(query_chunk_size, 5)
+    queries, corpus, _ = test_data
+    assert encoded == [list(queries.values()), list(corpus.values())[:3], list(corpus.values())[3:]]
+    for path in (tmp_path / "baseline").iterdir():
+        assert (tmp_path / "chunked" / path.name).read_bytes() == path.read_bytes()
+
+
+@pytest.mark.parametrize("size", [0, -1])
+def test_invalid_query_chunk_size(test_data, size):
+    with pytest.raises(ValueError, match="query_chunk_size"):
+        InformationRetrievalEvaluator(*test_data, query_chunk_size=size)
+
+
 def test_evaluator_name_matches_score_function(test_data, mock_model):
     retrieval = InformationRetrievalEvaluator(*test_data, name="cosine")
     evaluator = SequentialEvaluator([retrieval])
@@ -317,7 +356,10 @@ def test_export_predictions_with_in_memory_media(mock_model, tmp_path: Path):
 
 
 @pytest.mark.parametrize("corpus_chunk_size", [1, 2, 3, 4, 6])
-def test_ranking_follows_score_then_corpus_id(mock_model, tmp_path: Path, corpus_chunk_size: int):
+@pytest.mark.parametrize(("query_chunk_size", "cached_sparse"), [(None, False), (3, False), (3, True)])
+def test_ranking_follows_score_then_corpus_id(
+    mock_model, tmp_path: Path, monkeypatch, corpus_chunk_size: int, query_chunk_size: int | None, cached_sparse: bool
+):
     corpus = {"d5": "car vehicle", "d3": "car", "d1": "car", "d0": "pokemon", "d4": "fruit vegetable", "d2": "fruit"}
     queries = {"q0": "car", "q1": "pokemon", "q2": "fruit", "q3": "car vehicle"}
     ir_evaluator = InformationRetrievalEvaluator(
@@ -325,6 +367,7 @@ def test_ranking_follows_score_then_corpus_id(mock_model, tmp_path: Path, corpus
         corpus=corpus,
         relevant_docs={"q0": {"d1"}, "q1": {"d0"}, "q2": {"d2"}, "q3": {"d5"}},
         corpus_chunk_size=corpus_chunk_size,
+        query_chunk_size=query_chunk_size,
         accuracy_at_k=[2],
         precision_recall_at_k=[2],
         mrr_at_k=[2],
@@ -333,7 +376,12 @@ def test_ranking_follows_score_then_corpus_id(mock_model, tmp_path: Path, corpus
         write_csv=False,
         write_predictions=True,
     )
-    ir_evaluator(mock_model, output_path=str(tmp_path))
+    corpus_embeddings = None
+    if cached_sparse:
+        corpus_embeddings = mock_model.encode_document(list(corpus.values())).to_sparse()
+        monkeypatch.setattr(mock_model, "encode_query", lambda texts, **kwargs: mock_model.encode(texts).to_sparse())
+        monkeypatch.delattr(type(mock_model), "encode_document")
+    ir_evaluator(mock_model, output_path=str(tmp_path), corpus_embeddings=corpus_embeddings)
 
     with (tmp_path / "Information-Retrieval_evaluation_predictions_cosine.jsonl").open() as predictions:
         rankings = {

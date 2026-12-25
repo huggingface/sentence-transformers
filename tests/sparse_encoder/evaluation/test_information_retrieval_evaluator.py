@@ -12,6 +12,15 @@ from sentence_transformers.sparse_encoder.evaluation import SparseInformationRet
 from sentence_transformers.sparse_encoder.modules import SparseStaticEmbedding
 
 
+def test_sparse_query_chunks(splade_bert_tiny_model):
+    queries = {"q1": "Paris", "q2": "Berlin", "q3": "London"}
+    corpus = {"a": "Paris is in France", "b": "Berlin is in Germany", "c": "London is in England"}
+    relevant = {"q1": {"a"}, "q2": {"b"}, "q3": {"c"}}
+    full = SparseInformationRetrievalEvaluator(queries, corpus, relevant, corpus_chunk_size=2)
+    chunked = SparseInformationRetrievalEvaluator(queries, corpus, relevant, corpus_chunk_size=2, query_chunk_size=2)
+    assert chunked(splade_bert_tiny_model) == full(splade_bert_tiny_model)
+
+
 @pytest.mark.parametrize(
     "corpus_override, device",
     [("model", "cpu"), ("sparse", "cpu"), ("dense", "cpu"), ("sparse", "cuda"), ("dense", "cuda")],
