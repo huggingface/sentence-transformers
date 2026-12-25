@@ -289,3 +289,23 @@ def test_collator_stamps_resolved_task_into_batch(mve_bert_tiny_model: MultiVect
 
     assert batch["answer_task"] == "document"
     assert batch["question_task"] == "query"
+
+
+def test_model_card_stats_use_collator_tasks(mve_bert_tiny_model: MultiVectorEncoder, tmp_path) -> None:
+    """The first input column is trained on as the query, so its token stats should use the `query_length`."""
+    model = mve_bert_tiny_model
+    model[0].query_expansion = None
+    model[0].query_length = 4
+    model[0].document_length = 6
+    text = "This is a sentence of more than six tokens"
+    trainer = MultiVectorEncoderTrainer(
+        model=model,
+        args=MultiVectorEncoderTrainingArguments(output_dir=str(tmp_path), use_cpu=True, report_to=[]),
+        train_dataset=Dataset.from_dict({"label": [1.0], "question": [text], "answer": [text]}),
+    )
+
+    batch = trainer.data_collator(list(trainer.train_dataset))
+    stats = model.model_card_data.train_datasets[0]["stats"]
+    for column, num_tokens in (("question", 4), ("answer", 6)):
+        assert batch[f"{column}_attention_mask"].sum() == num_tokens
+        assert stats[column]["data"]["max"] == f"{num_tokens} tokens"

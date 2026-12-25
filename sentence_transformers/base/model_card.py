@@ -29,7 +29,9 @@ from transformers.modelcard import make_markdown_table
 from transformers.trainer_callback import TrainerControl, TrainerState
 
 from sentence_transformers import __version__ as sentence_transformers_version
+from sentence_transformers.base.data_collator import BaseDataCollator
 from sentence_transformers.base.modality import format_modality, infer_modality
+from sentence_transformers.base.modules.router import Router
 from sentence_transformers.base.training_args import BaseTrainingArguments
 from sentence_transformers.util import fullname, is_accelerate_available, is_datasets_available
 
@@ -130,6 +132,7 @@ class BaseModelCardCallback(TrainerCallback):
                 loss=trainer.loss,
                 dataset_type="train",
                 router_mapping=args.router_mapping,
+                data_collator=trainer.data_collator,
             )
 
         if trainer.eval_dataset:
@@ -139,6 +142,7 @@ class BaseModelCardCallback(TrainerCallback):
                 loss=trainer.loss,
                 dataset_type="eval",
                 router_mapping=args.router_mapping,
+                data_collator=trainer.data_collator,
             )
 
         losses = get_losses(trainer.loss)
@@ -1073,7 +1077,11 @@ class BaseModelCardData(CardData):
                 # `*ForRetrieval` processors render text as queries regardless of task: request the
                 # query treatment directly instead of triggering the text-as-document warning.
                 if task is None:
-                    task = "query" if getattr(self.model[0], "transformer_task", None) == "retrieval" else "document"
+                    if getattr(self.model[0], "transformer_task", None) == "retrieval":
+                        task = "query"
+                    elif isinstance(self.model[0], Router) and self.model[0].default_route is None:
+                        # Without a default route, None can't be routed
+                        task = "document"
                 for chunk in chunks():
                     tokenized = self.model.preprocess(chunk, task=task)
                     if isinstance(tokenized, (dict, UserDict)) and "attention_mask" in tokenized:
@@ -1199,12 +1207,27 @@ class BaseModelCardData(CardData):
             case _:
                 return {"dtype": fullname(first), "modality": modality, "data": {}}
 
+    def _get_column_tasks(
+        self, columns: list[str], router_mapping: dict[str, str], data_collator: BaseDataCollator | None
+    ) -> dict[str, str | None]:
+        """Resolve the task per column like the data collator does for training, e.g. with its positional defaults."""
+        if not isinstance(data_collator, BaseDataCollator):
+            return {column: router_mapping.get(column) for column in columns}
+
+        label_column = next((column for column in data_collator.valid_label_columns if column in columns), None)
+        input_columns = [column for column in columns if column != label_column]
+        return {
+            column: data_collator._get_task_for_column(column, position, router_mapping)
+            for position, column in enumerate(input_columns)
+        }
+
     def compute_dataset_metrics(
         self,
         dataset: Dataset | IterableDataset | None,
         dataset_info: dict[str, Any],
         loss: dict[str, nn.Module] | nn.Module | None,
         router_mapping: dict[str, str] | None = None,
+        data_collator: BaseDataCollator | None = None,
     ) -> dict[str, str]:
         """
         Given a dataset, compute the following:
@@ -1219,7 +1242,7 @@ class BaseModelCardData(CardData):
         * Loss function name
             - Loss function config
 
-        When provided, ``router_mapping`` supplies the per-column task used for token statistics.
+        When provided, ``router_mapping`` and ``data_collator`` supply the per-column task used for token statistics.
         """
         if not dataset:
             return {}
@@ -1235,9 +1258,10 @@ class BaseModelCardData(CardData):
         dataset_info["columns"] = [f"<code>{column}</code>" for column in dataset_columns]
         dataset_info["stats"] = {}
         if isinstance(dataset, Dataset):
+            column_tasks = self._get_column_tasks(dataset_columns, router_mapping or {}, data_collator)
             for column in dataset_columns:
                 dataset_info["stats"][column] = self._compute_column_stats(
-                    dataset, column, task=(router_mapping or {}).get(column)
+                    dataset, column, task=column_tasks.get(column)
                 )
 
             def to_html_list(data: dict):
@@ -1301,6 +1325,7 @@ class BaseModelCardData(CardData):
         loss: nn.Module | dict[str, nn.Module],
         dataset_type: Literal["train", "eval"],
         router_mapping: dict[str, str] | dict[str, dict[str, str]] | None = None,
+        data_collator: BaseDataCollator | None = None,
     ) -> list[dict[str, Any]]:
         router_mapping = router_mapping or {}
         if dataset:
@@ -1325,6 +1350,7 @@ class BaseModelCardData(CardData):
                         dataset_info,
                         loss[dataset_name] if isinstance(loss, dict) else loss,
                         router_mapping=router_mapping.get(dataset_name, {}) if per_dataset_mapping else router_mapping,
+                        data_collator=data_collator,
                     )
                     for dataset_name, dataset_value, dataset_info in zip(
                         dataset.keys(), dataset.values(), dataset_metadata
@@ -1332,7 +1358,13 @@ class BaseModelCardData(CardData):
                 ]
             else:
                 dataset_metadata = [
-                    self.compute_dataset_metrics(dataset, dataset_metadata[0], loss, router_mapping=router_mapping)
+                    self.compute_dataset_metrics(
+                        dataset,
+                        dataset_metadata[0],
+                        loss,
+                        router_mapping=router_mapping,
+                        data_collator=data_collator,
+                    )
                 ]
 
         # Try to get the number of training samples
