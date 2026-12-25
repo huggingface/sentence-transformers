@@ -18,7 +18,7 @@ from packaging.version import Version
 from tokenizers import Tokenizer
 from tokenizers.models import WordLevel
 from tokenizers.pre_tokenizers import Whitespace
-from transformers import TrainerCallback
+from transformers import T5Config, T5EncoderModel, TrainerCallback
 from transformers import __version__ as transformers_version
 from transformers.utils import is_peft_available
 
@@ -278,6 +278,113 @@ def test_model_init_with_default_loss(request, tmp_path, cross_encoder):
         new_model = trainer.call_model_init()
         assert new_model is not trainer.model
         assert trainer.loss.model is new_model
+
+
+@pytest.mark.parametrize(
+    "model_type",
+    [
+        "router",
+        "shared_router",
+        "partial_router",
+        "t5",
+        pytest.param("peft", marks=pytest.mark.skipif(not is_peft_available(), reason="PEFT must be available.")),
+    ],
+)
+def test_neftune_noise_alpha(stsb_bert_tiny_model, tmp_path, model_type):
+    """Every token embedding layer gets noise while training, but not afterwards, even if training is interrupted."""
+    model = stsb_bert_tiny_model
+    router_mapping = {}
+    if model_type == "t5":
+        # T5 doesn't use the layer from get_input_embeddings(), but another one that shares its weight
+        config = T5Config(vocab_size=len(model.tokenizer), d_model=128, d_ff=16, d_kv=4, num_heads=2, num_layers=1)
+        T5EncoderModel(config).save_pretrained(tmp_path)
+        model.tokenizer.save_pretrained(tmp_path)
+        model = SentenceTransformer(str(tmp_path))
+    elif model_type == "peft":
+        from peft import LoraConfig
+
+        # PEFT wraps the token embedding layer in a module that isn't an nn.Embedding
+        model.add_adapter(LoraConfig(target_modules=["query"], modules_to_save=["word_embeddings"]))
+    else:
+        document_modules = list(model if model_type == "shared_router" else deepcopy(model))
+        model = SentenceTransformer(modules=[Router.for_query_document(list(model), document_modules)])
+        router_mapping = {"sentence_A": "query", "sentence_B": "document"}
+
+    noise = {
+        module: []
+        for name, module in model.named_modules()
+        if name.endswith(("word_embeddings", "encoder.embed_tokens"))
+    }
+    skipped = []
+    if model_type == "partial_router":
+        # Some vision models return a module with position embeddings instead, only the other models should get noise
+        document_model = document_modules[0].model
+        del noise[document_model.get_input_embeddings()]
+        document_model.get_input_embeddings = lambda: document_model.embeddings
+        skipped.append(document_model.embeddings)
+    assert len(noise) == (2 if model_type == "router" else 1)
+
+    def record_noise(layer, inputs, output):
+        # The noise is drawn uniformly from [-alpha, alpha], scaled down by the size of the embeddings
+        scale = (output.size(1) * output.size(2)) ** 0.5
+        noise[layer].append((output - layer.weight[inputs[0]]).abs().max().item() * scale)
+
+    class RecordNoiseCallback(TrainerCallback):
+        def on_train_begin(self, args, state, control, **kwargs):
+            assert not any(module._forward_hooks for module in skipped)
+            for layer in noise:
+                layer.register_forward_hook(record_noise)
+
+        def on_step_end(self, args, state, control, **kwargs):
+            raise KeyboardInterrupt
+
+    trainer = SentenceTransformerTrainer(
+        model=model,
+        args=SentenceTransformerTrainingArguments(
+            output_dir=str(tmp_path),
+            neftune_noise_alpha=5.0,
+            router_mapping=router_mapping,
+            use_cpu=True,
+            report_to=[],
+        ),
+        train_dataset=Dataset.from_dict(
+            {"sentence_A": ["hello", "world"], "sentence_B": ["world", "hello"], "label": [1.0, 0.0]}
+        ),
+        callbacks=[RecordNoiseCallback()],
+    )
+    with pytest.raises(KeyboardInterrupt):
+        trainer.train()
+
+    for layer, values in noise.items():
+        assert values
+        assert values == pytest.approx([5.0] * len(values), rel=0.05)
+        layer(torch.arange(8).unsqueeze(0))
+        assert layer.training and values[-1] == 0
+
+
+@pytest.mark.parametrize(
+    "behavior",
+    [
+        {"side_effect": NotImplementedError},
+        {"return_value": None},
+        {"return_value": torch.nn.Conv2d(3, 8, 2)},
+        {"return_value": torch.nn.Sequential(torch.nn.Embedding(4, 8))},
+    ],
+    ids=["not_implemented", "none", "convolution", "position_embeddings"],
+)
+def test_neftune_noise_alpha_requires_token_embeddings(stsb_bert_tiny_model, tmp_path, behavior):
+    model = stsb_bert_tiny_model
+    model.transformers_model.get_input_embeddings = Mock(**behavior)
+    trainer = SentenceTransformerTrainer(
+        model=model,
+        args=SentenceTransformerTrainingArguments(
+            output_dir=str(tmp_path), neftune_noise_alpha=5.0, use_cpu=True, report_to=[]
+        ),
+        train_dataset=Dataset.from_dict({"anchor": ["hello", "world"], "positive": ["world", "hello"]}),
+        loss=MultipleNegativesRankingLoss(model),
+    )
+    with pytest.raises(ValueError, match="neftune_noise_alpha"):
+        trainer.train()
 
 
 @contextlib.contextmanager
