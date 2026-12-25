@@ -7,7 +7,6 @@ import os
 import re
 import shutil
 from abc import ABC, abstractmethod
-from collections import OrderedDict
 from collections.abc import Callable
 from functools import partial
 from typing import Any
@@ -1291,14 +1290,23 @@ class BaseTrainer(Trainer, ABC):
         """
 
         if isinstance(self.loss, dict):
-            loss_model = nn.Sequential(OrderedDict(self.loss))
+            # Dataset names can be any string, but nn.Sequential rejects names like "ms_marco-v1.1" or "train"
+            loss_model = nn.Module()
+            for dataset_name, loss in self.loss.items():
+                setattr(loss_model, dataset_name, loss)
+            # Checked per loss, so a dataset name with e.g. "bias" in it doesn't turn off the weight decay
+            decay_parameters = {
+                f"{dataset_name}.{name}"
+                for dataset_name, loss in self.loss.items()
+                for name in self.get_decay_parameter_names(loss)
+            }
         else:
             loss_model = self.loss
+            decay_parameters = self.get_decay_parameter_names(loss_model)
         optimizer_cls, optimizer_kwargs = super().get_optimizer_cls_and_kwargs(args, loss_model)
 
         # If the kwargs were not overridden by the super() call, then we should override them here so that the potential
         # weights in the loss(es) can also be updated.
-        decay_parameters = self.get_decay_parameter_names(loss_model)
         if not {"params", "model", "optimizer_dict"} & set(optimizer_kwargs.keys()):
             optimizer_kwargs["optimizer_dict"] = [
                 {

@@ -3,6 +3,7 @@ from __future__ import annotations
 import contextlib
 import json
 import os
+import re
 from copy import deepcopy
 from datetime import timedelta
 from pathlib import Path
@@ -45,7 +46,7 @@ from sentence_transformers.sentence_transformer.losses import (
     MultipleNegativesRankingLoss,
     SoftmaxLoss,
 )
-from sentence_transformers.sentence_transformer.modules import StaticEmbedding
+from sentence_transformers.sentence_transformer.modules import Dense, StaticEmbedding
 from sentence_transformers.util import is_training_available
 
 if not is_training_available():
@@ -828,3 +829,38 @@ def test_multi_objective_training_only_updates_active_loss(loss_training_model, 
     )
     trainer.train()
     assert all(parameter.grad is None for parameter in parameters)
+
+
+@pytest.mark.parametrize("dataset_name", ["ms_marco-v1.1", "train", "media-bias", "layernorm"])
+def test_loss_dict_allows_any_dataset_name(
+    word_embeddings_model: SentenceTransformer, tmp_path: Path, dataset_name: str
+) -> None:
+    """The dataset name can't break the optimizer, change its weight decay, or hide from `learning_rate_mapping`."""
+    model = word_embeddings_model
+    dimension = model.get_embedding_dimension()
+    model.append(Dense(dimension, dimension))
+    pairs = Dataset.from_dict({"anchor": ["hello", "world"], "positive": ["hello world", "world hello"]})
+    softmax_loss = SoftmaxLoss(model, dimension, num_labels=2)
+    trainer = SentenceTransformerTrainer(
+        model=model,
+        args=SentenceTransformerTrainingArguments(
+            output_dir=str(tmp_path),
+            max_steps=2,
+            weight_decay=0.01,
+            learning_rate_mapping={rf"^{re.escape(dataset_name)}\.classifier\.": 1e-3},
+            use_cpu=True,
+            report_to=[],
+        ),
+        train_dataset=DatasetDict({dataset_name: pairs.add_column("label", [0, 1]), "other": pairs}),
+        loss={dataset_name: softmax_loss, "other": MultipleNegativesRankingLoss(model)},
+    )
+    trainable = {name: parameter for name, parameter in softmax_loss.named_parameters() if parameter.requires_grad}
+    original = {name: parameter.detach().clone() for name, parameter in trainable.items()}
+    trainer.train()
+
+    assert not any(torch.equal(original[name], parameter) for name, parameter in trainable.items())
+    groups = trainer.optimizer.param_groups
+    decayed = {parameter for group in groups if group["weight_decay"] for parameter in group["params"]}
+    assert decayed == {parameter for name, parameter in trainable.items() if name.endswith(".weight")}
+    mapped = {parameter for group in groups if group["initial_lr"] == 1e-3 for parameter in group["params"]}
+    assert mapped == set(softmax_loss.classifier.parameters())
