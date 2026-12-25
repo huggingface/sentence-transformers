@@ -120,6 +120,24 @@ def all_gather_padded(
     return all_gather(tensor, with_grad=with_grad), all_gather(mask)
 
 
+def min_max_across_ranks(value: int, device: torch.device) -> tuple[int, int]:
+    """Return the smallest and largest ``value`` held by any rank.
+
+    Args:
+        value (int): The value of this rank.
+        device (torch.device): The device to communicate on.
+
+    Returns:
+        tuple[int, int]: The minimum and maximum across ranks, or ``(value, value)`` without an
+        initialised process group.
+    """
+    if not is_dist_initialized():
+        return value, value
+    extremes = torch.tensor([value, -value], device=device)
+    dist.all_reduce(extremes, op=dist.ReduceOp.MAX)
+    return -int(extremes[1]), int(extremes[0])
+
+
 class _DistributedInference:
     def __init__(self, model: BaseModel) -> None:
         self.model = model

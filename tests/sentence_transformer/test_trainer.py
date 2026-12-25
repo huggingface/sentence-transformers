@@ -25,6 +25,7 @@ from sentence_transformers.base.sampler import (
     BatchSamplers,
     DefaultBatchSampler,
     GroupByLabelBatchSampler,
+    MultiDatasetBatchSamplers,
     NoDuplicatesBatchSampler,
     ProportionalBatchSampler,
     RoundRobinBatchSampler,
@@ -114,6 +115,78 @@ def test_batch_triplet_loss_synchronizes_model(stsb_bert_tiny_model, tmp_path, l
     mp.spawn(
         _train_triplet_ddp,
         args=((tmp_path / "store").as_uri(), str(tmp_path), loss_class, stsb_bert_tiny_model.to("cpu")),
+        nprocs=2,
+        join=True,
+    )
+
+
+def _train_two_datasets_ddp(rank, output_dir, loss_class, model, split_batches, mixed_losses):
+    torch.set_num_threads(1)
+    os.environ.update(RANK=str(rank), WORLD_SIZE="2", LOCAL_RANK=str(rank), LOCAL_WORLD_SIZE="2")
+    store = dist.FileStore(str(Path(output_dir) / "store"), 2)
+    dist.init_process_group("gloo", rank=rank, world_size=2, store=store, timeout=timedelta(seconds=30))
+    try:
+        model = deepcopy(model)
+        loss = loss_class(model, gather_across_devices=True)
+        sentences = [f"sentence {index}" for index in range(32)]
+        pairs = Dataset.from_dict({"anchor": sentences, "positive": sentences})
+        if mixed_losses:
+            # The same number of columns, but only the loss of the first dataset gathers
+            scored = Dataset.from_dict({"sentence1": sentences, "sentence2": sentences, "score": [0.5] * 32})
+            train_dataset = DatasetDict(pairs=pairs, scored=scored)
+            loss = {"pairs": loss, "scored": CosineSimilarityLoss(model)}
+        else:
+            triplets = Dataset.from_dict({"anchor": sentences, "positive": sentences, "negative": sentences})
+            train_dataset = DatasetDict(pairs=pairs, triplets=triplets)
+        trainer = SentenceTransformerTrainer(
+            model=model,
+            loss=loss,
+            train_dataset=train_dataset,
+            args=SentenceTransformerTrainingArguments(
+                output_dir=output_dir,
+                use_cpu=True,
+                max_steps=2,
+                per_device_train_batch_size=4,
+                # Round robin alternates the datasets, so rank 0 gets the first and rank 1 the second,
+                # unless each batch is split across the ranks.
+                multi_dataset_batch_sampler=MultiDatasetBatchSamplers.ROUND_ROBIN,
+                accelerator_config={"split_batches": split_batches},
+                save_strategy="no",
+                logging_strategy="no",
+                report_to=[],
+                disable_tqdm=True,
+            ),
+        )
+        with nullcontext() if split_batches else pytest.raises(ValueError, match="same number of input columns"):
+            trainer.train()
+    finally:
+        dist.destroy_process_group()
+
+
+@pytest.mark.skipif(not dist.is_available() or not dist.is_gloo_available(), reason="Gloo is unavailable")
+@pytest.mark.parametrize(
+    "loss_class, split_batches, mixed_losses",
+    [
+        (MultipleNegativesRankingLoss, False, False),
+        (MultipleNegativesRankingLoss, True, False),
+        (MultipleNegativesRankingLoss, False, True),
+        (CachedMultipleNegativesRankingLoss, False, False),
+    ],
+)
+def test_gather_across_devices_requires_matching_batches(
+    stsb_bert_tiny_model, tmp_path, loss_class, split_batches, mixed_losses
+):
+    pytest.importorskip("accelerate")
+    pytest.importorskip("datasets")
+    mp.spawn(
+        _train_two_datasets_ddp,
+        args=(
+            str(tmp_path),
+            loss_class,
+            stsb_bert_tiny_model.to("cpu"),
+            split_batches,
+            mixed_losses,
+        ),
         nprocs=2,
         join=True,
     )

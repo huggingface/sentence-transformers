@@ -55,6 +55,12 @@ In short, **DDP is generally recommended**. You can use DDP by running your norm
 
    An explicit ``device`` or ``pool`` keeps its usual behavior. Calls whose inputs or arguments cannot be serialized between processes run on process zero. Predictions are gathered through CPU memory, so the speedup depends on inference cost and communication overhead. This does not add evaluator support for FSDP or DeepSpeed.
 
+.. note::
+
+   Losses with ``gather_across_devices=True``, such as :class:`~sentence_transformers.sentence_transformer.losses.MultipleNegativesRankingLoss`, require every process to gather the same number of input columns in each training step. With multiple datasets, processes can receive batches from different datasets. The trainer raises an error if one process receives pairs and another receives triplets, or if only some processes use a gathering loss in the same step. Even with matching column counts, different losses must perform compatible collective operations.
+
+   To use gathering with such datasets, set ``accelerator_config={"split_batches": True}`` in the training arguments. Each batch is then split across the processes, so they all receive rows from the same dataset, and ``per_device_train_batch_size`` becomes the total batch size across all processes.
+
 Comparison
 ----------
 
