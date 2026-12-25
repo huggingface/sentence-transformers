@@ -16,8 +16,9 @@ class BatchHardSoftMarginTripletLoss(BatchHardTripletLoss):
         self, model: SentenceTransformer, distance_metric=BatchHardTripletLossDistanceFunction.euclidean_distance
     ) -> None:
         """
-        BatchHardSoftMarginTripletLoss takes a batch with (input, label) pairs and computes the loss for all possible, valid
-        triplets, i.e., anchor and positive must have the same label, anchor and negative a different label. The labels
+        BatchHardSoftMarginTripletLoss takes a batch with (input, label) pairs. For each anchor it looks for the hardest
+        positive (same label) and the hardest negative (different label), and computes
+        ``log(1 + exp(distance(anchor, positive) - distance(anchor, negative)))``. The labels
         must be integers, with same label indicating inputs from the same class. Your train dataset
         must contain at least 2 examples per label class. This soft-margin variant does not require setting a margin.
 
@@ -28,12 +29,11 @@ class BatchHardSoftMarginTripletLoss(BatchHardTripletLoss):
                 pre-defined metrics that can be used.
 
         Definitions:
-            :Easy triplets: Triplets which have a loss of 0 because
-                ``distance(anchor, positive) + margin < distance(anchor, negative)``.
+            :Easy triplets: Triplets where the positive is closer to the anchor than the negative, i.e.,
+                ``distance(anchor, positive) < distance(anchor, negative)``. With the soft margin, their loss is below
+                ``log(2)``, but not 0.
             :Hard triplets: Triplets where the negative is closer to the anchor than the positive, i.e.,
                 ``distance(anchor, negative) < distance(anchor, positive)``.
-            :Semi-hard triplets: Triplets where the negative is not closer to the anchor than the positive, but which
-                still have a positive loss, i.e., ``distance(anchor, positive) < distance(anchor, negative) + margin``.
 
         References:
             * Source: https://github.com/NegatioN/OnlineMiningTripletLoss/blob/master/online_triplet_loss/losses.py
