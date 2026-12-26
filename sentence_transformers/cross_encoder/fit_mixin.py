@@ -390,7 +390,7 @@ class FitMixin:
             truncation="longest_first",
             return_tensors="pt",
         )
-        assert self.max_length is None or tokenized["input_ids"].shape[0] <= self.max_length
+        assert self.max_seq_length is None or tokenized["input_ids"].shape[1] <= self.max_seq_length
         labels = torch.tensor(labels, dtype=torch.float if self.config.num_labels == 1 else torch.long).to(
             self.model.device
         )
@@ -413,7 +413,7 @@ class FitMixin:
             truncation=True,
             return_tensors="pt",
         )
-        assert self.max_length is None or tokenized["input_ids"].shape[0] <= self.max_length
+        assert self.max_seq_length is None or tokenized["input_ids"].shape[1] <= self.max_seq_length
 
         for name in tokenized:
             tokenized[name] = tokenized[name].to(self.model.device)
