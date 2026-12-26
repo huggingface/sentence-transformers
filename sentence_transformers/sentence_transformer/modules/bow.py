@@ -56,6 +56,8 @@ class BoW(InputModule):
 
         self.tokenizer = WhitespaceTokenizer(vocab, stop_words=set(), do_lower_case=False)
         self.sentence_embedding_dimension = len(vocab)
+        # BoW has no parameters, so use a non-persistent buffer to track model dtype conversions.
+        self.register_buffer("_dtype_anchor", torch.empty(0, dtype=torch.float32), persistent=False)
 
     def forward(self, features: dict[str, Tensor]):
         # Nothing to do, everything is done in get_sentence_features
@@ -84,7 +86,7 @@ class BoW(InputModule):
                     vector[token] = self.weights[token]
             vectors.append(vector)
 
-        return {"sentence_embedding": torch.stack(vectors)}
+        return {"sentence_embedding": torch.stack(vectors).to(self._dtype_anchor.dtype)}
 
     def save(self, output_path: str, *args, safe_serialization: bool = True, **kwargs) -> None:
         self.save_config(output_path)
