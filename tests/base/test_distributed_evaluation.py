@@ -210,6 +210,7 @@ def test_distributed_evaluation_without_process_group(enabled):
         assert model._distributed_inference is None
 
 
+@pytest.mark.ddp
 @pytest.mark.parametrize("model_type", ["dense", "sparse", "multi_vector", "cross_encoder"])
 @pytest.mark.parametrize(
     "use_cuda",

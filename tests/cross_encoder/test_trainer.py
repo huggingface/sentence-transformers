@@ -584,6 +584,7 @@ def _train_cross_encoder_ddp(rank: int, tmp_path: Path, model: CrossEncoder, ddp
         dist.destroy_process_group()
 
 
+@pytest.mark.ddp
 @pytest.mark.skipif(not dist.is_available() or not dist.is_gloo_available(), reason="Gloo is unavailable")
 @pytest.mark.parametrize("ddp_kwargs", [{}, {"ddp_static_graph": True}], ids=["default", "static_graph"])
 def test_cross_encoder_ddp_synchronizes_weights(

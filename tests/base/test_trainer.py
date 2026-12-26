@@ -656,6 +656,7 @@ def _run_ddp_evaluation_loop_in_group(
     (Path(tmp_dir) / f"metrics_rank_{rank}.json").write_text(json.dumps(metrics["eval_score"]))
 
 
+@pytest.mark.ddp
 def test_evaluator_runs_once_and_broadcasts_under_ddp(tmp_path: Path) -> None:
     """Share evaluator inference across ranks and broadcast the full-dataset metrics."""
     world_size = 2
@@ -672,6 +673,7 @@ def test_evaluator_runs_once_and_broadcasts_under_ddp(tmp_path: Path) -> None:
     assert len(csv_files[0].read_text().splitlines()) == 2
 
 
+@pytest.mark.ddp
 @pytest.mark.parametrize("sharded_backend", ["fsdp", "deepspeed"])
 def test_sharded_evaluator_participates_on_all_ranks(tmp_path: Path, sharded_backend: str) -> None:
     """Exercise backend routing with a collective evaluator on two CPU ranks."""
