@@ -55,6 +55,10 @@ In short, **DDP is generally recommended**. You can use DDP by running your norm
 
    An explicit ``device`` or ``pool`` keeps its usual behavior. Calls whose inputs or arguments cannot be serialized between processes run on process zero. Predictions are gathered through CPU memory, so the speedup depends on inference cost and communication overhead. This does not add evaluator support for FSDP or DeepSpeed.
 
+.. note::
+
+   In DDP training, the trainer synchronizes the classifiers in :class:`~sentence_transformers.sentence_transformer.losses.SoftmaxLoss` and the optional linear projections in :class:`~sentence_transformers.sentence_transformer.losses.EmbedDistillLoss` and :class:`~sentence_transformers.sentence_transformer.losses.MSELoss`. Other losses with trainable parameters outside the model still require single-device training. This synchronization does not change FSDP or DeepSpeed behavior.
+
 Comparison
 ----------
 

@@ -455,8 +455,16 @@ class BaseTrainer(Trainer, ABC):
             if name == "model" and isinstance(child, BaseModel):
                 if isinstance(getattr(model, "_orig_mod", model), torch.nn.parallel.DistributedDataParallel):
                     model_parameters = {id(parameter) for parameter in model.parameters()}
+                    synced = getattr(self, "_ddp_loss_sync", None)
+                    synced_ids = (
+                        {id(parameter) for parameter in synced[2]}
+                        if synced and synced[0] is getattr(model, "_orig_mod", model)
+                        else set()
+                    )
                     if any(
-                        parameter.requires_grad and id(parameter) not in model_parameters
+                        parameter.requires_grad
+                        and id(parameter) not in model_parameters
+                        and id(parameter) not in synced_ids
                         for parameter in loss.parameters()
                     ):
                         raise ValueError(
@@ -477,6 +485,85 @@ class BaseTrainer(Trainer, ABC):
                 loss.model = model
             elif isinstance(child, torch.nn.Module):
                 setattr(loss, name, self.override_model_in_loss(child, model))
+        return loss
+
+    def _prepare_ddp_loss_parameters(
+        self, model: torch.nn.parallel.DistributedDataParallel
+    ) -> list[torch.nn.Parameter]:
+        """Initialize the supported loss-owned linear heads on all DDP ranks."""
+        from sentence_transformers.sentence_transformer.losses import EmbedDistillLoss, MSELoss, SoftmaxLoss
+
+        synced = getattr(self, "_ddp_loss_sync", None)
+        if synced is not None and synced[0] is model and synced[1] is self.state:
+            return synced[2]
+
+        losses = list(self.loss.values()) if isinstance(self.loss, dict) else [self.loss]
+        model_ids = {id(parameter) for parameter in model.parameters()}
+        supported_ids = set()
+        for loss in losses:
+            for module in loss.modules():
+                if type(module) is SoftmaxLoss:
+                    head = module.classifier
+                elif type(module) in (EmbedDistillLoss, MSELoss):
+                    head = module.projection
+                else:
+                    continue
+                if type(head) is nn.Linear:
+                    supported_ids.update(id(parameter) for parameter in head.parameters())
+
+        # Keep the existing failure for unsupported auxiliary modules instead of
+        # silently training parameters (or stateful buffers) outside DDP.
+        parameters = {}
+        for loss in losses:
+            for parameter in loss.parameters():
+                if not parameter.requires_grad or id(parameter) in model_ids:
+                    continue
+                if id(parameter) not in supported_ids:
+                    raise ValueError(
+                        f"{type(loss).__name__} has trainable parameters outside `model` that DDP does not "
+                        "synchronize. Use single-device training for this loss."
+                    )
+                parameters[id(parameter)] = parameter
+
+        params = list(parameters.values())
+        group = model.process_group
+        with torch.no_grad():
+            for parameter in params:
+                torch.distributed.broadcast(parameter, src=torch.distributed.get_global_rank(group, 0), group=group)
+        self._ddp_loss_sync = (model, self.state, params)
+        return params
+
+    def training_step(
+        self,
+        model: nn.Module,
+        inputs: dict[str, torch.Tensor | Any],
+        num_items_in_batch: torch.Tensor | int | None = None,
+    ) -> torch.Tensor:
+        """Run a microbatch and synchronize auxiliary DDP gradients before the optimizer step."""
+        ddp_model = getattr(model, "_orig_mod", model)
+        params = (
+            self._prepare_ddp_loss_parameters(ddp_model)
+            if isinstance(ddp_model, torch.nn.parallel.DistributedDataParallel)
+            and not self.is_deepspeed_enabled
+            and not self.is_fsdp_enabled
+            else []
+        )
+        loss = super().training_step(model, inputs, num_items_in_batch)
+        if params and self.accelerator.sync_gradients:
+            group = ddp_model.process_group
+            world_size = torch.distributed.get_world_size(group)
+            # Every rank reduces the same parameters in the same order, including
+            # when only some ranks used a particular loss in a multi-dataset step.
+            present = torch.tensor([p.grad is not None for p in params], dtype=torch.int32, device=params[0].device)
+            torch.distributed.all_reduce(present, group=group)
+            with torch.no_grad():
+                for parameter, count in zip(params, present.tolist()):
+                    if count == 0:
+                        continue  # Preserve grad=None so an inactive head is not updated.
+                    if parameter.grad is None:
+                        parameter.grad = torch.zeros_like(parameter)
+                    parameter.grad.div_(world_size)
+                    torch.distributed.all_reduce(parameter.grad, group=group)
         return loss
 
     def prepare_loss(
