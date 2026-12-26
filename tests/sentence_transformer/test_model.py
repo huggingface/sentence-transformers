@@ -21,7 +21,6 @@ import pytest
 import torch
 from huggingface_hub import CommitInfo, HfApi, RepoUrl
 from packaging.version import Version, parse
-from tokenizers.processors import TemplateProcessing
 from torch import nn
 from transformers import BertModel
 from transformers import __version__ as transformers_version
@@ -41,6 +40,7 @@ from sentence_transformers.sentence_transformer.modules import (
     WeightedLayerPooling,
 )
 from sentence_transformers.util.similarity import SimilarityFunction
+from tests.sentence_transformer.utils import configure_prompt_tokens
 from tests.utils import is_ci, skip_bfloat16_cpu_crash
 
 skip_if_torch_cannot_load_bin = pytest.mark.skipif(
@@ -451,46 +451,7 @@ def test_prompt_length_calculation(
     model.prompts = {"query": "Prompt: ", "document": ""}
     # We need to set this to False, otherwise the prompt length won't be needed:
     model.set_pooling_include_prompt(False)
-    dummy_bos_token_id = 400
-    dummy_eos_token_id = 500
-    model.tokenizer.cls_token_id = dummy_bos_token_id if has_bos_token else None
-    model.tokenizer.sep_token_id = dummy_eos_token_id if has_eos_token else None
-    if has_bos_token:
-        if has_eos_token:
-            model.tokenizer._tokenizer.post_processor = TemplateProcessing(
-                single="[CLS] $0 [SEP]",
-                special_tokens=[
-                    ("[CLS]", dummy_bos_token_id),
-                    ("[SEP]", dummy_eos_token_id),
-                ],
-            )
-        else:
-            model.tokenizer._tokenizer.post_processor = TemplateProcessing(
-                single="[CLS] $0",
-                special_tokens=[("[CLS]", dummy_bos_token_id)],
-            )
-    else:
-        if has_eos_token:
-            model.tokenizer._tokenizer.post_processor = TemplateProcessing(
-                single="$0 [SEP]",
-                special_tokens=[("[SEP]", dummy_eos_token_id)],
-            )
-        else:
-            model.tokenizer._tokenizer.post_processor = TemplateProcessing(
-                single="$0",
-                special_tokens=[],
-            )
-
-    # Check that we can update the tokenizer in this way
-    if has_eos_token:
-        assert model.preprocess(["dummy text"])["input_ids"].flatten()[-1] == dummy_eos_token_id
-    else:
-        assert model.preprocess(["dummy text"])["input_ids"].flatten()[-1] != dummy_eos_token_id
-
-    if has_bos_token:
-        assert model.preprocess(["dummy text"])["input_ids"].flatten()[0] == dummy_bos_token_id
-    else:
-        assert model.preprocess(["dummy text"])["input_ids"].flatten()[0] != dummy_bos_token_id
+    configure_prompt_tokens(model, has_bos_token, has_eos_token)
 
     # This should populate _prompt_length_mapping
     model.encode_query("This is a test sentence")

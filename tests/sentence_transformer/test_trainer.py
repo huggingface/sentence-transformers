@@ -14,7 +14,6 @@ import torch
 import torch.distributed as dist
 import torch.multiprocessing as mp
 from packaging.version import parse as parse_version
-from tokenizers.processors import TemplateProcessing
 from torch.utils.data import BatchSampler, ConcatDataset, DataLoader, SequentialSampler
 from transformers import __version__ as transformers_version
 from transformers.trainer_utils import EvalLoopOutput
@@ -44,6 +43,7 @@ from sentence_transformers.sentence_transformer.losses import (
 from sentence_transformers.sentence_transformer.readers import InputExample
 from sentence_transformers.sentence_transformer.training_args import SentenceTransformerTrainingArguments
 from sentence_transformers.util import is_datasets_available, is_training_available
+from tests.sentence_transformer.utils import bert_post_processor, configure_prompt_tokens
 
 if is_datasets_available():
     from datasets import Dataset, DatasetDict, IterableDatasetDict
@@ -154,7 +154,7 @@ def test_mlm_example_trains_with_transformers_v5(tmp_path: Path, monkeypatch: py
     vocab = ["[PAD]", "[UNK]", "[CLS]", "[SEP]", "[MASK]", "hello", "world", "train", "##ing"]
     backend = Tokenizer(models.WordPiece({token: index for index, token in enumerate(vocab)}, unk_token="[UNK]"))
     backend.pre_tokenizer = pre_tokenizers.Whitespace()
-    backend.post_processor = TemplateProcessing(single="[CLS] $A [SEP]", special_tokens=[("[CLS]", 2), ("[SEP]", 3)])
+    backend.post_processor = bert_post_processor(cls_id=2, sep_id=3)
     tokenizer = PreTrainedTokenizerFast(
         tokenizer_object=backend,
         model_max_length=512,
@@ -884,46 +884,7 @@ def test_data_collator(
     model = stsb_bert_tiny_model
     # We need to set this to False, otherwise the prompt length won't be needed:
     model.set_pooling_include_prompt(False)
-    dummy_bos_token_id = 400
-    dummy_eos_token_id = 500
-    model.tokenizer.cls_token_id = dummy_bos_token_id if has_bos_token else None
-    model.tokenizer.sep_token_id = dummy_eos_token_id if has_eos_token else None
-    if has_bos_token:
-        if has_eos_token:
-            model.tokenizer._tokenizer.post_processor = TemplateProcessing(
-                single="[CLS] $0 [SEP]",
-                special_tokens=[
-                    ("[CLS]", dummy_bos_token_id),
-                    ("[SEP]", dummy_eos_token_id),
-                ],
-            )
-        else:
-            model.tokenizer._tokenizer.post_processor = TemplateProcessing(
-                single="[CLS] $0",
-                special_tokens=[("[CLS]", dummy_bos_token_id)],
-            )
-    else:
-        if has_eos_token:
-            model.tokenizer._tokenizer.post_processor = TemplateProcessing(
-                single="$0 [SEP]",
-                special_tokens=[("[SEP]", dummy_eos_token_id)],
-            )
-        else:
-            model.tokenizer._tokenizer.post_processor = TemplateProcessing(
-                single="$0",
-                special_tokens=[],
-            )
-
-    # Check that we can update the tokenizer in this way
-    if has_eos_token:
-        assert model.preprocess(["dummy text"])["input_ids"].flatten()[-1] == dummy_eos_token_id
-    else:
-        assert model.preprocess(["dummy text"])["input_ids"].flatten()[-1] != dummy_eos_token_id
-
-    if has_bos_token:
-        assert model.preprocess(["dummy text"])["input_ids"].flatten()[0] == dummy_bos_token_id
-    else:
-        assert model.preprocess(["dummy text"])["input_ids"].flatten()[0] != dummy_bos_token_id
+    configure_prompt_tokens(model, has_bos_token, has_eos_token)
 
     train_dataset = stsb_dataset_dict["train"].select(range(10))
     eval_dataset = stsb_dataset_dict["validation"].select(range(10))

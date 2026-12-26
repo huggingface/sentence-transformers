@@ -5,6 +5,7 @@ import inspect
 import logging
 import math
 import os
+from itertools import chain
 from pathlib import Path
 from typing import Any
 
@@ -81,43 +82,64 @@ class StaticEmbedding(InputModule):
         """
         super().__init__()
 
-        if isinstance(tokenizer, PreTrainedTokenizerFast):
-            # Copy the backend tokenizer, as calling the transformers tokenizer sets its padding and truncation
-            tokenizer = copy.deepcopy(tokenizer._tokenizer)
-        elif not isinstance(tokenizer, Tokenizer):
-            raise ValueError(
-                "The tokenizer must be fast (i.e. Rust-backed) to use this class. "
-                "Use Tokenizer.from_pretrained() from `tokenizers` to load a fast tokenizer."
-            )
-
+        self.tokenizer = tokenizer
         if embedding_weights is not None:
             if isinstance(embedding_weights, np.ndarray):
                 embedding_weights = torch.from_numpy(embedding_weights)
 
             self.embedding = nn.EmbeddingBag.from_pretrained(embedding_weights, freeze=False)
         elif embedding_dim is not None:
-            self.embedding = nn.EmbeddingBag(tokenizer.get_vocab_size(), embedding_dim)
+            self.embedding = nn.EmbeddingBag(self.tokenizer.get_vocab_size(), embedding_dim)
         else:
             raise ValueError("Either `embedding_weights` or `embedding_dim` must be provided.")
 
         self.num_embeddings = self.embedding.num_embeddings
         self.embedding_dim = self.embedding.embedding_dim
 
-        self.tokenizer: Tokenizer = tokenizer
-        self.tokenizer.no_padding()
-
         # For the model card
         self.base_model = kwargs.get("base_model", None)
+
+    @property
+    def tokenizer(self) -> Any:
+        """The tokenizer used for encoding and vocabulary lookups, compiled on Tokenizers v1."""
+        return self._tokenizer
+
+    @tokenizer.setter
+    def tokenizer(self, tokenizer: Tokenizer | PreTrainedTokenizerFast) -> None:
+        from_transformers = isinstance(tokenizer, PreTrainedTokenizerFast)
+        if from_transformers:
+            tokenizer = tokenizer.backend_tokenizer
+        elif not isinstance(tokenizer, Tokenizer):
+            raise ValueError(
+                "The tokenizer must be fast (i.e. Rust-backed) to use this class. "
+                "Use Tokenizer.from_pretrained() from `tokenizers` to load a fast tokenizer."
+            )
+
+        # Transformers leaves the last call's padding and truncation on the backend.
+        if hasattr(tokenizer, "compile"):  # tokenizers v1 path
+            tokenizer = copy.deepcopy(tokenizer)
+            tokenizer.padding = None
+            if from_transformers:
+                tokenizer.truncation = None
+            self._tokenizer = tokenizer.compile()
+        else:
+            if from_transformers:
+                tokenizer = copy.deepcopy(tokenizer)
+                tokenizer.no_truncation()
+            tokenizer.no_padding()
+            self._tokenizer = tokenizer
+        self._tokenizer_config = tokenizer
 
     def preprocess(self, inputs: list[str], prompt: str | None = None, **kwargs) -> dict[str, torch.Tensor]:
         if prompt:
             inputs = self._prepend_prompt(inputs, prompt)
-        encodings = self.tokenizer.encode_batch(inputs, add_special_tokens=False)
-        encodings_ids = [encoding.ids for encoding in encodings]
-
-        offsets = torch.from_numpy(np.cumsum([0] + [len(token_ids) for token_ids in encodings_ids[:-1]]))
-        input_ids = torch.tensor([token_id for token_ids in encodings_ids for token_id in token_ids], dtype=torch.long)
-        return {"input_ids": input_ids, "offsets": offsets}
+        encode = getattr(self.tokenizer, "encode_batch_fast", self.tokenizer.encode_batch)
+        encodings = encode(inputs, add_special_tokens=False)
+        lengths = [len(encoding) for encoding in encodings]
+        offsets = np.cumsum([0, *lengths], dtype=np.int64)
+        tokens = chain.from_iterable(encoding.ids for encoding in encodings)
+        input_ids = torch.from_numpy(np.fromiter(tokens, dtype=np.int64, count=offsets[-1]))
+        return {"input_ids": input_ids, "offsets": torch.from_numpy(offsets[:-1])}
 
     def forward(self, features: dict[str, torch.Tensor], **kwargs) -> dict[str, torch.Tensor]:
         features["sentence_embedding"] = self.embedding(features["input_ids"], features["offsets"])
@@ -135,7 +157,7 @@ class StaticEmbedding(InputModule):
             save_safetensors_file(self.state_dict(), os.path.join(output_path, "model.safetensors"))
         else:
             torch.save(self.state_dict(), os.path.join(output_path, "pytorch_model.bin"))
-        self.tokenizer.save(str(Path(output_path) / "tokenizer.json"))
+        self._tokenizer_config.save(str(Path(output_path) / "tokenizer.json"))
 
     @classmethod
     def load(
