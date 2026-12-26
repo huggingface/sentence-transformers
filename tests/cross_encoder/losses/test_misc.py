@@ -13,11 +13,15 @@ from sentence_transformers.cross_encoder.losses import (
     BinaryCrossEntropyLoss,
     CrossEntropyLoss,
     LambdaLoss,
+    LambdaRankScheme,
     ListMLELoss,
     ListNetLoss,
     MarginMSELoss,
     MSELoss,
     MultipleNegativesRankingLoss,
+    NDCGLoss1Scheme,
+    NDCGLoss2PPScheme,
+    NDCGLoss2Scheme,
     PListMLELambdaWeight,
     PListMLELoss,
     RankNetLoss,
@@ -218,6 +222,45 @@ def test_ranking_loss_top_k_learns_from_relevant_document_below_cutoff(loss_cls)
     loss.backward()
     expected.backward()
     torch.testing.assert_close(model.scores.grad, scores.grad.float())
+
+
+GAIN_WEIGHTING_SCHEMES = [NDCGLoss1Scheme(), NDCGLoss2Scheme(), LambdaRankScheme(), NDCGLoss2PPScheme()]
+
+
+@pytest.mark.parametrize("weighting_scheme", GAIN_WEIGHTING_SCHEMES)
+def test_lambda_loss_learns_from_negative_labels(weighting_scheme):
+    model = _ScoreModel(torch.tensor([-2.0, 1.0, 0.5, 2.0]))
+    loss_fn = LambdaLoss(model, weighting_scheme=weighting_scheme)
+    inputs = (["query"], [["0", "1", "2", "3"]])
+
+    # The second list spans 128, where 2**label overflows float32
+    for labels in ([-1.0, -6.0, -4.0, -2.0], [-1.0, -129.0, -60.0, -2.0]):
+        all_negative = loss_fn(inputs, [torch.tensor(labels)])
+        grad = torch.autograd.grad(all_negative, model.scores)[0]
+        assert all_negative.item() > 0
+        assert torch.isfinite(grad).all() and grad.abs().sum() > 0
+
+    # Reversing the order of the negatively labelled documents must change the gradients
+    grads = [
+        torch.autograd.grad(loss_fn(inputs, [torch.tensor(labels)]), model.scores)[0]
+        for labels in ([2.0, -1.0, -3.0, -5.0], [2.0, -5.0, -3.0, -1.0])
+    ]
+    assert not torch.equal(*grads)
+
+
+@pytest.mark.parametrize("weighting_scheme", GAIN_WEIGHTING_SCHEMES)
+def test_lambda_loss_negative_labels_match_labels_shifted_to_zero(weighting_scheme):
+    # E.g. raw cross-encoder logits from mine_hard_negatives(..., output_scores=True) are often negative
+    model = _ScoreModel(torch.tensor([-2.0, 1.0, 0.5, 2.0, 0.0, 1.5, -1.0, 0.3, -0.2]))
+    inputs = (["mixed", "negative", "non-negative"], [["0", "1", "2", "3"], ["4", "5", "6"], ["7", "8"]])
+    loss_fn = LambdaLoss(model, weighting_scheme=weighting_scheme)
+    labels = [torch.tensor([2.0, -1.0, -3.0, -5.0]), torch.tensor([-1.0, -6.0, -4.0]), torch.tensor([0.0, 1.0])]
+    shifted = [torch.tensor([7.0, 4.0, 2.0, 0.0]), torch.tensor([5.0, 0.0, 2.0]), torch.tensor([0.0, 1.0])]
+    actual = loss_fn(inputs, labels)
+    expected = loss_fn(inputs, shifted)
+
+    torch.testing.assert_close(actual, expected)
+    torch.testing.assert_close(torch.autograd.grad(actual, model.scores), torch.autograd.grad(expected, model.scores))
 
 
 def test_ranknet_top_k_keeps_pairs_with_a_document_in_top_k():
