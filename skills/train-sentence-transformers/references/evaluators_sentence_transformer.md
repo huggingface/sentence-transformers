@@ -121,7 +121,14 @@ For a `SoftmaxLoss`-trained classifier head. Reports accuracy on held-out data.
 
 ## Writing `metric_for_best_model`
 
-Pattern: `f"eval_{evaluator.primary_metric}"`. Inspect after construction: `print(evaluator.primary_metric)`. Common values:
+Run the evaluator once before building the training arguments. Its `primary_metric` is `None` until then, and afterwards it includes the evaluator name, if set.
+
+```python
+evaluator(model)
+metric_for_best_model = f"eval_{evaluator.primary_metric}"
+```
+
+Common values:
 - `eval_NanoBEIR_mean_cosine_ndcg@10`: `NanoBEIREvaluator`
 - `eval_sts-dev_spearman_cosine`: `EmbeddingSimilarityEvaluator(name="sts-dev")`
 - `eval_{name}_cosine_ndcg@10`: `InformationRetrievalEvaluator(name=...)`
