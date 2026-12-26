@@ -9,6 +9,7 @@ import torch
 import torch.nn.functional as F
 from torch import Tensor, nn
 
+from sentence_transformers.base.losses.forward_decorators import are_loss_decorators_disabled
 from sentence_transformers.base.losses.gradcache import resolve_gradient_cache_loss, uses_gradient_cache
 from sentence_transformers.sentence_transformer.model import SentenceTransformer
 
@@ -50,6 +51,8 @@ class ForwardDecorator:
         self.idx = 0
 
     def __call__(self, features: dict[str, Tensor]) -> dict[str, Tensor]:
+        if are_loss_decorators_disabled():
+            return self.fn(features)
         # Growing cache:
         if self.cache_dim is None or self.cache_dim == self.dim:
             output = self.fn(features)
