@@ -63,7 +63,7 @@ from sentence_transformers.util import (
     is_training_available,
 )
 from sentence_transformers.util.decorators import deprecated_kwargs
-from sentence_transformers.util.distributed import distributed_evaluation
+from sentence_transformers.util.distributed import distributed_evaluation, get_world_size, min_max_across_ranks
 
 if is_datasets_available():
     from datasets import Dataset, DatasetDict, IterableDataset, IterableDatasetDict, Sequence, Value
@@ -537,6 +537,13 @@ class BaseTrainer(Trainer, ABC):
         # if it is not already stored. Only called once per process
         if model == self.model_wrapped and loss_fn.model != model:
             loss_fn = self.override_model_in_loss(loss_fn, model)
+        if (
+            model.training
+            and isinstance(self.train_dataset, DatasetDict)
+            and len(self.train_dataset) > 1
+            and get_world_size() > 1
+        ):
+            self._validate_gathered_columns(loss_fn, features)
         loss = loss_fn(features, labels)
         if isinstance(loss, dict):
             self.track_loss_components(loss)
@@ -548,6 +555,38 @@ class BaseTrainer(Trainer, ABC):
             # `prediction_loss_only=True` which means that the output is not used.
             return loss, {}
         return loss
+
+    def _validate_gathered_columns(self, loss_fn: torch.nn.Module, features: list[dict[str, torch.Tensor]]) -> None:
+        """Raise on every rank if the ranks are about to gather different numbers of input columns.
+
+        When training on several datasets, ranks can receive batches with different numbers of input columns,
+        or only some ranks may use a gathering loss. Reject these mismatches before the loss runs. The check
+        does not guarantee that different losses use compatible collectives for the same number of columns.
+        """
+
+        def gathers(loss: torch.nn.Module) -> bool:
+            if getattr(loss, "gather_across_devices", False):
+                return True
+            return any(gathers(child) for child in loss.children() if not isinstance(child, BaseModel))
+
+        losses = self.loss.values() if isinstance(self.loss, dict) else [self.loss]
+        if not any(gathers(loss) for loss in losses):
+            return
+        # A rank whose loss does not gather reports 0 columns
+        smallest, largest = min_max_across_ranks(len(features) if gathers(loss_fn) else 0, self.args.device)
+        if smallest == largest:
+            return
+        if smallest == 0:
+            problem = "only some devices received a batch for a loss that gathers"
+        else:
+            problem = f"the devices received between {smallest} and {largest} input columns"
+        raise ValueError(
+            "`gather_across_devices=True` requires every device to gather the same number of input columns, but in "
+            f"this step {problem}. This happens when several datasets are trained together, as each device can "
+            'receive a batch from a different dataset. Set `accelerator_config={"split_batches": True}` in the '
+            "training arguments to split each batch across the devices, in which case `per_device_train_batch_size` "
+            "is the total across all devices, or disable `gather_across_devices`."
+        )
 
     def track_loss_components(self, loss: dict[str, torch.Tensor]) -> None:
         training_type = "train" if self.model.training else "eval"
