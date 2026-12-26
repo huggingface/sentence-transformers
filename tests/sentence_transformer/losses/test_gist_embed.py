@@ -396,12 +396,22 @@ def test_self_guided_gist_eval_preserves_wrapper_decorators(tiny_deterministic_b
         n_layers_per_step=-1,
         n_dims_per_step=-1,
     )
+    loss_matryoshka_self = MatryoshkaLoss(
+        model_self,
+        GISTEmbedLoss(model_self, guide=model_self),
+        matryoshka_dims=[16, 8],
+        matryoshka_weights=[1.0, 0.5],
+    )
+    loss_full_dim_only = GISTEmbedLoss(model_self, guide=model_self)
 
     with torch.no_grad():
         expected = loss_ref(_tiny_columns(model_ref), labels=None).item()
         actual = loss_self(_tiny_columns(model_self), labels=None).item()
+        matryoshka_eval = loss_matryoshka_self(_tiny_columns(model_self), labels=None).item()
+        unwrapped_scaled = 1.5 * loss_full_dim_only(_tiny_columns(model_self), labels=None).item()
 
     assert actual == pytest.approx(expected, rel=1e-5, abs=1e-6)
+    assert matryoshka_eval != pytest.approx(unwrapped_scaled, rel=1e-3, abs=1e-4)
 
 
 def test_self_guided_gist_matryoshka_2d_trainer_step_matches_copied_guide(
