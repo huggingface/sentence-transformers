@@ -97,11 +97,11 @@ def test_tied_scores_have_attainable_metrics(duplicate_pair: tuple[str, str]) ->
 
 
 @pytest.mark.parametrize("corpus_chunk_size", [1, 2, 4])
-def test_top_k_ties_do_not_change_paraphrase_metrics_across_chunks(corpus_chunk_size: int) -> None:
-    model = SentenceTransformer(modules=[BoW(["red", "car", "apple", "automobile", "blue"])], device="cpu")
+def test_tied_top_k_across_chunks(corpus_chunk_size: int, inference_device: str) -> None:
+    model = SentenceTransformer(modules=[BoW(["red", "car", "apple", "automobile", "blue"])], device=inference_device)
     texts = {"a": "red car", "b": "red apple", "c": "red automobile", "d": "blue automobile"}
     evaluator = ParaphraseMiningEvaluator(
-        texts, duplicates_list=[("a", "c")], top_k=1, corpus_chunk_size=corpus_chunk_size, write_csv=False
+        texts, [("a", "c")], top_k=1, query_chunk_size=2, corpus_chunk_size=corpus_chunk_size, write_csv=False
     )
 
     # Each sentence picks its earliest equally similar neighbour. The pairs are ab, ac and cd.

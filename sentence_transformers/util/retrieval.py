@@ -89,9 +89,14 @@ def paraphrase_mining(
 
 
 def _topk_for_paraphrase_mining(
-    scores: Tensor, k: int, num_sentences: int, sentence_ids: Tensor | None = None
+    scores: Tensor, k: int, num_sentences: int, small_chunks: bool, sentence_ids: Tensor | None = None
 ) -> tuple[Tensor, Tensor]:
     """Keep the k highest scores, preferring earlier sentences when the cutoff splits a tie."""
+    # A stable sort avoids synchronizing CUDA for every small tile to find tied rows.
+    if small_chunks and scores.is_cuda:
+        values, indices = scores.sort(dim=1, descending=True, stable=True)
+        return values[:, :k], indices[:, :k]
+
     values, indices = scores.topk(min(k + 1, scores.size(1)), dim=1)
     if values.size(1) <= k:
         return values, indices
@@ -141,7 +146,11 @@ def paraphrase_mining_embeddings(
         List[List[Union[float, int]]]: Returns a list of triplets with the format [score, id1, id2]
     """
 
-    # Mine for duplicates
+    # Use the same selection for every chunk and merge. Stable sorting preserves input order
+    # among ties because each new chunk follows all earlier candidates. Bound both sort dimensions.
+    n, k = len(embeddings), top_k + 1  # Reserve one slot for a self-match.
+    small_chunks = max(query_chunk_size, corpus_chunk_size, 2 * k) <= 1024
+
     pairs = []  # Min-heap of (score, i, j) with i < j, capped at max_pairs entries
     queued_pairs = set()  # The (i, j) of every pair currently in `pairs`
     min_score = float("-inf")
@@ -155,7 +164,7 @@ def paraphrase_mining_embeddings(
             scores = score_function(
                 query_embeddings, embeddings[corpus_start_idx : corpus_start_idx + corpus_chunk_size]
             ).detach()
-            chunk_values, chunk_idx = _topk_for_paraphrase_mining(scores, top_k + 1, len(embeddings))
+            chunk_values, chunk_idx = _topk_for_paraphrase_mining(scores, k, n, small_chunks)
             del scores
             chunk_idx = chunk_idx + corpus_start_idx
 
@@ -164,7 +173,7 @@ def paraphrase_mining_embeddings(
             else:
                 values = torch.cat([scores_top_k_values, chunk_values], dim=1)
                 idx = torch.cat([scores_top_k_idx, chunk_idx], dim=1)
-                scores_top_k_values, top_pos = _topk_for_paraphrase_mining(values, top_k + 1, len(embeddings), idx)
+                scores_top_k_values, top_pos = _topk_for_paraphrase_mining(values, k, n, small_chunks, idx)
                 scores_top_k_idx = torch.gather(idx, 1, top_pos)
 
         scores_top_k_values = scores_top_k_values.cpu().tolist()
