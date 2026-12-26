@@ -361,6 +361,39 @@ class TestSetWidgetExamples:
         assert bool(data.widget) is generate_widget_examples
         assert bool(data.usage_examples) is generate_widget_examples
 
+    @pytest.mark.skipif(PILModule is None or ImageFeature is None, reason="PIL or datasets.Image not available")
+    @pytest.mark.parametrize("keys", [("image", "text"), ("text", "image")])
+    def test_widget_examples_use_text_of_multimodal_dict(self, keys: tuple[str, str]) -> None:
+        # A multimodal dict column holds an image next to its text. The widget must use the text for
+        # each key order: an image in the widget cannot be written to the model card metadata.
+        from datasets import Features, Value
+
+        values = {
+            "image": [PILModule.new("RGB", (8, 8), color=(i, i, i)) for i in range(10)],
+            "text": [f"caption {i}" for i in range(10)],
+        }
+        features = Features(
+            {
+                "query": Value("string"),
+                "document": {key: ImageFeature() if key == "image" else Value("string") for key in keys},
+            }
+        )
+        dataset = Dataset.from_dict(
+            {
+                "query": [f"query {i}" for i in range(10)],
+                "document": [{key: values[key][i] for key in keys} for i in range(10)],
+            },
+            features=features,
+        )
+        data = _make_model_card_data()
+        data.set_widget_examples(dataset)
+        assert data.widget
+        widget_values = [
+            value for entry in data.widget for value in (entry.get("source_sentence"), *entry.get("sentences", []))
+        ]
+        assert all(isinstance(value, str) for value in [*widget_values, *data.usage_examples])
+        assert any(value.startswith("caption") for value in widget_values)
+
 
 class TestIsTypedMediaDict:
     def test_audio_dict(self) -> None:

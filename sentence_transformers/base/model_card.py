@@ -632,10 +632,16 @@ class BaseModelCardData(CardData):
                     continue
 
                 # When training with a Router (or Asym) module, you might be using backwards compatible training,
-                # i.e. with a dictionary with a mapping of Router keys to texts, so let's grab the texts
+                # i.e. with a dictionary with a mapping of Router keys to texts, so let's grab the texts.
+                # A multimodal dictionary can also hold e.g. an image, so we take its first text instead.
                 sentences = [
-                    list(sentence.values())[0] if isinstance(sentence, dict) else sentence for sentence in sentences
+                    next((value for value in sentence.values() if isinstance(value, str)), None)
+                    if isinstance(sentence, dict)
+                    else sentence
+                    for sentence in sentences
                 ]
+                if any(sentence is None for sentence in sentences):
+                    continue
 
                 if self.pipeline_tag == "sentence-similarity":
                     self.widget.append(
