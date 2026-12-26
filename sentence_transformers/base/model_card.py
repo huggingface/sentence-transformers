@@ -592,6 +592,9 @@ class BaseModelCardData(CardData):
                     if isinstance(feature, dict)
                     or (isinstance(feature, Value) and feature.dtype in {"string", "large_string"})
                 ]
+                if not columns:
+                    # Without columns, a shuffled or split dataset keeps its length, but has no rows to read
+                    continue
                 str_dataset = dataset[dataset_name].select_columns(columns)
                 dataset_size = len(str_dataset)
                 if dataset_size == 0:
@@ -603,7 +606,10 @@ class BaseModelCardData(CardData):
             lengths = {}
             for idx, sample in enumerate(sampled_rows):
                 values = [value for key, value in sample.items() if key != "dataset_name"]
-                if any(value == "" or (isinstance(value, dict) and "" in value.values()) for value in values):
+                # A row can be left without texts, e.g. if only "dataset_name" was added to an image-only dataset
+                if not values or any(
+                    value == "" or (isinstance(value, dict) and "" in value.values()) for value in values
+                ):
                     continue
                 lengths[idx] = sum(len(value) for value in values)
             if not lengths:
