@@ -103,15 +103,17 @@ class BatchHardSoftMarginTripletLoss(BatchHardTripletLoss):
     # Paper: In Defense of the Triplet Loss for Person Re-Identification, https://huggingface.co/papers/1703.07737
     def batch_hard_triplet_soft_margin_loss(self, labels: Tensor, embeddings: Tensor) -> Tensor:
         """Build the triplet loss over a batch of embeddings.
-        For each anchor, we get the hardest positive and hardest negative to form a triplet.
+        Average over anchors with both a positive and a negative in the batch.
+        Examples without a positive can still serve as negatives for other anchors.
         Args:
             labels: labels of the batch, of size (batch_size,)
             embeddings: tensor of shape (batch_size, embed_dim)
         Returns:
             Label_Sentence_Triplet: scalar tensor containing the triplet loss
         """
-        hardest_positive, hardest_negative = self._get_hardest_distances(labels, embeddings)
-        return F.softplus(hardest_positive - hardest_negative).mean()
+        hardest_positive, hardest_negative, valid = self._get_hardest_distances(labels, embeddings)
+        losses = F.softplus(hardest_positive - hardest_negative)
+        return self._mean_over_valid_anchors(losses, valid)
 
     def get_config_dict(self) -> dict[str, Any]:
         return {
