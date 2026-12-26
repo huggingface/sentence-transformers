@@ -8,7 +8,7 @@ import torch
 
 import sentence_transformers.sentence_transformer.modules.word_embeddings as word_embeddings_module
 from sentence_transformers import SentenceTransformer
-from sentence_transformers.sentence_transformer.modules import CNN, LSTM, Pooling, WordEmbeddings
+from sentence_transformers.sentence_transformer.modules import CNN, LSTM, Dense, Pooling, WordEmbeddings, WordWeights
 from sentence_transformers.sentence_transformer.modules.tokenizer import PhraseTokenizer, WhitespaceTokenizer
 
 
@@ -182,3 +182,16 @@ def test_word_embeddings_encode_empty_tokens_batch_invariance(encoder, batch_siz
 
     torch.testing.assert_close(embeddings, expected)
     torch.testing.assert_close(embeddings[1:], torch.zeros_like(embeddings[1:]))
+
+
+@pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16])
+def test_word_weights_preserves_dtype_before_dense(dtype):
+    vocab = ["PADDING_TOKEN", "red", "blue"]
+    words = WordEmbeddings(WhitespaceTokenizer(vocab), torch.tensor([[0.0, 0.0], [1.0, 0.0], [0.0, 1.0]]))
+    weights = WordWeights(vocab, {"red": 3.0})
+    dense = Dense(2, 2, bias=False, activation_function=torch.nn.Identity(), init_weight=torch.eye(2))
+    model = SentenceTransformer(modules=[words, weights, Pooling(2), dense], device="cpu").to(dtype)
+
+    embeddings = model.encode(["red blue", "blue"], convert_to_tensor=True)
+
+    torch.testing.assert_close(embeddings, torch.tensor([[0.75, 0.25], [0.0, 1.0]], dtype=dtype))

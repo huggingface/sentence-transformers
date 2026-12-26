@@ -56,7 +56,7 @@ class WordWeights(Module):
 
         # Compute a weight value for each token
         token_weights_raw = self.emb_layer(features["input_ids"]).squeeze(-1)
-        token_weights = token_weights_raw * attention_mask.float()
+        token_weights = token_weights_raw * attention_mask.to(token_weights_raw.dtype)
         token_weights_sum = torch.sum(token_weights, 1)
 
         # Multiply embedding by token weight value
