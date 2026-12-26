@@ -1,22 +1,18 @@
 """
-This script showcases a recommended approach to perform semantic search using quantized embeddings with FAISS and usearch.
+This script combines a binary FAISS index with memory-mapped int8 embeddings for rescoring.
 In particular, it uses binary search with int8 rescoring. The binary search is highly efficient, and its index can be kept
 in memory even for massive datasets: it takes (num_dimensions * num_documents / 8) bytes, i.e. 1.19GB for 10 million embeddings.
 """
 
-import json
-import os
 import time
+from pathlib import Path
 
 import faiss
 import numpy as np
 from datasets import load_dataset
-from usearch.index import Index
 
 from sentence_transformers import SentenceTransformer
-from sentence_transformers.util.quantization import quantize_embeddings
-
-# We use usearch as it can efficiently load int8 vectors from disk.
+from sentence_transformers.util.quantization import quantize_embeddings, semantic_search_faiss
 
 # Load the model
 # NOTE: Because we are only comparing questions here, we will use the "query" prompt for everything.
@@ -39,90 +35,48 @@ corpus = dataset["text"][:max_corpus_size]
 # Apply some default query
 query = "How do I become a good programmer?"
 
-# Try to load the precomputed binary and int8 indices
-if os.path.exists("quora_faiss_ubinary.index"):
-    binary_index: faiss.IndexBinaryFlat = faiss.read_index_binary("quora_faiss_ubinary.index")
-    int8_view = Index.restore("quora_usearch_int8.index", view=True)
-
+# Rebuild all three files together if you change the model or the corpus order.
+index_path = "quora_binary.index"
+codes_path = "quora_int8.npy"
+ranges_path = "quora_ranges.npy"
+if all(Path(path).is_file() for path in (index_path, codes_path, ranges_path)):
+    binary_index = faiss.read_index_binary(index_path)
+    ranges = np.load(ranges_path)
 else:
-    # Encode the corpus using the full precision
     full_corpus_embeddings = model.encode(corpus, normalize_embeddings=True, show_progress_bar=True)
-
-    # Convert the embeddings to "ubinary" for efficient FAISS search
     ubinary_embeddings = quantize_embeddings(full_corpus_embeddings, "ubinary")
-    binary_index = faiss.IndexBinaryFlat(1024)
+    binary_index = faiss.IndexBinaryFlat(ubinary_embeddings.shape[1] * 8)
     binary_index.add(ubinary_embeddings)
-    faiss.write_index_binary(binary_index, "quora_faiss_ubinary.index")
+    faiss.write_index_binary(binary_index, index_path)
 
-    # Convert the embeddings to "int8" for efficiently loading int8 indices with usearch
-    int8_embeddings = quantize_embeddings(full_corpus_embeddings, "int8")
-    index = Index(ndim=1024, metric="ip", dtype="i8")
-    index.add(np.arange(len(int8_embeddings)), int8_embeddings)
-    index.save("quora_usearch_int8.index")
-    del index
+    # Raw codes have different scales per dimension. Save the calibration used to generate them.
+    ranges = np.stack([full_corpus_embeddings.min(axis=0), full_corpus_embeddings.max(axis=0)])
+    np.save(ranges_path, ranges)
+    np.save(codes_path, quantize_embeddings(full_corpus_embeddings, "int8", ranges=ranges))
+    del full_corpus_embeddings, ubinary_embeddings
 
-    # Load the int8 index as a view, which does not cost any memory
-    int8_view = Index.restore("quora_usearch_int8.index", view=True)
-
-
-def search(query, top_k: int = 10, rescore_multiplier: int = 4):
-    # 1. Embed the query as float32
-    start_time = time.time()
-    query_embedding = model.encode(query)
-    embed_time = time.time() - start_time
-
-    # 2. Quantize the query to ubinary
-    start_time = time.time()
-    query_embedding_ubinary = quantize_embeddings(query_embedding.reshape(1, -1), "ubinary")
-    quantize_time = time.time() - start_time
-
-    # 3. Search the binary index
-    start_time = time.time()
-    _scores, binary_ids = binary_index.search(query_embedding_ubinary, top_k * rescore_multiplier)
-    binary_ids = binary_ids[0]
-    search_time = time.time() - start_time
-
-    # 4. Load the corresponding int8 embeddings
-    start_time = time.time()
-    int8_embeddings = int8_view[binary_ids].astype(int)
-    load_time = time.time() - start_time
-
-    # 5. Rescore the top_k * rescore_multiplier using the float32 query embedding and the int8 document embeddings
-    start_time = time.time()
-    scores = query_embedding @ int8_embeddings.T
-    rescore_time = time.time() - start_time
-
-    # 6. Sort the scores and return the top_k
-    start_time = time.time()
-    indices = (-scores).argsort()[:top_k]
-    top_k_indices = binary_ids[indices]
-    top_k_scores = scores[indices]
-    sort_time = time.time() - start_time
-
-    return (
-        top_k_scores.tolist(),
-        top_k_indices.tolist(),
-        {
-            "Embed Time": f"{embed_time:.4f} s",
-            "Quantize Time": f"{quantize_time:.4f} s",
-            "Search Time": f"{search_time:.4f} s",
-            "Load Time": f"{load_time:.4f} s",
-            "Rescore Time": f"{rescore_time:.4f} s",
-            "Sort Time": f"{sort_time:.4f} s",
-            "Total Retrieval Time": f"{quantize_time + search_time + load_time + rescore_time + sort_time:.4f} s",
-        },
-    )
-
+int8_view = np.load(codes_path, mmap_mode="r")
 
 while True:
-    scores, indices, timings = search(query)
+    start_time = time.perf_counter()
+    query_embeddings = model.encode([query], normalize_embeddings=True)
+    embed_time = time.perf_counter() - start_time
 
-    # Output the results
-    print(f"Timings:\n{json.dumps(timings, indent=2)}")
+    # Retrieve 40 binary matches, then load and rescore just those int8 rows to get the top 10.
+    results, search_time = semantic_search_faiss(
+        query_embeddings,
+        corpus_index=binary_index,
+        corpus_precision="ubinary",
+        rescore_corpus_embeddings=int8_view,
+        ranges=ranges,
+        top_k=10,
+        rescore_multiplier=4,
+    )
+
+    print(f"Encode: {embed_time:.4f} s, search and rescore: {search_time:.4f} s")
     print(f"Query: {query}")
-    for score, index in zip(scores, indices):
-        print(f"(Score: {score:.4f}) {corpus[index]}")
+    for hit in results[0]:
+        print(f"(Score: {hit['score']:.4f}) {corpus[hit['corpus_id']]}")
     print("")
 
-    # 10. Prompt for more queries
     query = input("Please enter a question: ")

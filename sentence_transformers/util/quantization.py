@@ -37,6 +37,7 @@ def semantic_search_faiss(
     rescore_multiplier: int = 2,
     exact: bool = True,
     output_index: bool = False,
+    rescore_corpus_embeddings: np.ndarray | None = None,
 ) -> tuple[list[list[dict[str, int | float]]], float, faiss.Index]:
     """
     Performs semantic search using the FAISS library.
@@ -65,19 +66,17 @@ def semantic_search_faiss(
             options are "float32", "uint8", or "ubinary". Default is
             "float32".
         top_k: Number of top results to retrieve. Default is 10.
-        ranges: Ranges for quantization of embeddings. This is only used
-            for uint8 quantization, where the ranges refer to the
+        ranges: Ranges for scalar quantization and rescoring. The ranges refer to the
             minimum and maximum values for each dimension. So, it's a 2D
             array with shape (2, embedding_dim). Default is None, which
             means that the ranges will be calculated from the
             calibration embeddings.
         calibration_embeddings: Embeddings used for calibration during
-            quantization. This is only used for uint8 quantization, where
-            the calibration embeddings can be used to compute ranges,
+            scalar quantization. The calibration embeddings can be used to compute ranges,
             i.e. the minimum and maximum values for each dimension.
-            Default is None, which means that the ranges will be
-            calculated from the query embeddings. This is not
-            recommended.
+            If neither calibration source is given, uint8 search falls back
+            to the query embeddings (not recommended). This fallback is
+            not used for `rescore_corpus_embeddings`.
         rescore: Whether to perform rescoring. Note that rescoring still
             will only be used if the query embeddings are not quantized
             and the corpus is quantized, i.e. the corpus precision is
@@ -89,6 +88,12 @@ def semantic_search_faiss(
             Default is True.
         output_index: Whether to output the FAISS index used for the
             search. Default is False.
+        rescore_corpus_embeddings: Optional int8 or uint8 matrix for rescoring an
+            ``"ubinary"`` shortlist instead of scoring the unpacked bits. Requires
+            float queries, ``rescore=True`` and the ``ranges`` or ``calibration_embeddings``
+            used to quantize this matrix. Its shape must be ``(num_documents, embedding_dim)``
+            and FAISS IDs must be row numbers in this matrix. A memory-mapped array
+            can be used to load only the shortlisted rows for each query.
 
     Returns:
         A tuple containing a list of search results and the time taken
@@ -100,6 +105,7 @@ def semantic_search_faiss(
             provided or if neither is provided.
         ValueError: If `corpus_precision` is not "float32", "uint8", or
             "ubinary".
+        ValueError: If `rescore_corpus_embeddings` is incompatible with the search or lacks calibration.
 
     The list of search results is in the format: [[{"corpus_id": int, "score": float}, ...], ...]
     Each query yields at most `top_k` results, and fewer when the index holds fewer matches.
@@ -117,6 +123,27 @@ def semantic_search_faiss(
     query_embeddings = _as_embedding_batch(query_embeddings)
     if corpus_embeddings is not None:
         corpus_embeddings = _as_embedding_batch(corpus_embeddings)
+
+    if rescore_corpus_embeddings is not None:
+        if not rescore or corpus_precision != "ubinary" or not np.issubdtype(query_embeddings.dtype, np.floating):
+            raise ValueError(
+                'rescore_corpus_embeddings requires rescore=True, corpus_precision="ubinary" and float queries.'
+            )
+        if rescore_corpus_embeddings.dtype not in (np.int8, np.uint8):
+            raise ValueError("rescore_corpus_embeddings must contain int8 or uint8 codes.")
+        rescore_precision = rescore_corpus_embeddings.dtype.name
+        num_docs = len(corpus_embeddings) if corpus_embeddings is not None else corpus_index.ntotal
+        dim = query_embeddings.shape[-1]
+        if rescore_corpus_embeddings.shape != (num_docs, dim):
+            raise ValueError(f"rescore_corpus_embeddings must have shape ({num_docs}, {dim}).")
+        if ranges is None:
+            if calibration_embeddings is None:
+                raise ValueError("Provide the ranges or calibration_embeddings used for rescore_corpus_embeddings.")
+            ranges = _get_quantization_ranges(query_embeddings, rescore_precision, calibration_embeddings)
+        if ranges.shape != (2, dim):
+            raise ValueError(f"Rescoring ranges must have shape (2, {dim}).")
+
+    if corpus_embeddings is not None:
         if corpus_precision in ("float32", "uint8"):
             if exact:
                 corpus_index = faiss.IndexFlatIP(corpus_embeddings.shape[1])
@@ -167,6 +194,10 @@ def semantic_search_faiss(
 
     # If rescoring is enabled, we need to rescore the results using the rescore_embeddings
     if rescore_embeddings is not None:
+        if rescore_corpus_embeddings is not None and (
+            np.any(indices < -1) or np.any(indices >= len(rescore_corpus_embeddings))
+        ):
+            raise ValueError("FAISS IDs must be row numbers in rescore_corpus_embeddings.")
         # FAISS pads short result sets with index -1, and reconstruct(-1) reads out of bounds
         # (or segfaults on an empty index), so the padding slots get a zero placeholder instead
         if corpus_precision == "ubinary":
@@ -175,6 +206,14 @@ def semantic_search_faiss(
             zero_embedding = np.zeros(corpus_index.d, dtype=np.float32)
         rescored_scores = np.empty(indices.shape, dtype=np.float64)
         for i, query_indices in enumerate(indices):
+            if rescore_corpus_embeddings is not None:
+                # Never read a padding ID as the last row of a memory-mapped corpus.
+                valid = query_indices != -1
+                candidates = rescore_corpus_embeddings[query_indices[valid]]
+                rescored_scores[i, valid] = _rescore_candidates(
+                    rescore_embeddings[i], candidates, rescore_precision, ranges
+                )
+                continue
             candidates = np.array(
                 [corpus_index.reconstruct(idx.item()) if idx != -1 else zero_embedding for idx in query_indices]
             )
