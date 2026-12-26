@@ -701,6 +701,117 @@ def loss_training_model() -> SentenceTransformer:
     return model
 
 
+def _run_ddp_loss_training(rank: int, init_method: str, tmp_dir: str, loss_kind: str, accumulation: int) -> None:
+    os.environ.update(
+        RANK=str(rank), WORLD_SIZE="2", LOCAL_RANK=str(rank), LOCAL_WORLD_SIZE="2", MASTER_ADDR="127.0.0.1"
+    )
+    torch.set_num_threads(1)
+    dist.init_process_group("gloo", init_method=init_method, rank=rank, world_size=2, timeout=timedelta(seconds=60))
+    try:
+        torch.manual_seed(42 + rank)
+        tokenizer = Tokenizer(WordLevel({"[UNK]": 0, "hello": 1, "world": 2}, unk_token="[UNK]"))
+        tokenizer.pre_tokenizer = Whitespace()
+        weights = torch.arange(24, dtype=torch.float32).reshape(3, 8) / 24
+        model = SentenceTransformer(modules=[StaticEmbedding(tokenizer, embedding_weights=weights)], device="cpu")
+        model.model_card_data.generate_widget_examples = False
+        texts = ["hello", "world", "hello world", "world hello"] * 12
+        pair_data = Dataset.from_dict({"a": texts, "b": texts[::-1], "label": [0, 1, 2, 1] * 12})
+        if loss_kind in ("distill", "mse"):
+            loss_class = EmbedDistillLoss if loss_kind == "distill" else MSELoss
+            loss = loss_class(model, projection_dim=12)
+            dataset = Dataset.from_dict({"a": texts, "label": [[i / 4] * 12 for i in [0, 1, 2, 3] * 12]})
+            losses = {"distill": loss}
+        elif loss_kind == "mixed":
+            losses = {name: SoftmaxLoss(model, 8, num_labels=3) for name in ("first", "second", "unused")}
+            loss = losses
+            dataset = DatasetDict({"first": pair_data, "second": pair_data})
+        else:
+            loss = SoftmaxLoss(model, 8, num_labels=3)
+            dataset = pair_data
+            losses = {"softmax": loss}
+
+        reference = deepcopy(torch.nn.ModuleDict(losses))
+        reference_initial = {name: parameter.detach().clone() for name, parameter in reference.named_parameters()}
+        batches = []
+        for name, loss_fn in losses.items():
+            loss_fn.register_forward_pre_hook(lambda module, args, name=name: batches.append((name, deepcopy(args))))
+
+        class CheckUnusedHead(TrainerCallback):
+            def on_pre_optimizer_step(self, args, state, control, **kwargs):
+                if loss_kind == "mixed":
+                    assert all(parameter.grad is None for parameter in losses["unused"].classifier.parameters())
+
+        args = SentenceTransformerTrainingArguments(
+            output_dir=tmp_dir,
+            use_cpu=True,
+            ddp_timeout=60,
+            max_steps=3,
+            per_device_train_batch_size=2,
+            gradient_accumulation_steps=accumulation,
+            multi_dataset_batch_sampler=MultiDatasetBatchSamplers.ROUND_ROBIN,
+            optim="sgd",
+            learning_rate=0.1,
+            lr_scheduler_type="constant",
+            max_grad_norm=0.0,
+            save_strategy="no",
+            logging_strategy="no",
+            report_to=[],
+            disable_tqdm=True,
+        )
+        trainer = SentenceTransformerTrainer(
+            model=model, args=args, train_dataset=dataset, loss=loss, callbacks=[CheckUnusedHead()]
+        )
+        assert trainer.train().global_step == 3
+
+        actual = torch.nn.ModuleDict(losses)
+        for parameter in actual.parameters():
+            # Both ranks must agree and unused heads must retain grad=None.
+            gathered = [torch.empty_like(parameter) for _ in range(2)]
+            dist.all_gather(gathered, parameter.detach())
+            torch.testing.assert_close(gathered[0], gathered[1], rtol=0, atol=0)
+
+        all_batches = [None, None]
+        dist.all_gather_object(all_batches, batches)
+        assert all(len(rank_batches) == 3 * accumulation for rank_batches in all_batches)
+        if loss_kind == "mixed":
+            # The round-robin sampler gives each rank a different head at a step.
+            assert any(a[0] != b[0] for a, b in zip(*all_batches))
+        if rank == 0:
+            # Replay the exact distributed samples sequentially. The averaged
+            # gradients should match a single optimizer processing both ranks.
+            optimizer = torch.optim.SGD(reference.parameters(), lr=0.1)
+            for step in range(3):
+                optimizer.zero_grad()
+                for rank_batches in all_batches:
+                    for name, batch in rank_batches[step * accumulation : (step + 1) * accumulation]:
+                        (reference[name](*batch) / (2 * accumulation)).backward()
+                optimizer.step()
+            actual_params = dict(actual.named_parameters())
+            # DDP wraps the model within each loss, changing only its name.
+            for name, expected in reference.named_parameters():
+                actual_name = name.replace(".model.", ".model.module.", 1) if ".model." in name else name
+                torch.testing.assert_close(actual_params[actual_name], expected, rtol=1e-5, atol=1e-6)
+            assert any(
+                not torch.equal(parameter, reference_initial[name])
+                for name, parameter in reference.named_parameters()
+                if ".classifier." in name or ".projection." in name
+            )
+    finally:
+        dist.destroy_process_group()
+
+
+@pytest.mark.parametrize("loss_kind", ["softmax", "distill", "mse", "mixed"])
+@pytest.mark.parametrize("accumulation", [1, 2])
+def test_ddp_loss_parameters_match_serial_training(tmp_path, loss_kind, accumulation):
+    init_method = (tmp_path / "store").as_uri()
+    mp.spawn(
+        _run_ddp_loss_training,
+        args=(init_method, str(tmp_path / "out"), loss_kind, accumulation),
+        nprocs=2,
+        join=True,
+    )
+
+
 def test_embedding_distillation_with_tensor_formatted_labels(loss_training_model, tmp_path):
     model = loss_training_model
     texts = ["hello", "world", "hello world", "world hello"]
