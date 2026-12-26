@@ -6,6 +6,7 @@ import sklearn
 import torch
 from packaging.version import Version
 
+from sentence_transformers import SentenceTransformer
 from sentence_transformers.sparse_encoder import SparseEncoder
 from sentence_transformers.util import similarity
 from sentence_transformers.util.similarity import (
@@ -1462,3 +1463,69 @@ def test_maxsim_chunking_preserves_shared_masks(
     )
 
     torch.testing.assert_close(scores, expected)
+
+
+PAIRWISE_SIMILARITY_FNS = [
+    pairwise_cos_sim,
+    pairwise_dot_score,
+    pairwise_euclidean_sim,
+    pairwise_manhattan_sim,
+    pairwise_angle_sim,
+]
+
+
+@pytest.mark.parametrize("similarity_fn", PAIRWISE_SIMILARITY_FNS)
+def test_dense_pairwise_length_mismatch_raises(similarity_fn) -> None:
+    """Unequal pair counts must raise instead of broadcasting the shorter side."""
+    left = torch.tensor([[1.0, 0.0], [0.0, 1.0]])
+    right = torch.tensor([[1.0, 0.0]])
+    for a, b in ((left, right), (right, left)):
+        with pytest.raises(ValueError, match="same number of items"):
+            similarity_fn(a, b)
+    with pytest.raises(ValueError, match="got 2 and 1"):
+        similarity_fn(left, right)
+
+
+@pytest.mark.parametrize("similarity_fn", PAIRWISE_SIMILARITY_FNS)
+def test_dense_pairwise_equal_length_and_single_vectors_keep_scores(similarity_fn) -> None:
+    left = torch.tensor([[1.0, 0.0], [0.0, 1.0]])
+    right = torch.tensor([[1.0, 0.0], [1.0, 0.0]])
+    scores = similarity_fn(left, right)
+    assert scores.shape == (2,)
+
+    scalar = similarity_fn(left[0], right[0])
+    assert scalar.shape == ()
+    torch.testing.assert_close(scalar, scores[0])
+
+    length_one = similarity_fn(left[0], right[:1])
+    assert length_one.shape == (1,)
+    torch.testing.assert_close(length_one[0], scores[0])
+
+
+def test_sentence_transformer_similarity_pairwise_length_mismatch_raises(
+    stsb_bert_tiny_model: SentenceTransformer,
+) -> None:
+    model = stsb_bert_tiny_model
+    left = model.encode(["hello", "world"], convert_to_tensor=True, show_progress_bar=False)
+    right = model.encode(["hello"], convert_to_tensor=True, show_progress_bar=False)
+    with pytest.raises(ValueError, match="got 2 and 1"):
+        model.similarity_pairwise(left, right)
+
+
+def test_sparse_encoder_similarity_pairwise_length_mismatch_raises(
+    splade_bert_tiny_model: SparseEncoder,
+) -> None:
+    model = splade_bert_tiny_model
+    left_dense = model.encode(
+        ["hello", "world"], convert_to_tensor=True, convert_to_sparse_tensor=False, show_progress_bar=False
+    )
+    right_dense = model.encode(
+        ["hello"], convert_to_tensor=True, convert_to_sparse_tensor=False, show_progress_bar=False
+    )
+    with pytest.raises(ValueError, match="got 2 and 1"):
+        model.similarity_pairwise(left_dense, right_dense)
+
+    left_sparse = model.encode(["hello", "world"], convert_to_tensor=True, show_progress_bar=False)
+    right_sparse = model.encode(["hello"], convert_to_tensor=True, show_progress_bar=False)
+    with pytest.raises(ValueError, match="got 2 and 1"):
+        model.similarity_pairwise(left_sparse, right_sparse)
