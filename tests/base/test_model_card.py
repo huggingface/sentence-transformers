@@ -7,6 +7,7 @@ import os
 import tempfile
 from contextlib import contextmanager
 from copy import deepcopy
+from functools import partial
 from unittest.mock import Mock, PropertyMock, patch
 
 import numpy as np
@@ -19,6 +20,7 @@ from sentence_transformers import SentenceTransformer, SentenceTransformerTraine
 from sentence_transformers.base.evaluation import BaseEvaluator
 from sentence_transformers.base.model_card import BaseModelCardData, generate_model_card
 from sentence_transformers.base.modules import Router
+from sentence_transformers.base.trainer import BaseTrainer
 from sentence_transformers.sentence_transformer.losses import MultipleNegativesRankingLoss
 from sentence_transformers.util import is_datasets_available, is_training_available
 
@@ -779,6 +781,10 @@ class TestSetMultimodalPredictExample:
         ds = ds.cast_column("image", ImageFeature())
         return DatasetDict(train=ds)
 
+    def _add_dataset_name(self, dataset: Dataset, dataset_name: str) -> Dataset:
+        """Add the name like the trainer does for multi-dataset training with e.g. a dictionary of losses."""
+        return dataset.with_transform(partial(BaseTrainer.add_dataset_name_transform, dataset_name=dataset_name))
+
     def test_combined_modality_builds_dicts(self, stsb_bert_tiny_model: SentenceTransformer) -> None:
         """A model with tuple modality ("image", "text") builds multimodal dicts from text+image columns."""
         model = stsb_bert_tiny_model
@@ -836,6 +842,44 @@ class TestSetMultimodalPredictExample:
         assert data.usage_examples is not None
         assert len(data.usage_examples) == 3
         assert all(isinstance(example, PILModule.Image) for example in data.usage_examples)
+
+    @pytest.mark.parametrize("with_dataset_name", [False, True])
+    def test_image_only_shuffled_dataset(
+        self, word_embeddings_model: SentenceTransformer, with_dataset_name: bool
+    ) -> None:
+        # There are no texts for the widget, whether the dataset is only shuffled, or also has the
+        # "dataset_name" that the trainer adds for e.g. a dictionary of losses.
+        model = word_embeddings_model
+        model.model_card_data.generate_widget_examples = True
+        dataset = self._make_image_dataset(n=10)["train"]
+        shuffled = dataset.shuffle(seed=12)
+        assert [image.size for image in shuffled["image"]] != [image.size for image in dataset["image"]]
+        if with_dataset_name:
+            shuffled = self._add_dataset_name(shuffled, "images")
+
+        with patch.object(type(model), "modalities", new_callable=PropertyMock, return_value=["image"]):
+            model.model_card_data.set_widget_examples(shuffled)
+
+        assert model.model_card_data.widget == []
+        assert len(model.model_card_data.usage_examples) == 3
+        assert all(isinstance(example, PILModule.Image) for example in model.model_card_data.usage_examples)
+
+    def test_image_only_dataset_next_to_text_dataset(self) -> None:
+        texts = [f"text {i}" for i in range(10)]
+        dataset = DatasetDict(
+            images=self._add_dataset_name(self._make_image_dataset(n=10)["train"], "images"),
+            texts=self._add_dataset_name(Dataset.from_dict({"text": texts}), "texts"),
+        )
+        data = _make_model_card_data()
+        # Pick both datasets, as the random choice can otherwise miss one of them
+        with patch(
+            "sentence_transformers.base.model_card.random.choices",
+            return_value=["images", "images", "images", "texts", "texts"],
+        ):
+            data.set_widget_examples(dataset)
+        assert len(data.widget) == 2
+        assert all({entry["source_sentence"], *entry["sentences"]} <= set(texts) for entry in data.widget)
+        assert set(data.usage_examples) <= set(texts)
 
     def test_text_only_model_skips(self, stsb_bert_tiny_model: SentenceTransformer) -> None:
         """Text-only model does not produce multimodal usage_examples."""
