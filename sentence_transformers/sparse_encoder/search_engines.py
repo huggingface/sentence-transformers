@@ -291,7 +291,7 @@ def semantic_search_elasticsearch(
         # Build query using rank_feature queries
         should_clauses = []
         for token, weight in query_tokens.items():
-            should_clauses.append({"rank_feature": {"field": f"tokens.{token}", "saturation": {}, "boost": weight}})
+            should_clauses.append({"rank_feature": {"field": f"tokens.{token}", "linear": {}, "boost": weight}})
         query = {"size": top_k, "query": {"bool": {"should": should_clauses, "minimum_should_match": 1}}}
         result = es.search(index=index_name, body=query)
 
