@@ -174,17 +174,19 @@ class BatchHardTripletLoss(nn.Module):
     # Blog post: https://omoindrot.github.io/triplet-loss
     def batch_hard_triplet_loss(self, labels: Tensor, embeddings: Tensor) -> Tensor:
         """Build the triplet loss over a batch of embeddings.
-        For each anchor, we get the hardest positive and hardest negative to form a triplet.
+        Average over anchors with both a positive and a negative in the batch.
+        Examples without a positive can still serve as negatives for other anchors.
         Args:
             labels: labels of the batch, of size (batch_size,)
             embeddings: tensor of shape (batch_size, embed_dim)
         Returns:
             Label_Sentence_Triplet: scalar tensor containing the triplet loss
         """
-        hardest_positive, hardest_negative = self._get_hardest_distances(labels, embeddings)
-        return (hardest_positive - hardest_negative + self.triplet_margin).clamp_min(0).mean()
+        hardest_positive, hardest_negative, valid = self._get_hardest_distances(labels, embeddings)
+        losses = (hardest_positive - hardest_negative + self.triplet_margin).clamp_min(0)
+        return self._mean_over_valid_anchors(losses, valid)
 
-    def _get_hardest_distances(self, labels: Tensor, embeddings: Tensor) -> tuple[Tensor, Tensor]:
+    def _get_hardest_distances(self, labels: Tensor, embeddings: Tensor) -> tuple[Tensor, Tensor, Tensor]:
         batch_size = embeddings.shape[0]
         if labels.numel() != batch_size:
             raise ValueError(
@@ -198,7 +200,12 @@ class BatchHardTripletLoss(nn.Module):
         negative_mask = self.get_anchor_negative_triplet_mask(labels)
         hardest_positive = (distances * positive_mask.float()).max(dim=1).values
         hardest_negative = distances.masked_fill(~negative_mask, torch.inf).min(dim=1).values
-        return hardest_positive, hardest_negative
+        valid = positive_mask.any(dim=1) & negative_mask.any(dim=1)
+        return hardest_positive, hardest_negative, valid
+
+    @staticmethod
+    def _mean_over_valid_anchors(losses: Tensor, valid: Tensor) -> Tensor:
+        return losses.masked_fill(~valid, 0).sum() / valid.sum().clamp_min(1)
 
     @staticmethod
     def get_triplet_mask(labels: Tensor) -> Tensor:
