@@ -1,12 +1,31 @@
 from __future__ import annotations
 
+import copy
 import math
+from pathlib import Path
 
 import pytest
 import torch
+from datasets import Dataset
+from tokenizers import Tokenizer
+from tokenizers.models import WordLevel
+from tokenizers.pre_tokenizers import Whitespace
+from transformers import BertConfig, BertModel, PreTrainedTokenizerFast
 
 import sentence_transformers.sentence_transformer.losses.gist_embed as ge
-from sentence_transformers.sentence_transformer.losses import CachedGISTEmbedLoss, GISTEmbedLoss
+from sentence_transformers import (
+    SentenceTransformer,
+    SentenceTransformerTrainer,
+    SentenceTransformerTrainingArguments,
+)
+from sentence_transformers.sentence_transformer.losses import (
+    AdaptiveLayerLoss,
+    CachedGISTEmbedLoss,
+    GISTEmbedLoss,
+    Matryoshka2dLoss,
+    MatryoshkaLoss,
+)
+from sentence_transformers.sentence_transformer.modules import Pooling, Transformer
 
 
 def _make_loss(margin: float) -> GISTEmbedLoss:
@@ -201,3 +220,232 @@ def test_self_pairs_are_excluded_when_guide_scores_tie(loss_class, stsb_bert_tin
     loss.backward()
 
     assert loss.item() == 0.0
+
+
+@pytest.fixture
+def tiny_deterministic_bert_dir(tmp_path: Path) -> Path:
+    vocab = {
+        "[PAD]": 0,
+        "[UNK]": 1,
+        "[CLS]": 2,
+        "[SEP]": 3,
+        "alpha": 4,
+        "beta": 5,
+        "gamma": 6,
+        "delta": 7,
+        "epsilon": 8,
+        "zeta": 9,
+        "eta": 10,
+        "theta": 11,
+    }
+    tokenizer = Tokenizer(WordLevel(vocab=vocab, unk_token="[UNK]"))
+    tokenizer.pre_tokenizer = Whitespace()
+    fast_tokenizer = PreTrainedTokenizerFast(
+        tokenizer_object=tokenizer,
+        pad_token="[PAD]",
+        unk_token="[UNK]",
+        cls_token="[CLS]",
+        sep_token="[SEP]",
+    )
+    torch.manual_seed(0)
+    config = BertConfig(
+        vocab_size=len(vocab),
+        hidden_size=16,
+        num_hidden_layers=3,
+        num_attention_heads=2,
+        intermediate_size=32,
+        hidden_dropout_prob=0.0,
+        attention_probs_dropout_prob=0.0,
+    )
+    model_dir = tmp_path / "tiny_bert"
+    BertModel(config).save_pretrained(model_dir)
+    fast_tokenizer.save_pretrained(model_dir)
+    return model_dir
+
+
+def _load_tiny_model(model_dir: Path) -> SentenceTransformer:
+    transformer = Transformer(str(model_dir))
+    return SentenceTransformer(modules=[transformer, Pooling(transformer.get_embedding_dimension())], device="cpu")
+
+
+def _tiny_columns(model: SentenceTransformer, include_negative: bool = False) -> list[dict[str, torch.Tensor]]:
+    columns = [
+        ["alpha beta", "gamma delta", "epsilon zeta", "eta theta"],
+        ["gamma epsilon", "alpha zeta", "beta theta", "delta eta"],
+    ]
+    if include_negative:
+        columns.append(["theta alpha", "eta beta", "delta gamma", "zeta epsilon"])
+    return [model.preprocess(texts) for texts in columns]
+
+
+def _loss_and_grads(model_dir: Path, loss_factory, include_negative: bool = False) -> tuple[float, list[torch.Tensor]]:
+    model = _load_tiny_model(model_dir)
+    model.train()
+    loss_fn = loss_factory(model)
+    features = _tiny_columns(model, include_negative=include_negative)
+    loss = loss_fn(features, labels=None)
+    loss.backward()
+    grads = [param.grad.detach().clone() for param in model.parameters() if param.grad is not None]
+    return loss.item(), grads
+
+
+@pytest.mark.parametrize("include_negative", [False, True], ids=["pairs", "triplets"])
+def test_self_guided_gist_under_matryoshka_matches_copied_guide(
+    tiny_deterministic_bert_dir: Path, include_negative: bool
+) -> None:
+    expected_loss, expected_grads = _loss_and_grads(
+        tiny_deterministic_bert_dir,
+        lambda m: MatryoshkaLoss(m, GISTEmbedLoss(m, guide=copy.deepcopy(m)), [16, 8], [1.0, 0.5]),
+        include_negative=include_negative,
+    )
+    actual_loss, actual_grads = _loss_and_grads(
+        tiny_deterministic_bert_dir,
+        lambda m: MatryoshkaLoss(m, GISTEmbedLoss(m, guide=m), [16, 8], [1.0, 0.5]),
+        include_negative=include_negative,
+    )
+
+    assert actual_loss == pytest.approx(expected_loss, rel=1e-5, abs=1e-6)
+    assert len(actual_grads) == len(expected_grads)
+    for actual, expected in zip(actual_grads, expected_grads):
+        torch.testing.assert_close(actual, expected, rtol=1e-5, atol=1e-6)
+
+
+@pytest.mark.parametrize(
+    "adaptive_kwargs,gist_kwargs",
+    [
+        ({"last_layer_weight": 0.0, "prior_layers_weight": 0.0, "kl_div_weight": 1.0}, {}),
+        ({"kl_temperature": 0.0}, {"margin": 0.05}),
+        ({}, {"margin": 0.05}),
+    ],
+    ids=["kl_only", "prior_layers_only", "combined"],
+)
+def test_self_guided_gist_under_adaptive_layer_matches_copied_guide(
+    tiny_deterministic_bert_dir: Path, adaptive_kwargs: dict, gist_kwargs: dict
+) -> None:
+    expected_loss, expected_grads = _loss_and_grads(
+        tiny_deterministic_bert_dir,
+        lambda m: AdaptiveLayerLoss(
+            m,
+            GISTEmbedLoss(m, guide=copy.deepcopy(m), **gist_kwargs),
+            n_layers_per_step=-1,
+            **adaptive_kwargs,
+        ),
+    )
+    actual_loss, actual_grads = _loss_and_grads(
+        tiny_deterministic_bert_dir,
+        lambda m: AdaptiveLayerLoss(
+            m,
+            GISTEmbedLoss(m, guide=m, **gist_kwargs),
+            n_layers_per_step=-1,
+            **adaptive_kwargs,
+        ),
+    )
+
+    assert actual_loss == pytest.approx(expected_loss, rel=1e-5, abs=1e-6)
+    assert len(actual_grads) == len(expected_grads)
+    for actual, expected in zip(actual_grads, expected_grads):
+        torch.testing.assert_close(actual, expected, rtol=1e-5, atol=1e-6)
+
+
+def test_self_guided_gist_under_matryoshka_2d_matches_copied_guide(tiny_deterministic_bert_dir: Path) -> None:
+    expected_loss, expected_grads = _loss_and_grads(
+        tiny_deterministic_bert_dir,
+        lambda m: Matryoshka2dLoss(
+            m,
+            GISTEmbedLoss(m, guide=copy.deepcopy(m)),
+            matryoshka_dims=[16, 8],
+            matryoshka_weights=[1.0, 0.5],
+            n_layers_per_step=-1,
+            n_dims_per_step=-1,
+        ),
+    )
+    actual_loss, actual_grads = _loss_and_grads(
+        tiny_deterministic_bert_dir,
+        lambda m: Matryoshka2dLoss(
+            m,
+            GISTEmbedLoss(m, guide=m),
+            matryoshka_dims=[16, 8],
+            matryoshka_weights=[1.0, 0.5],
+            n_layers_per_step=-1,
+            n_dims_per_step=-1,
+        ),
+    )
+
+    assert actual_loss == pytest.approx(expected_loss, rel=1e-5, abs=1e-6)
+    assert len(actual_grads) == len(expected_grads)
+    for actual, expected in zip(actual_grads, expected_grads):
+        torch.testing.assert_close(actual, expected, rtol=1e-5, atol=1e-6)
+
+
+def test_self_guided_gist_eval_preserves_wrapper_decorators(tiny_deterministic_bert_dir: Path) -> None:
+    model_ref = _load_tiny_model(tiny_deterministic_bert_dir).eval()
+    model_self = _load_tiny_model(tiny_deterministic_bert_dir).eval()
+    loss_ref = Matryoshka2dLoss(
+        model_ref,
+        GISTEmbedLoss(model_ref, guide=copy.deepcopy(model_ref)),
+        matryoshka_dims=[16, 8],
+        matryoshka_weights=[1.0, 0.5],
+        n_layers_per_step=-1,
+        n_dims_per_step=-1,
+    )
+    loss_self = Matryoshka2dLoss(
+        model_self,
+        GISTEmbedLoss(model_self, guide=model_self),
+        matryoshka_dims=[16, 8],
+        matryoshka_weights=[1.0, 0.5],
+        n_layers_per_step=-1,
+        n_dims_per_step=-1,
+    )
+
+    with torch.no_grad():
+        expected = loss_ref(_tiny_columns(model_ref), labels=None).item()
+        actual = loss_self(_tiny_columns(model_self), labels=None).item()
+
+    assert actual == pytest.approx(expected, rel=1e-5, abs=1e-6)
+
+
+def test_self_guided_gist_matryoshka_2d_trainer_step_matches_copied_guide(
+    tiny_deterministic_bert_dir: Path, tmp_path: Path
+) -> None:
+    dataset = Dataset.from_dict(
+        {
+            "anchor": ["alpha beta", "gamma delta", "epsilon zeta", "eta theta"],
+            "positive": ["gamma epsilon", "alpha zeta", "beta theta", "delta eta"],
+        }
+    )
+
+    def run_step(self_guided: bool, out_subdir: str) -> tuple[float, list[torch.Tensor]]:
+        torch.manual_seed(123)
+        model = _load_tiny_model(tiny_deterministic_bert_dir)
+        guide = model if self_guided else copy.deepcopy(model)
+        loss_fn = Matryoshka2dLoss(
+            model,
+            GISTEmbedLoss(model, guide=guide),
+            matryoshka_dims=[16, 8],
+            matryoshka_weights=[1.0, 0.5],
+            n_layers_per_step=-1,
+            n_dims_per_step=-1,
+        )
+        args = SentenceTransformerTrainingArguments(
+            output_dir=str(tmp_path / out_subdir),
+            max_steps=1,
+            per_device_train_batch_size=len(dataset),
+            learning_rate=1e-2,
+            optim="sgd",
+            max_grad_norm=0.0,
+            dataloader_drop_last=False,
+            report_to="none",
+            logging_steps=1,
+            save_strategy="no",
+            use_cpu=True,
+            seed=123,
+        )
+        result = SentenceTransformerTrainer(model=model, args=args, train_dataset=dataset, loss=loss_fn).train()
+        return result.training_loss, [param.detach().clone() for param in model.parameters()]
+
+    expected_loss, expected_params = run_step(self_guided=False, out_subdir="copied")
+    actual_loss, actual_params = run_step(self_guided=True, out_subdir="self_guided")
+
+    assert actual_loss == pytest.approx(expected_loss, rel=1e-5, abs=1e-6)
+    for actual, expected in zip(actual_params, expected_params):
+        torch.testing.assert_close(actual, expected, rtol=1e-5, atol=1e-6)
