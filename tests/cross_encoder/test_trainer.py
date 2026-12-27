@@ -467,6 +467,38 @@ def test_fit_saves_best_model_and_calls_callback_after_each_epoch(
     assert (output_path / "modules.json").exists()
 
 
+def test_fit_saves_best_model_by_exact_primary_metric(
+    reranker_bert_tiny_model: CrossEncoder, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A metric that merely ends with the primary metric does not decide which model CrossEncoder.fit() saves."""
+
+    class RerankingEvaluator(BaseEvaluator):
+        # Same metric names as an unnamed CrossEncoderRerankingEvaluator whose samples contain "documents"
+        def __init__(self) -> None:
+            super().__init__()
+            self.primary_metric = "ndcg@10"
+
+        def __call__(self, model, output_path=None, epoch=-1, steps=-1) -> dict[str, float]:
+            return {"base_ndcg@10": 0.9, "ndcg@10": 0.1 * epoch}
+
+    monkeypatch.chdir(tmp_path)
+    model = reranker_bert_tiny_model
+    examples = [InputExample(texts=[f"query {idx}", f"passage {idx}"], label=float(idx % 2)) for idx in range(8)]
+    output_path = tmp_path / "output"
+    model.fit(
+        train_dataloader=DataLoader(examples, batch_size=4),
+        evaluator=RerankingEvaluator(),
+        epochs=2,
+        warmup_steps=0,
+        output_path=str(output_path),
+        show_progress_bar=False,
+    )
+
+    # The score improves every epoch, so the saved model is the one after the last epoch
+    saved_model = CrossEncoder(str(output_path), device="cpu")
+    assert torch.equal(saved_model.model.classifier.weight, model.model.classifier.weight.cpu())
+
+
 @pytest.mark.parametrize("dict_scores", [False, True], ids=["float", "dict"])
 def test_old_fit_callback_receives_primary_score(
     reranker_bert_tiny_model: CrossEncoder, tmp_path: Path, dict_scores: bool
