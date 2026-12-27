@@ -1638,7 +1638,7 @@ def test_trainer_preserves_explicit_optimizer_params(
     optimizer_kwargs = {"lr": 0.01, "params": [loss.classifier.weight]}
     trainer = SentenceTransformerTrainer(
         model=model,
-        loss=loss,
+        loss={"train": loss},
         args=SentenceTransformerTrainingArguments(output_dir=str(tmp_path), report_to="none"),
         optimizer_cls_and_kwargs=(torch.optim.SGD, optimizer_kwargs),
     )
@@ -1646,6 +1646,26 @@ def test_trainer_preserves_explicit_optimizer_params(
     optimizer = trainer.create_optimizer()
     assert {p for group in optimizer.param_groups for p in group["params"]} == {loss.classifier.weight}
     assert optimizer_kwargs["params"] == [loss.classifier.weight]
+
+
+def test_trainer_custom_optimizer_multitask_loss_names(
+    word_embeddings_model: SentenceTransformer, tmp_path: Path
+) -> None:
+    model = word_embeddings_model
+    losses = {name: SoftmaxLoss(model, model.get_embedding_dimension(), num_labels=2) for name in ("train", "sts.v1")}
+    trainer = SentenceTransformerTrainer(
+        model=model,
+        loss=losses,
+        args=SentenceTransformerTrainingArguments(
+            output_dir=str(tmp_path), learning_rate_mapping={r"^sts\.v1\.classifier\.": 1e-4}, report_to="none"
+        ),
+        optimizer_cls_and_kwargs=(torch.optim.SGD, {"lr": 0.01}),
+    )
+
+    optimizer = trainer.create_optimizer()
+    rates = {p: group["lr"] for group in optimizer.param_groups for p in group["params"]}
+    assert rates[losses["train"].classifier.weight] == 0.01
+    assert rates[losses["sts.v1"].classifier.weight] == 1e-4
 
 
 @pytest.mark.parametrize("optimizer_cls_and_kwargs", [None, (torch.optim.SGD, {"lr": 0.01})])

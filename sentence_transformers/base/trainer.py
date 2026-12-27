@@ -1304,15 +1304,8 @@ class BaseTrainer(Trainer, ABC):
         This method requires `transformers` >= 4.43.0.
         """
 
-        if isinstance(self.loss, dict):
-            loss_model = nn.Sequential(OrderedDict(self.loss))
-        else:
-            loss_model = self.loss
-
         parameter_keys = {"params", "model", "optimizer_dict"}
-        if self.optimizer_cls_and_kwargs is None:
-            optimizer_cls, optimizer_kwargs = super().get_optimizer_cls_and_kwargs(args, loss_model)
-        else:
+        if self.optimizer_cls_and_kwargs is not None:
             optimizer_cls, optimizer_kwargs = self.optimizer_cls_and_kwargs
             optimizer_kwargs = optimizer_kwargs.copy()
             # Optimizer factories and explicit parameter groups handle parameter selection themselves.
@@ -1322,6 +1315,20 @@ class BaseTrainer(Trainer, ABC):
                 or not parameter_keys.isdisjoint(optimizer_kwargs)
             ):
                 return optimizer_cls, optimizer_kwargs
+
+        dataset_names = None
+        if isinstance(self.loss, dict):
+            try:
+                loss_model = nn.Sequential(OrderedDict(self.loss))
+            except KeyError:
+                # Dataset keys such as "train" and "sts.v1" are not valid PyTorch module names.
+                loss_model = nn.ModuleList(self.loss.values())
+                dataset_names = tuple(self.loss)
+        else:
+            loss_model = self.loss
+
+        if self.optimizer_cls_and_kwargs is None:
+            optimizer_cls, optimizer_kwargs = super().get_optimizer_cls_and_kwargs(args, loss_model)
 
         # Include trainable loss parameters unless the optimizer already specifies its own groups.
         decay_parameters = self.get_decay_parameter_names(loss_model)
@@ -1347,10 +1354,15 @@ class BaseTrainer(Trainer, ABC):
             optimizer_param_keys = set(optimizer_kwargs.keys()) & parameter_keys
             optimizer_param_key = optimizer_param_keys.pop() if optimizer_param_keys else "optimizer_dict"
 
-            # Get parameters that match the pattern
-            matching_params = {
-                n: p for n, p in loss_model.named_parameters() if p.requires_grad and re.search(parameter_pattern, n)
-            }
+            # Match the original dataset names even when the losses have numeric module names.
+            matching_params = {}
+            for name, param in loss_model.named_parameters():
+                match_name = name
+                if dataset_names is not None:
+                    index, _, suffix = name.partition(".")
+                    match_name = f"{dataset_names[int(index)]}.{suffix}"
+                if param.requires_grad and re.search(parameter_pattern, match_name):
+                    matching_params[name] = param
 
             if matching_params:
                 # Remove matching parameters from existing optimizer groups
