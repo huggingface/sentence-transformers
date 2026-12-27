@@ -1064,6 +1064,16 @@ class TestComputeDatasetMetricsStringMediaPath:
 class TestComputeDatasetMetricsColumns:
     """Cover the remaining column-type branches in _compute_column_stats."""
 
+    def test_numpy_formatted_text_matches_plain_text(self, stsb_bert_tiny_model: SentenceTransformer) -> None:
+        # A numpy-formatted dataset returns text columns as arrays, whose truth value is ambiguous.
+        ds = Dataset.from_dict({"text": [f"sentence number {i}" for i in range(10)]})
+        data = stsb_bert_tiny_model.model_card_data
+
+        expected = data.compute_dataset_metrics(ds, {"name": "t"}, _FakeLoss())
+        result = data.compute_dataset_metrics(ds.with_format("numpy"), {"name": "t"}, _FakeLoss())
+
+        assert result["stats"] == expected["stats"]
+
     def test_int_column_stats(self, stsb_bert_tiny_model: SentenceTransformer) -> None:
         model = stsb_bert_tiny_model
         ds = Dataset.from_dict({"label": [0, 1, 0, 1, 0]})
