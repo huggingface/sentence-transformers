@@ -7,7 +7,7 @@ import logging
 import os
 from collections import defaultdict
 from collections.abc import Sequence
-from typing import Any, Literal, NoReturn
+from typing import Any, Literal, NoReturn, TypeGuard
 from urllib.parse import urlparse
 
 import numpy as np
@@ -109,7 +109,7 @@ def is_message_dict(value: Any) -> TypeIs[MessageDict]:
     return isinstance(value, dict) and "role" in value and "content" in value
 
 
-def _is_non_text_pair(sample: Any) -> bool:
+def _is_non_text_pair(sample: Any) -> TypeGuard[PairInput]:
     """Check if a sample is a non-text pair (2-element tuple/list with at least one non-string element).
 
     Text pairs ``(str, str)`` are handled natively by tokenizers and detected as ``"text"`` modality
@@ -378,6 +378,15 @@ class InputFormatter:
             # For text pairs we're fine letting them be classified as "text" modality and handled by tokenizers,
             # but non-text pairs require special handling to convert to messages with query/document roles.
             if _is_non_text_pair(item):
+                # Text-only rerankers can tokenize wrapped strings directly. Keep explicit modality
+                # hints for chat templates, where e.g. a URL wrapped as text must stay text.
+                if self.supported_modalities == ["text"]:
+                    pair = tuple(
+                        part.get("text", part) if isinstance(part, dict) and len(part) == 1 else part for part in item
+                    )
+                    if self.is_text_pair(pair):
+                        typed_inputs.append(("text", pair))
+                        continue
                 typed_inputs.append(("pair", item))
                 continue
 

@@ -1463,6 +1463,21 @@ class TestParseInputsPairs:
         assert "text" in inputs
         assert len(inputs["text"]) == 2
 
+    def test_wrapped_text_pairs_use_native_tokenization(self):
+        fmt = InputFormatter(model_type="bert", supported_modalities=["text"])
+        modality, inputs, _ = fmt.parse_inputs(
+            [("q", "a"), ("q", {"text": "b"}), [{"text": "q"}, "c"], ({"text": "q"}, {"text": "d"})]
+        )
+        assert modality == "text"
+        assert inputs["text"] == [("q", "a"), ("q", "b"), ("q", "c"), ("q", "d")]
+
+    def test_explicit_text_in_multimodal_pair_stays_text(self):
+        fmt = InputFormatter(model_type="test", supported_modalities=["text", "image", "message"])
+        url = "https://example.com/photo.jpg"
+        modality, inputs, _ = fmt.parse_inputs([("query", {"text": url})])
+        assert modality == "message"
+        assert inputs["message"][0][1]["content"] == [{"type": "text", "text": url}]
+
     def test_non_text_pairs_become_message(self):
         """Non-text pairs should be converted to message format."""
         fmt = InputFormatter(model_type="test", message_format="structured")
