@@ -19,7 +19,7 @@ from torch import Tensor
 
 from sentence_transformers import CrossEncoder
 from sentence_transformers.sentence_transformer.model import SentenceTransformer
-from sentence_transformers.sentence_transformer.modules import StaticEmbedding
+from sentence_transformers.sentence_transformer.modules import BoW, StaticEmbedding
 from sentence_transformers.util import cos_sim, mine_hard_negatives, pairwise_cos_sim
 
 pytest.importorskip("datasets", exc_type=ModuleNotFoundError)
@@ -1021,6 +1021,29 @@ def test_non_faiss_batched_search_matches_single_batch(
                 assert batched_scores == pytest.approx(single_scores, rel=1e-6, abs=1e-7)
         else:
             assert batched[column] == single[column]
+
+
+def test_cache_separates_normalized_embeddings(tmp_path: Path) -> None:
+    model = SentenceTransformer(modules=[BoW(["red", "blue"])], similarity_fn_name="cosine", device="cpu")
+    dataset = Dataset.from_dict({"query": ["red red"], "positive": ["red red red"]})
+
+    def mine() -> dict:
+        return mine_hard_negatives(
+            dataset,
+            model,
+            corpus=["red red blue", "red unknown"],
+            num_negatives=1,
+            output_scores=True,
+            cache_folder=str(tmp_path),
+            verbose=False,
+        )[0]
+
+    # Earlier releases cached normalized embeddings for every similarity function.
+    assert mine()["negative"] == "red unknown"
+    model.similarity_fn_name = "dot"
+    result = mine()
+    assert result["negative"] == "red red blue"
+    assert result["scores"] == pytest.approx([6.0, 4.0])
 
 
 def test_cache(dataset: Dataset, static_retrieval_mrl_en_v1_model: SentenceTransformer, tmp_path: Path) -> None:

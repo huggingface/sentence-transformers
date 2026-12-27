@@ -253,6 +253,7 @@ def mine_hard_negatives(
             and on subsequent calls will load from these files if they exist to avoid recomputation. The hashes are
             computed based on the model name, the query/corpus prompts, and the queries/corpus, so changing the prompt
             arguments invalidates the cache rather than silently returning embeddings from a different prompt.
+            Non-cosine models use a separate ``_unnormalized.npy`` suffix to avoid reusing normalized embeddings.
             Defaults to None.
         as_triplets (bool, optional): Deprecated. Use `output_format` instead. Defaults to None.
         margin (float, optional): Deprecated. Use `absolute_margin` or `relative_margin` instead. Defaults to None.
@@ -461,6 +462,7 @@ def mine_hard_negatives(
     corpus_embeddings = None
     query_embeddings = None
 
+    normalize_embeddings = model.similarity_fn_name == "cosine"
     if cache_folder:
         os.makedirs(cache_folder, exist_ok=True)
 
@@ -474,8 +476,10 @@ def mine_hard_negatives(
             usedforsecurity=False,
         ).hexdigest()
 
-        query_cache_file = os.path.join(cache_folder, f"query_embeddings_{query_hash}.npy")
-        corpus_cache_file = os.path.join(cache_folder, f"corpus_embeddings_{corpus_hash}.npy")
+        # Older releases normalized embeddings for every similarity function.
+        suffix = "" if normalize_embeddings else "_unnormalized"
+        query_cache_file = os.path.join(cache_folder, f"query_embeddings_{query_hash}{suffix}.npy")
+        corpus_cache_file = os.path.join(cache_folder, f"corpus_embeddings_{corpus_hash}{suffix}.npy")
 
         if os.path.exists(query_cache_file):
             query_embeddings = np.load(query_cache_file)
@@ -489,7 +493,6 @@ def mine_hard_negatives(
 
     # Embed the corpus and the queries
     if corpus_embeddings is None or query_embeddings is None:
-        normalize_embeddings = model.similarity_fn_name == "cosine"
         if use_multi_process:
             pool = model.start_multi_process_pool(
                 target_devices=None if isinstance(use_multi_process, bool) else use_multi_process
