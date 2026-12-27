@@ -277,7 +277,9 @@ class InformationRetrievalEvaluator(BaseEvaluator):
             self._corpus_id_ranks[torch.tensor(order, dtype=torch.long)] = torch.arange(len(self.corpus_ids))
         return self._corpus_id_ranks
 
-    def _select_top_k(self, scores: Tensor, k: int, corpus_start_idx: int) -> tuple[Tensor, Tensor]:
+    def _select_top_k(
+        self, scores: Tensor, k: int, corpus_start_idx: int = 0, *, candidate_indices: Tensor | None = None
+    ) -> tuple[Tensor, Tensor]:
         """Select up to k hits per query, breaking ties at the cutoff by ascending corpus ID."""
         # The extra candidate reveals whether torch.topk split a tie at the cutoff.
         values, indices = scores.topk(min(k + 1, scores.size(1)), dim=1)
@@ -289,7 +291,11 @@ class InformationRetrievalEvaluator(BaseEvaluator):
         if len(tied_rows):
             tied_scores = scores if len(tied_rows) == len(scores) else scores[tied_rows]
             thresholds = values[tied_rows, -1:]
-            ranks = self.get_corpus_id_ranks()[corpus_start_idx : corpus_start_idx + scores.size(1)].to(scores.device)
+            ranks = self.get_corpus_id_ranks()
+            if candidate_indices is None:
+                ranks = ranks[corpus_start_idx : corpus_start_idx + scores.size(1)].to(scores.device)
+            else:
+                ranks = ranks[candidate_indices[tied_rows]]
 
             # Keep all hits above the cutoff, then fill the remaining slots by corpus ID.
             keys = torch.where(tied_scores <= thresholds, ranks, -1)
@@ -326,9 +332,7 @@ class InformationRetrievalEvaluator(BaseEvaluator):
             prompt=self.query_prompt,
         )
 
-        queries_result_list = {}
-        for name in self.score_functions:
-            queries_result_list[name] = [[] for _ in range(len(query_embeddings))]
+        best_hits = {}
 
         # Iterate over chunks of the corpus
         for corpus_start_idx in trange(
@@ -356,25 +360,23 @@ class InformationRetrievalEvaluator(BaseEvaluator):
                 values, indices = self._select_top_k(pair_scores, max_k, corpus_start_idx)
                 del pair_scores
 
-                for query_hits, scores, sub_corpus_ids in zip(
-                    queries_result_list[name], values.tolist(), indices.tolist(), strict=True
-                ):
-                    for sub_corpus_id, score in zip(sub_corpus_ids, scores):
-                        corpus_id = self.corpus_ids[corpus_start_idx + sub_corpus_id]
-                        # NOTE: TREC/BEIR/MTEB skips cases where the corpus_id is the same as the query_id, e.g.:
-                        # if corpus_id == self.queries_ids[query_itr]:
-                        #     continue
-                        # This is not done here, as this might be unexpected behaviour if the user just uses
-                        # sets of integers from 0 as query_ids and corpus_ids.
-                        query_hits.append((score, corpus_id))
-                    query_hits.sort(key=lambda x: (-x[0], x[1]))
-                    del query_hits[max_k:]
+                # Merge only the best k hits per chunk on CPU, without retaining the score graph or GPU buffers.
+                values, indices = values.detach().cpu(), indices.cpu() + corpus_start_idx
+                if name in best_hits:
+                    previous_values, previous_indices = best_hits[name]
+                    candidates = torch.cat((previous_indices, indices), dim=1)
+                    values, selected = self._select_top_k(
+                        torch.cat((previous_values, values), dim=1), max_k, candidate_indices=candidates
+                    )
+                    indices = candidates.gather(1, selected)
+                best_hits[name] = values, indices
 
-        for name in queries_result_list:
-            for query_itr in range(len(queries_result_list[name])):
-                for doc_itr in range(len(queries_result_list[name][query_itr])):
-                    score, corpus_id = queries_result_list[name][query_itr][doc_itr]
-                    queries_result_list[name][query_itr][doc_itr] = {"corpus_id": corpus_id, "score": score}
+        queries_result_list = {name: [[] for _ in range(len(query_embeddings))] for name in self.score_functions}
+        for name, (values, indices) in best_hits.items():
+            for hits, scores, ids in zip(queries_result_list[name], values.tolist(), indices.tolist(), strict=True):
+                # Keep same-ID hits: queries and corpus may use independent integer IDs starting at zero.
+                hits.extend({"corpus_id": self.corpus_ids[i], "score": score} for i, score in zip(ids, scores))
+                hits.sort(key=lambda hit: (-hit["score"], hit["corpus_id"]))
 
         if self.write_predictions and output_path is not None:
             os.makedirs(output_path, exist_ok=True)

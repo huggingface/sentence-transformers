@@ -316,7 +316,7 @@ def test_export_predictions_with_in_memory_media(mock_model, tmp_path: Path):
     assert queries["mixed"]["image"] is image
 
 
-@pytest.mark.parametrize("corpus_chunk_size", [1, 2, 3, 4, 6])
+@pytest.mark.parametrize("corpus_chunk_size", [1, 2, 3, 4, 5, 6])
 def test_ranking_follows_score_then_corpus_id(mock_model, tmp_path: Path, corpus_chunk_size: int):
     corpus = {"d5": "car vehicle", "d3": "car", "d1": "car", "d0": "pokemon", "d4": "fruit vegetable", "d2": "fruit"}
     queries = {"q0": "car", "q1": "pokemon", "q2": "fruit", "q3": "car vehicle"}
