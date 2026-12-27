@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import math
 import os
 import tempfile
 from contextlib import nullcontext
@@ -500,6 +501,34 @@ def test_old_fit_callback_receives_primary_score(
     assert callback_results == [("1.0", 0, 1), ("2.0", 0, 2), ("-1.0", 0, -1)]
     assert model.best_score == 2.0
     assert (output_path / "modules.json").exists()
+
+
+@pytest.mark.parametrize("num_examples", [8, 10, 3], ids=["full_batches", "partial_last_batch", "only_partial_batch"])
+def test_fit_scheduler_covers_every_step(
+    reranker_bert_tiny_model: CrossEncoder, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, num_examples: int
+) -> None:
+    """The learning rate schedule of CrossEncoder.fit() also covers the last, partial batch of each epoch."""
+    monkeypatch.chdir(tmp_path)
+    learning_rates = []
+
+    class RecordingAdamW(torch.optim.AdamW):
+        def step(self, *args, **kwargs):
+            learning_rates.append(self.param_groups[0]["lr"])
+            return super().step(*args, **kwargs)
+
+    examples = [
+        InputExample(texts=[f"query {idx}", f"passage {idx}"], label=float(idx % 2)) for idx in range(num_examples)
+    ]
+    reranker_bert_tiny_model.fit(
+        train_dataloader=DataLoader(examples, batch_size=4),
+        epochs=2,
+        warmup_steps=0,
+        optimizer_class=RecordingAdamW,
+        show_progress_bar=False,
+    )
+
+    assert len(learning_rates) == 2 * math.ceil(num_examples / 4)
+    assert all(learning_rate > 0 for learning_rate in learning_rates)
 
 
 @pytest.mark.parametrize("model_fixture", ["reranker_bert_tiny_model", "multiclass_bert_tiny_model"])

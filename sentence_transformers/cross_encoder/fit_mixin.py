@@ -8,6 +8,7 @@ Maintenance is limited to compatibility and security fixes. New features are out
 from __future__ import annotations
 
 import logging
+import math
 import os
 from collections.abc import Callable
 from pathlib import Path
@@ -333,7 +334,8 @@ class FitMixin:
 
         optimizer = optimizer_class(optimizer_grouped_parameters, **optimizer_params)
         if isinstance(scheduler, str):
-            steps_per_epoch = len(train_dataset) // batch_size
+            # Round up, as the last batch of an epoch is also trained on when it is not full
+            steps_per_epoch = math.ceil(len(train_dataset) / batch_size)
             num_train_steps = int(steps_per_epoch * epochs)
             scheduler_obj = SentenceTransformer._get_scheduler(
                 optimizer, scheduler=scheduler, warmup_steps=warmup_steps, t_total=num_train_steps

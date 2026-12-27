@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import logging
+import math
 import os
 import shutil
 from collections.abc import Callable, Iterable
@@ -346,7 +347,10 @@ class FitMixin:
         )
 
         if steps_per_epoch is None or steps_per_epoch == 0:
-            steps_per_epoch = min([len(train_dataset) // batch_size for train_dataset in train_dataset_dict.values()])
+            # Round up, as the last batch of an epoch is also trained on when it is not full
+            steps_per_epoch = min(
+                [math.ceil(len(train_dataset) / batch_size) for train_dataset in train_dataset_dict.values()]
+            )
         num_train_steps = max_steps if max_steps > 0 else int(steps_per_epoch * epochs) * len(loss_fns)
 
         # Prepare optimizer & scheduler

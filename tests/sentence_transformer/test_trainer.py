@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import math
 import os
 import re
 import runpy
@@ -1474,9 +1475,10 @@ def test_training_updates_loss_weights(stsb_bert_tiny_model, tmp_path, monkeypat
     assert all(parameter.grad is None for parameter in loss.parameters())
 
 
+@pytest.mark.parametrize("num_examples", [16, 18], ids=["full_batches", "partial_last_batch"])
 @pytest.mark.parametrize("num_objectives", [1, 2])
 def test_fit_scheduler_covers_every_objective_step(
-    stsb_bert_tiny_model, tmp_path, monkeypatch, num_objectives: int
+    stsb_bert_tiny_model, tmp_path, monkeypatch, num_objectives: int, num_examples: int
 ) -> None:
     monkeypatch.chdir(tmp_path)
     model = stsb_bert_tiny_model
@@ -1491,7 +1493,7 @@ def test_fit_scheduler_covers_every_objective_step(
     for objective in range(num_objectives):
         examples = [
             InputExample(texts=[f"This is sentence {idx} {objective}", f"This is another sentence {idx}"], label=0.5)
-            for idx in range(16)
+            for idx in range(num_examples)
         ]
         train_objectives.append((DataLoader(examples, batch_size=4), CosineSimilarityLoss(model)))
 
@@ -1503,7 +1505,7 @@ def test_fit_scheduler_covers_every_objective_step(
         show_progress_bar=False,
     )
 
-    assert len(learning_rates) == 4 * num_objectives
+    assert len(learning_rates) == math.ceil(num_examples / 4) * num_objectives
     # The first step sits at the start of the warmup, so only that one may have a zero learning rate
     assert all(learning_rate > 0 for learning_rate in learning_rates[1:])
 
