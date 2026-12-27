@@ -225,8 +225,8 @@ class PListMLELoss(nn.Module):
             return torch.tensor(0.0, device=self.model.device, requires_grad=True)
 
         if not self.respect_input_order:
-            # Sort by labels in descending order if not respecting input order.
-            sorted_labels, indices = labels_matrix.sort(descending=True, dim=1)
+            # Keep tied documents in input order regardless of padding.
+            _, indices = labels_matrix.sort(descending=True, dim=1, stable=True)
             sorted_logits = torch.gather(logits_matrix, 1, indices)
             sorted_mask = torch.gather(mask, 1, indices)
         else:
