@@ -195,7 +195,8 @@ def semantic_search(
     Returns:
         List[List[Dict[str, Union[int, float]]]]: A list with one entry for each query. Each entry is a list of dictionaries with the keys 'corpus_id' and 'score', sorted by decreasing cosine similarity scores.
     """
-
+    if top_k < 0:
+        raise ValueError(f"top_k must be a non-negative integer, but got {top_k}.")
     query_embeddings = _convert_to_tensor(query_embeddings)
     corpus_embeddings = _convert_to_tensor(corpus_embeddings)
 

@@ -87,6 +87,17 @@ def test_semantic_search_empty_queries(queries) -> None:
     assert semantic_search(queries, torch.ones(2, 16)) == []
 
 
+def test_semantic_search_zero_top_k() -> None:
+    results = semantic_search(torch.ones(2, 16), torch.ones(3, 16), top_k=0)
+    assert results == [[], []]
+
+
+@pytest.mark.parametrize("top_k", [-1, -5])
+def test_semantic_search_negative_top_k(top_k: int) -> None:
+    with pytest.raises(ValueError, match="top_k must be a non-negative integer"):
+        semantic_search(torch.ones(2, 16), torch.ones(3, 16), top_k=top_k)
+
+
 @pytest.mark.parametrize("corpus_chunk_size", [1, 7, 1000])
 @pytest.mark.parametrize("query_chunk_size", [1, 4, 100])
 @pytest.mark.parametrize("dtype", [torch.float32, torch.float16])
