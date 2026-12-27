@@ -467,19 +467,20 @@ def test_fit_saves_best_model_and_calls_callback_after_each_epoch(
     assert (output_path / "modules.json").exists()
 
 
+@pytest.mark.parametrize("name", ["", "dev"], ids=["unnamed", "named"])
 def test_fit_saves_best_model_by_exact_primary_metric(
-    reranker_bert_tiny_model: CrossEncoder, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    name: str, reranker_bert_tiny_model: CrossEncoder, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A metric that merely ends with the primary metric does not decide which model CrossEncoder.fit() saves."""
 
     class RerankingEvaluator(BaseEvaluator):
-        # Same metric names as an unnamed CrossEncoderRerankingEvaluator whose samples contain "documents"
+        # Same metric names as a CrossEncoderRerankingEvaluator whose samples contain "documents"
         def __init__(self) -> None:
             super().__init__()
             self.primary_metric = "ndcg@10"
 
         def __call__(self, model, output_path=None, epoch=-1, steps=-1) -> dict[str, float]:
-            return {"base_ndcg@10": 0.9, "ndcg@10": 0.1 * epoch}
+            return self.prefix_name_to_metrics({"base_ndcg@10": 0.9, "ndcg@10": 0.1 * epoch}, name)
 
     monkeypatch.chdir(tmp_path)
     model = reranker_bert_tiny_model

@@ -76,12 +76,13 @@ class SaveModelCallback(TrainerCallback):
             metric_key = getattr(self.evaluator, "primary_metric", None) or "evaluator"
             # Prefer the exact key, as e.g. the "eval_base_ndcg@10" baseline also ends with "ndcg@10"
             if f"eval_{metric_key}" in metrics:
-                metric_key = f"eval_{metric_key}"
-            for key, value in metrics.items():
-                if key.endswith(metric_key):
-                    if self.best_metric is None or self.is_better(value):
-                        self.best_metric = value
-                        model.save(self.output_dir)
+                values = [metrics[f"eval_{metric_key}"]]
+            else:
+                values = [value for key, value in metrics.items() if key.endswith(metric_key)]
+            for value in values:
+                if self.best_metric is None or self.is_better(value):
+                    self.best_metric = value
+                    model.save(self.output_dir)
 
 
 class EvaluatorCallback(TrainerCallback):
