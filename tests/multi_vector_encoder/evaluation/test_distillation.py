@@ -275,6 +275,16 @@ def test_distillation_evaluator_rejects_non_positive_temperature() -> None:
         MultiVectorDistillationEvaluator(queries=["q"], documents=["d"], scores=[1.0], student_temperature=-1.0)
 
 
+def test_distillation_evaluator_rejects_empty_queries() -> None:
+    with pytest.raises(ValueError, match="at least one query"):
+        MultiVectorDistillationEvaluator(queries=[], documents=[], scores=[])
+
+
+def test_distillation_evaluator_rejects_empty_candidate_lists() -> None:
+    with pytest.raises(ValueError, match="at least one candidate"):
+        MultiVectorDistillationEvaluator(queries=["q1", "q2"], documents=[[], []], scores=[[], []])
+
+
 def test_distillation_evaluator_rejects_mismatched_nested_shapes() -> None:
     # Ragged candidate lists are rejected up front instead of failing deep inside encode.
     with pytest.raises(ValueError, match="same length"):

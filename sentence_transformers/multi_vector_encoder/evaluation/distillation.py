@@ -61,8 +61,8 @@ class MultiVectorDistillationEvaluator(BaseEvaluator):
     The Spearman score is generally a more interpretable mid-training signal than raw KL.
 
     Args:
-        queries: List of query texts.
-        documents: One document per query, or a list of N candidate documents per query (N constant
+        queries: Non-empty list of query texts.
+        documents: One document per query, or a list of N candidate documents per query (N positive and constant
             across queries). Must have the same length as ``queries``.
         scores: Teacher scores: 1-D (one per pair) for flat documents, 2-D ``(num_queries, N)`` for
             candidate sets.
@@ -139,10 +139,12 @@ class MultiVectorDistillationEvaluator(BaseEvaluator):
                 f"queries ({len(queries)}), documents ({len(documents)}), and scores ({len(scores)}) "
                 f"must all have the same length."
             )
+        if len(queries) == 0:
+            raise ValueError("MultiVectorDistillationEvaluator needs at least one query.")
         self.queries = _to_list(queries)
         documents = _to_list(documents)
         # A conversation is a list of message dicts, so it is one document, not a candidate list.
-        first = documents[0] if documents else None
+        first = documents[0]
         self.nested_documents = isinstance(first, (list, tuple)) and not (first and is_message_dict(first[0]))
         # Flat per-query documents, or per-query candidate lists when nested_documents is set.
         self.documents: list[Any]
@@ -150,6 +152,8 @@ class MultiVectorDistillationEvaluator(BaseEvaluator):
             n_ways = len(documents[0])
             if any(len(row) != n_ways for row in documents):
                 raise ValueError("All per-query candidate lists in documents must have the same length.")
+            if n_ways == 0:
+                raise ValueError("Each query needs at least one candidate document.")
             self.documents = [list(row) for row in documents]
             self.scores = torch.as_tensor(scores, dtype=torch.float32).detach().cpu()
             if self.scores.ndim != 2 or self.scores.shape[1] != n_ways:
