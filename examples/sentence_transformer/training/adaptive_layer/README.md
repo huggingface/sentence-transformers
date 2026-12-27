@@ -1,10 +1,10 @@
 # Adaptive Layers
 
-Embedding models are often encoder models with numerous layers, such as 12 (e.g. [sentence-transformers/all-mpnet-base-v2](https://huggingface.co/sentence-transformers/all-mpnet-base-v2)) or 6 (e.g. [sentence-transformers/all-MiniLM-L6-v2](https://huggingface.co/sentence-transformers/all-MiniLM-L6-v2)). To get embeddings, every single one of these layers must be traversed. The [2D Matryoshka Sentence Embeddings](https://huggingface.co/papers/2402.14776) (2DMSE) preprint revisits this concept by proposing an approach to train embedding models that will perform well when only using a selection of all layers. This results in faster inference speeds at relatively low performance costs.
+Embedding models are often encoder models with numerous layers, such as 12 (e.g. [sentence-transformers/all-mpnet-base-v2](https://huggingface.co/sentence-transformers/all-mpnet-base-v2)) or 6 (e.g. [sentence-transformers/all-MiniLM-L6-v2](https://huggingface.co/sentence-transformers/all-MiniLM-L6-v2)). To get embeddings, every single one of these layers must be traversed. The [2D Matryoshka Sentence Embeddings](https://arxiv.org/html/2402.14776v1) (2DMSE) preprint revisits this concept by proposing an approach to train embedding models that will perform well when only using a selection of all layers. This results in faster inference speeds at relatively low performance costs.
 
 ```{eval-rst}
 .. note::
-   The 2DMSE preprint was later updated and renamed to `ESE: Espresso Sentence Embeddings <https://huggingface.co/papers/2402.14776>`_. The Sentence Transformers implementation of Adaptive Layers and Matryoshka2d (Adaptive Layer + Matryoshka Embeddings) are based on the initial preprint, and we accept contributions that implement the updated ESE paper.
+   The second version of the 2DMSE preprint was titled `ESE: Espresso Sentence Embeddings <https://arxiv.org/abs/2402.14776v2>`_. ``AdaptiveLayerLoss`` and ``Matryoshka2dLoss`` are based on the original preprint. By default, both weight the base loss equally across sampled prior layers (``layer_weighting="uniform"``). Setting ``layer_weighting="log"`` gives earlier layers more weight, as in ESE. Neither loss uses ESE's PCA-based compression during training.
 ```
 
 ## Use Cases
@@ -47,7 +47,7 @@ loss = AdaptiveLayerLoss(model=model, loss=base_loss)
 
 Note that training with `AdaptiveLayerLoss` is not notably slower than without using it.
 
-Additionally, this can be combined with the `MatryoshkaLoss` such that the resulting model can be reduced both in the number of layers, but also in the size of the output dimensions. See also the [Matryoshka Embeddings](../matryoshka/README.md) for more information on reducing output dimensions. In Sentence Transformers, the combination of these two losses is called `Matryoshka2dLoss`, and a shorthand is provided for simpler training.
+`Matryoshka2dLoss` combines `AdaptiveLayerLoss` for training at different layer depths with `MatryoshkaLoss` for training at different embedding sizes. For each selected size `d`, `MatryoshkaLoss` takes the first `d` dimensions of each embedding and normalizes the resulting vector before applying the loss. See [Matryoshka Embeddings](../matryoshka/README.md) for more on [Matryoshka Representation Learning](https://arxiv.org/abs/2205.13147).
 
 ```python
 from sentence_transformers import SentenceTransformer
