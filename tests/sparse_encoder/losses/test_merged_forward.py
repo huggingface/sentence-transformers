@@ -12,11 +12,14 @@ from collections.abc import Sequence
 
 import pytest
 import torch
+from tokenizers import Tokenizer, models, pre_tokenizers, trainers
 from torch import Tensor
+from transformers import PreTrainedTokenizerFast
 
 from sentence_transformers import SparseEncoder
 from sentence_transformers.base.losses.merged_forward import column_merging_disabled, merge_feature_batches
 from sentence_transformers.sparse_encoder.losses import SparseMultipleNegativesRankingLoss, SpladeLoss
+from sentence_transformers.sparse_encoder.modules import SparseStaticEmbedding
 
 _QUERIES = ["What is the weather like today?", "How does he get to work?"]
 _DOCUMENTS = ["The weather is lovely and sunny today.", "He drives his car to the office every morning."]
@@ -60,6 +63,30 @@ def test_splade_loss_merged_forward_matches_per_column(splade_bert_tiny_model: S
     assert set(merged_values) == set(separate_values)
     for key, merged_value in merged_values.items():
         assert merged_value.item() == pytest.approx(separate_values[key].item(), rel=1e-4, abs=1e-6), key
+
+
+def test_sparse_static_embedding_preserves_token_zero_in_merged_documents() -> None:
+    """Merging the shorter positive with a longer negative pads input_ids with zero, a real word here."""
+    columns = [["solar"], ["solar panel"], ["wind power plant"]]
+    backend = Tokenizer(models.WordLevel(unk_token="[UNK]"))
+    backend.pre_tokenizer = pre_tokenizers.Whitespace()
+    backend.train_from_iterator(columns, trainers.WordLevelTrainer(show_progress=False))
+    tokenizer = PreTrainedTokenizerFast(
+        tokenizer_object=backend, pad_token="[PAD]", unk_token="[UNK]", model_max_length=32
+    )
+    assert tokenizer.convert_tokens_to_ids("solar") == 0
+    assert tokenizer.pad_token_id != 0
+
+    model = SparseEncoder(modules=[SparseStaticEmbedding(tokenizer)], device="cpu")
+    loss = _build_loss(model)
+    merged = loss(_columns(model, columns), None)
+    with column_merging_disabled():
+        separate = loss(_columns(model, columns), None)
+
+    torch.testing.assert_close(merged, separate)
+    merged_grad = torch.autograd.grad(sum(merged.values()), model[0].weight)[0]
+    separate_grad = torch.autograd.grad(sum(separate.values()), model[0].weight)[0]
+    torch.testing.assert_close(merged_grad, separate_grad)
 
 
 def test_splade_loss_document_only_mode_merges_every_column(
