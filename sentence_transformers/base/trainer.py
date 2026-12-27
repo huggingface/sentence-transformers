@@ -1331,7 +1331,16 @@ class BaseTrainer(Trainer, ABC):
             optimizer_cls, optimizer_kwargs = super().get_optimizer_cls_and_kwargs(args, loss_model)
 
         # Include trainable loss parameters unless the optimizer already specifies its own groups.
-        decay_parameters = self.get_decay_parameter_names(loss_model)
+        if isinstance(self.loss, dict):
+            # A dataset name like "debiasing" must not exclude all its weights from decay.
+            decay_parameters = {
+                f"{name}.{param}"
+                for name, loss in loss_model.named_children()
+                for param in self.get_decay_parameter_names(loss)
+            }
+        else:
+            decay_parameters = self.get_decay_parameter_names(loss_model)
+
         if parameter_keys.isdisjoint(optimizer_kwargs):
             optimizer_kwargs["optimizer_dict"] = [
                 {

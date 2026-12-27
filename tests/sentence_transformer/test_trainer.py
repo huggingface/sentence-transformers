@@ -1648,24 +1648,33 @@ def test_trainer_preserves_explicit_optimizer_params(
     assert optimizer_kwargs["params"] == [loss.classifier.weight]
 
 
-def test_trainer_custom_optimizer_multitask_loss_names(
-    word_embeddings_model: SentenceTransformer, tmp_path: Path
+@pytest.mark.parametrize("optimizer_cls_and_kwargs", [None, (torch.optim.SGD, {"lr": 0.01})])
+@pytest.mark.parametrize(("first", "second"), [("train", "sts.v1"), ("debiasing", "sts")])
+def test_trainer_multitask_optimizer_groups(
+    word_embeddings_model: SentenceTransformer, tmp_path: Path, first: str, second: str, optimizer_cls_and_kwargs
 ) -> None:
-    model = word_embeddings_model
-    losses = {name: SoftmaxLoss(model, model.get_embedding_dimension(), num_labels=2) for name in ("train", "sts.v1")}
+    model = word_embeddings_model.requires_grad_(True)
+    losses = {name: SoftmaxLoss(model, model.get_embedding_dimension(), num_labels=2) for name in (first, second)}
     trainer = SentenceTransformerTrainer(
         model=model,
         loss=losses,
         args=SentenceTransformerTrainingArguments(
-            output_dir=str(tmp_path), learning_rate_mapping={r"^sts\.v1\.classifier\.": 1e-4}, report_to="none"
+            output_dir=str(tmp_path),
+            learning_rate=0.01,
+            weight_decay=0.05,
+            learning_rate_mapping={rf"^{re.escape(second)}\.classifier\.": 1e-4},
+            report_to="none",
         ),
-        optimizer_cls_and_kwargs=(torch.optim.SGD, {"lr": 0.01}),
+        optimizer_cls_and_kwargs=optimizer_cls_and_kwargs,
     )
 
     optimizer = trainer.create_optimizer()
-    rates = {p: group["lr"] for group in optimizer.param_groups for p in group["params"]}
-    assert rates[losses["train"].classifier.weight] == 0.01
-    assert rates[losses["sts.v1"].classifier.weight] == 1e-4
+    groups = {p: group for group in optimizer.param_groups for p in group["params"]}
+    assert groups[model[0].emb_layer.weight]["weight_decay"] == 0.05
+    assert groups[losses[first].classifier.weight]["weight_decay"] == 0.05
+    assert groups[losses[first].classifier.bias]["weight_decay"] == 0.0
+    assert groups[losses[first].classifier.weight]["lr"] == 0.01
+    assert groups[losses[second].classifier.weight]["lr"] == 1e-4
 
 
 @pytest.mark.parametrize("optimizer_cls_and_kwargs", [None, (torch.optim.SGD, {"lr": 0.01})])
