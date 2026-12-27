@@ -1587,6 +1587,115 @@ def test_init_truncate_dim_save_load(mve_bert_tiny_model: MultiVectorEncoder, tm
     assert "truncate_dim" not in loaded._get_model_config()
 
 
+def test_init_query_and_document_length_override(mve_bert_tiny_model: MultiVectorEncoder, tmp_path) -> None:
+    original = mve_bert_tiny_model
+    saved_dir = tmp_path / "saved"
+    overridden_dir = tmp_path / "overridden"
+    query = "What is the capital city of the country of France in Europe today and tomorrow"
+    document = (
+        "The city of Paris has served as the capital of France for many centuries, "
+        "and it is well known for the Eiffel Tower, the Louvre museum, and the river Seine "
+        "which flows through the heart of the city."
+    )
+    baseline = MultiVectorEncoder(modules=list(original), device="cpu")
+    baseline[0].query_length = 20
+    baseline[0].document_length = 25
+    baseline[0].query_expansion = None
+    baseline.save_pretrained(str(saved_dir), create_model_card=False)
+
+    # Defaults preserve the checkpoint's saved lengths.
+    loaded_default = MultiVectorEncoder(str(saved_dir), device="cpu", local_files_only=True)
+    assert loaded_default.query_length == 20
+    assert loaded_default.document_length == 25
+
+    # Setting only query_length preserves the saved document_length.
+    loaded_partial = MultiVectorEncoder(str(saved_dir), device="cpu", query_length=7, local_files_only=True)
+    assert loaded_partial.query_length == 7
+    assert loaded_partial.document_length == 25
+
+    # Overriding both lengths takes effect during encode_query and encode_document.
+    loaded = MultiVectorEncoder(str(saved_dir), device="cpu", query_length=5, document_length=9, local_files_only=True)
+    assert loaded.query_length == loaded[0].query_length == 5
+    assert loaded.document_length == loaded[0].document_length == 9
+    assert loaded.encode_query([query])[0].shape[0] == 5
+    assert loaded.encode_document([document])[0].shape[0] == 9
+
+    # Overrides persist via Transformer config without triggering legacy PyLate config keys.
+    loaded.save_pretrained(str(overridden_dir), create_model_card=False)
+    model_config = loaded._get_model_config()
+    assert "query_length" not in model_config
+    assert "document_length" not in model_config
+    reloaded = MultiVectorEncoder(str(overridden_dir), device="cpu", local_files_only=True)
+    assert reloaded.query_length == 5
+    assert reloaded.document_length == 9
+    assert reloaded[0].query_expansion is None
+
+
+def test_query_and_document_length_properties_proxy_and_clear(mve_bert_tiny_model: MultiVectorEncoder) -> None:
+    model = MultiVectorEncoder(modules=list(mve_bert_tiny_model), device="cpu")
+    model[0].query_expansion = None
+    model.query_length = None
+    model.document_length = None
+    query = "What is the capital city of the country of France in Europe today"
+    document = (
+        "The city of Paris has served as the capital of France for many centuries, "
+        "and it is well known for the Eiffel Tower, the Louvre museum, and the river Seine."
+    )
+    untruncated_q = model.encode_query([query])[0].shape[0]
+    untruncated_d = model.encode_document([document])[0].shape[0]
+    assert untruncated_q > 6
+    assert untruncated_d > 10
+
+    model.query_length = 6
+    model.document_length = 10
+    assert model[0].query_length == 6
+    assert model[0].document_length == 10
+    assert model.encode_query([query])[0].shape[0] == 6
+    assert model.encode_document([document])[0].shape[0] == 10
+
+    model.query_length = None
+    model.document_length = None
+    assert model[0].query_length is None
+    assert model[0].document_length is None
+    assert model.encode_query([query])[0].shape[0] == untruncated_q
+    assert model.encode_document([document])[0].shape[0] == untruncated_d
+
+
+def test_query_length_smaller_than_query_expansion_raises(mve_bert_tiny_model: MultiVectorEncoder, tmp_path) -> None:
+    model = MultiVectorEncoder(modules=list(mve_bert_tiny_model), device="cpu")
+    model[0].query_length = None
+    model[0].query_expansion = {"strategy": "fixed", "length": 16}
+    model.save_pretrained(str(tmp_path), create_model_card=False)
+
+    with pytest.raises(ValueError, match="query_length=8"):
+        MultiVectorEncoder(str(tmp_path), device="cpu", query_length=8, local_files_only=True)
+
+    loaded = MultiVectorEncoder(str(tmp_path), device="cpu", local_files_only=True)
+    with pytest.raises(ValueError, match="query_length=8"):
+        loaded.query_length = 8
+    assert loaded.query_length is None
+
+    loaded.query_length = 16
+    assert loaded.query_length == 16
+    loaded.query_length = None
+    assert loaded.query_length is None
+
+
+def test_query_and_document_length_without_transformer_module() -> None:
+    words = WordEmbeddings(
+        WhitespaceTokenizer(["PADDING_TOKEN", "alpha", "beta"], stop_words=[]),
+        torch.tensor([[0.0, 0.0], [1.0, 0.0], [0.0, 1.0]]),
+    )
+    model = MultiVectorEncoder(modules=[words], device="cpu")
+    assert model.query_length is None
+    assert model.document_length is None
+
+    with pytest.raises(AttributeError, match="no Transformer module found"):
+        MultiVectorEncoder(modules=[words], device="cpu", query_length=5)
+    with pytest.raises(AttributeError, match="no Transformer module found"):
+        model.document_length = 9
+
+
 @pytest.mark.parametrize(
     "method,output", [("encode", "tensor"), ("encode_query", "numpy"), ("encode_document", "raw")]
 )
