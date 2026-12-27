@@ -474,10 +474,11 @@ def test_no_duplicates_batch_sampler_list_values_match_between_hash_and_non_hash
     assert len(default_batches[0]) == 2
 
 
+@pytest.mark.parametrize("dataset_format", [None, "torch"])
 @pytest.mark.parametrize("precompute_hashes", [False, True])
-def test_no_duplicates_batch_sampler_deduplicates_images(precompute_hashes: bool) -> None:
-    # PIL images stringify to a fresh object address on every dataset access, so without
-    # content digests every image row looks unique and the dedup silently no-ops.
+def test_no_duplicates_batch_sampler_deduplicates_images(precompute_hashes: bool, dataset_format: str | None) -> None:
+    # PIL images stringify to a fresh object address on every dataset access, and tensors pickle one,
+    # so without content digests every image row looks unique and the dedup silently no-ops.
     pil_image = pytest.importorskip("PIL.Image")
     sampler_kwargs = {}
     if precompute_hashes:
@@ -492,7 +493,7 @@ def test_no_duplicates_batch_sampler_deduplicates_images(precompute_hashes: bool
     images = [pil_image.new("RGB", (4, 4), color) for color in ("red", "green", "blue", "yellow")]
     dataset = Dataset.from_dict(
         {"query": [f"query_{i}" for i in range(16)], "image": [images[i % 4] for i in range(16)]}
-    )
+    ).with_format(dataset_format)
     sampler = NoDuplicatesBatchSampler(
         dataset=dataset,
         batch_size=8,
@@ -508,7 +509,7 @@ def test_no_duplicates_batch_sampler_deduplicates_images(precompute_hashes: bool
     for batch in batches:
         # Only 4 unique images exist, so a batch of 8 must stop at 4 distinct rows.
         assert len(batch) == 4
-        pixels = {dataset[i]["image"].tobytes() for i in batch}
+        pixels = {np.asarray(dataset[i]["image"]).tobytes() for i in batch}
         assert len(pixels) == len(batch)
 
 
@@ -550,6 +551,15 @@ def test_no_duplicates_batch_sampler_deduplicates_audio(precompute_hashes: bool)
     for batch in batches:
         # Only 4 unique clips exist, so a batch of 8 must stop at 4 distinct rows.
         assert len(batch) == 4
+
+
+def test_sample_value_str_uses_tensor_content() -> None:
+    images = torch.arange(12, dtype=torch.bfloat16).reshape(2, 2, 3)
+    image = images[1].T
+    assert _sample_value_str(image) == _sample_value_str(image.contiguous())
+    assert _sample_value_str(image) != _sample_value_str(images[0].T)
+    assert _sample_value_str(image) != _sample_value_str(image.flatten())
+    assert _sample_value_str(image) != _sample_value_str(image.view(torch.int16))
 
 
 def test_sample_value_str_decoder_digest_is_stable_across_accesses() -> None:

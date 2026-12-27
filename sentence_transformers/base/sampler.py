@@ -374,6 +374,11 @@ def _sample_value_str(value: Any) -> str:
     if encoded is not None:
         value = encoded
     try:
+        if isinstance(value, torch.Tensor) and value.layout == torch.strided and not value.is_quantized:
+            # Tensor pickles include storage IDs and offsets. Use only this row's bytes, including
+            # for dtypes such as bfloat16 that NumPy cannot represent directly.
+            data = value.detach().cpu().contiguous().reshape(-1).view(torch.uint8)
+            value = (value.dtype, tuple(value.shape), data.numpy())
         return hashlib.sha256(pickle.dumps(value)).hexdigest()
     except Exception:
         return str(value)
