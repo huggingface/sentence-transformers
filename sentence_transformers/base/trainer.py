@@ -246,16 +246,11 @@ class BaseTrainer(Trainer, ABC):
         if args.hub_model_id and not model.model_card_data.model_id:
             model.model_card_data.set_model_id(args.hub_model_id)
 
-        if (
-            processing_class is None
-            and hasattr(model, "processor")
-            and isinstance(
-                model.processor, (PreTrainedTokenizerBase, BaseImageProcessor, FeatureExtractionMixin, ProcessorMixin)
-            )
-        ):
-            processing_class = model.processor
-
-        if data_collator is None:
+        self._infer_processing_class = processing_class is None
+        self._use_default_collator = data_collator is None
+        if self._infer_processing_class:
+            processing_class = self._get_model_processor(model)
+        if self._use_default_collator:
             data_collator = self.get_data_collator(model=model, args=args, processing_class=processing_class)
 
         for dataset_name, dataset in zip(["train", "eval"], [train_dataset, eval_dataset]):
@@ -305,6 +300,11 @@ class BaseTrainer(Trainer, ABC):
             optimizer_cls_and_kwargs=optimizer_cls_and_kwargs,
             preprocess_logits_for_metrics=preprocess_logits_for_metrics,
         )
+        self._eval_dataloaders: dict[str, DataLoader] = {}
+        # Transformers calls model_init again during initialization.
+        if self.model is not model:
+            self._refresh_preprocessing(self.model)
+
         # If the eval_dataset is "dummy", then we set it back to None
         if self.eval_dataset == "dummy":
             self.eval_dataset = None
@@ -365,9 +365,28 @@ class BaseTrainer(Trainer, ABC):
             self.train_dataset = self.preprocess_dataset(train_dataset, dataset_name="train")
         if self.eval_dataset is not None:
             self.eval_dataset = self.preprocess_dataset(eval_dataset, dataset_name="eval")
-        self._eval_dataloaders: dict[str, DataLoader] = {}
         self.add_model_card_callback(default_args_dict)
         self.add_callback(_OptimizerZeroGradCallback())
+
+    @staticmethod
+    def _get_model_processor(model: BaseModel):
+        processor = getattr(model, "processor", None)
+        if isinstance(
+            processor, (PreTrainedTokenizerBase, BaseImageProcessor, FeatureExtractionMixin, ProcessorMixin)
+        ):
+            return processor
+        return None
+
+    def _refresh_preprocessing(self, model: BaseModel) -> None:
+        if self._infer_processing_class:
+            self.processing_class = self._get_model_processor(model)
+            self.callback_handler.processing_class = self.processing_class
+        if self._use_default_collator:
+            self.data_collator = self.get_data_collator(
+                model=model, args=self.args, processing_class=self.processing_class
+            )
+            # Persistent workers keep their own copy of the previous collator.
+            self._eval_dataloaders.clear()
 
     def get_data_collator(
         self,
@@ -436,6 +455,7 @@ class BaseTrainer(Trainer, ABC):
         if not hasattr(self, "loss"):
             return model
 
+        self._refresh_preprocessing(model)
         if isinstance(self.loss_init, dict):
             for key, loss_fn in self.loss_init.items():
                 if not isinstance(loss_fn, torch.nn.Module):
