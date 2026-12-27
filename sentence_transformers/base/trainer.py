@@ -1279,6 +1279,20 @@ class BaseTrainer(Trainer, ABC):
 
         self.model._create_model_card(self.args.output_dir, model_name=model_name)
 
+    def create_optimizer(self, *args, **kwargs) -> torch.optim.Optimizer:
+        """Create the optimizer with the current loss parameters, including after model reinitialization."""
+        if self.optimizer is not None or self.optimizer_cls_and_kwargs is None:
+            return super().create_optimizer(*args, **kwargs)
+
+        # Trainer skips get_optimizer_cls_and_kwargs for an explicit optimizer class and pops the
+        # parameter groups from its kwargs. Supply fresh groups for this call only.
+        original = self.optimizer_cls_and_kwargs
+        self.optimizer_cls_and_kwargs = self.get_optimizer_cls_and_kwargs(self.args, self.model)
+        try:
+            return super().create_optimizer(*args, **kwargs)
+        finally:
+            self.optimizer_cls_and_kwargs = original
+
     def get_optimizer_cls_and_kwargs(
         self, args: BaseTrainingArguments, model: BaseModel | None = None
     ) -> tuple[Any, Any]:
@@ -1294,12 +1308,24 @@ class BaseTrainer(Trainer, ABC):
             loss_model = nn.Sequential(OrderedDict(self.loss))
         else:
             loss_model = self.loss
-        optimizer_cls, optimizer_kwargs = super().get_optimizer_cls_and_kwargs(args, loss_model)
 
-        # If the kwargs were not overridden by the super() call, then we should override them here so that the potential
-        # weights in the loss(es) can also be updated.
+        parameter_keys = {"params", "model", "optimizer_dict"}
+        if self.optimizer_cls_and_kwargs is None:
+            optimizer_cls, optimizer_kwargs = super().get_optimizer_cls_and_kwargs(args, loss_model)
+        else:
+            optimizer_cls, optimizer_kwargs = self.optimizer_cls_and_kwargs
+            optimizer_kwargs = optimizer_kwargs.copy()
+            # Optimizer factories and explicit parameter groups handle parameter selection themselves.
+            if (
+                not inspect.isclass(optimizer_cls)
+                or not issubclass(optimizer_cls, torch.optim.Optimizer)
+                or not parameter_keys.isdisjoint(optimizer_kwargs)
+            ):
+                return optimizer_cls, optimizer_kwargs
+
+        # Include trainable loss parameters unless the optimizer already specifies its own groups.
         decay_parameters = self.get_decay_parameter_names(loss_model)
-        if not {"params", "model", "optimizer_dict"} & set(optimizer_kwargs.keys()):
+        if parameter_keys.isdisjoint(optimizer_kwargs):
             optimizer_kwargs["optimizer_dict"] = [
                 {
                     "params": [
@@ -1318,7 +1344,7 @@ class BaseTrainer(Trainer, ABC):
         # One of "params", "model", or "optimizer_dict" should be in the optimizer_kwargs
         for parameter_pattern, learning_rate in args.learning_rate_mapping.items():
             # Check which optimizer parameter key is present
-            optimizer_param_keys = set(optimizer_kwargs.keys()) & {"params", "model", "optimizer_dict"}
+            optimizer_param_keys = set(optimizer_kwargs.keys()) & parameter_keys
             optimizer_param_key = optimizer_param_keys.pop() if optimizer_param_keys else "optimizer_dict"
 
             # Get parameters that match the pattern
