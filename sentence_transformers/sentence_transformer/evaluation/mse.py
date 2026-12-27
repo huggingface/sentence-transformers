@@ -3,15 +3,26 @@ from __future__ import annotations
 import logging
 from typing import TYPE_CHECKING
 
+import numpy as np
+import torch
+
 from sentence_transformers.base.evaluation.evaluator import BaseEvaluator
 
 if TYPE_CHECKING:
-    import numpy as np
-
     from sentence_transformers.sentence_transformer.model import SentenceTransformer
 
 
 logger = logging.getLogger(__name__)
+
+
+def _mean_squared_error(source: np.ndarray | torch.Tensor, target: np.ndarray | torch.Tensor):
+    # Small differences can square to zero in float16. Reuse one float32 buffer without widening the teacher cache.
+    if isinstance(source, np.ndarray) and source.dtype == target.dtype == np.float16:
+        diff = np.subtract(source, target, dtype=np.float32)
+        return np.square(diff, out=diff).mean()
+    if isinstance(source, torch.Tensor) and source.dtype == target.dtype == torch.float16:
+        return source.float().sub_(target).square_().mean()
+    return ((source - target) ** 2).mean()
 
 
 class MSEEvaluator(BaseEvaluator):
@@ -108,7 +119,7 @@ class MSEEvaluator(BaseEvaluator):
     ) -> dict[str, float]:
         target_embeddings = self.embed_inputs(model, self.target_sentences)
 
-        mse = ((self.source_embeddings - target_embeddings) ** 2).mean()
+        mse = _mean_squared_error(self.source_embeddings, target_embeddings)
         mse = (mse * 100).item()
 
         logger.info(f"MSE (*100):\t{mse:4f}")

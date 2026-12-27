@@ -67,6 +67,30 @@ def test_mse_equal_sentence_counts_preserve_score(evaluator_cls, sentence_count,
     assert float(row[2]) == pytest.approx(-metrics["paired_negative_mse"])
 
 
+@pytest.mark.parametrize("evaluator_cls", [MSEEvaluator, MSEEvaluatorFromDataFrame, SparseMSEEvaluator])
+def test_mse_preserves_small_float16_differences(evaluator_cls):
+    # These adjacent float16 values are distinct, but their squared difference rounds to zero in float16.
+    source = np.array([[2**-4]], dtype=np.float16)
+    target = np.array([[2**-4 + 2**-14]], dtype=np.float16)
+    teacher, student = Mock(), Mock()
+    if evaluator_cls is SparseMSEEvaluator:
+        teacher.encode.return_value = torch.from_numpy(source)
+        student.encode.return_value = torch.from_numpy(target)
+        teacher.sparsity.return_value = student.sparsity.return_value = {"active_dims": 1.0, "sparsity_ratio": 0.0}
+    else:
+        teacher.encode.return_value = source
+        student.encode.return_value = target
+
+    if evaluator_cls is MSEEvaluatorFromDataFrame:
+        evaluator = evaluator_cls([{"en": "house", "es": "casa"}], teacher, [("en", "es")])
+    else:
+        evaluator = evaluator_cls(["house"], ["casa"], teacher)
+
+    assert evaluator(student)["negative_mse"] == pytest.approx(-100 * 2**-28)
+    assert source.item() == 2**-4
+    assert target.item() == 2**-4 + 2**-14
+
+
 @pytest.mark.parametrize(
     ("combinations", "match"),
     [([], "at least one language pair"), ([("en", "fr")], "en-fr"), ([("en", "es"), ("en", "fr")], "en-fr")],

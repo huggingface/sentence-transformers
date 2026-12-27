@@ -6,6 +6,7 @@ from typing import TYPE_CHECKING
 import numpy as np
 
 from sentence_transformers.base.evaluation.evaluator import BaseEvaluator
+from sentence_transformers.sentence_transformer.evaluation.mse import _mean_squared_error
 
 if TYPE_CHECKING:
     from sentence_transformers.sentence_transformer.model import SentenceTransformer
@@ -96,7 +97,7 @@ class MSEEvaluatorFromDataFrame(BaseEvaluator):
             src_embeddings = np.asarray([self.teacher_embeddings[sent] for sent in src_sentences])
             trg_embeddings = np.asarray(self.embed_inputs(model, trg_sentences))
 
-            mse = ((src_embeddings - trg_embeddings) ** 2).mean()
+            mse = _mean_squared_error(src_embeddings, trg_embeddings)
             mse *= 100
             mse_scores.append(mse)
 
