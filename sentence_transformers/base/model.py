@@ -2057,8 +2057,21 @@ This pull request has been automatically generated to add {self.__class__.__name
                 input_queue.put([chunk_id, inputs[start : start + chunk_size], kwargs])
 
             outputs = [None] * num_chunks
+            dense_output = None
+            copied = 0
             for _ in trange(num_chunks, desc="Chunks", disable=not show_progress_bar):
                 chunk_id, output = self._get_worker_result(pool)
+                # Each worker tensor can hold a shared-memory handle. Copy dense
+                # rows straight into their final positions so the handle can close.
+                if isinstance(output, Tensor) and output.layout == torch.strided and output.ndim:
+                    if dense_output is None:
+                        dense_output = output.new_empty((len(inputs), *output.shape[1:]))
+                    start = chunk_id * chunk_size
+                    rows = dense_output[start : start + chunk_size]
+                    if rows.shape == output.shape and rows.dtype == output.dtype:
+                        rows.copy_(output)
+                        output = rows
+                        copied += 1
                 outputs[chunk_id] = output
 
             # Chunk IDs restart at zero, so only release the pool once all results have been collected.
@@ -2069,6 +2082,8 @@ This pull request has been automatically generated to add {self.__class__.__name
                 if isinstance(output, Exception):
                     raise output
 
+            if copied == num_chunks:
+                return dense_output
             if isinstance(outputs[0], Tensor):
                 return torch.cat(outputs)
             return [item for chunk in outputs for item in chunk]
