@@ -295,7 +295,7 @@ class InformationRetrievalEvaluator(BaseEvaluator):
             if candidate_indices is None:
                 ranks = ranks[corpus_start_idx : corpus_start_idx + scores.size(1)].to(scores.device)
             else:
-                ranks = ranks[candidate_indices[tied_rows]]
+                ranks = ranks[candidate_indices[tied_rows].to(ranks.device)].to(scores.device)
 
             # Keep all hits above the cutoff, then fill the remaining slots by corpus ID.
             keys = torch.where(tied_scores <= thresholds, ranks, -1)
