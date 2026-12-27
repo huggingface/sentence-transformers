@@ -29,7 +29,8 @@ class ParaphraseMiningEvaluator(BaseEvaluator):
             to true if id1 and id2 are duplicates. Missing pairs are treated as non-duplicates.
             Must be symmetric, i.e., if [id1][id2] => True, then [id2][id1] => True. Defaults to None.
         add_transitive_closure (bool, optional): If true, it adds a transitive closure,
-            i.e. if dup[a][b] and dup[b][c], then dup[a][c]. Defaults to False.
+            i.e. if dup[a][b] and dup[b][c], then dup[a][c]. Only IDs in ``sentences_map`` are
+            considered when computing the closure. Defaults to False.
         query_chunk_size (int, optional): To identify the paraphrases, the similarity between all
             sentence-pairs will be computed with the model's similarity function. As this might require a lot of memory, we perform
             a batched computation. query_chunk_size sentences will be compared against up to
@@ -126,7 +127,12 @@ class ParaphraseMiningEvaluator(BaseEvaluator):
         self.duplicates = defaultdict(partial(defaultdict, bool))
         if duplicates_dict is not None:
             for id1, id2_to_is_duplicate in duplicates_dict.items():
-                self.duplicates[id1].update(id2_to_is_duplicate)
+                if id1 in sentences_map:
+                    self.duplicates[id1].update(
+                        (id2, is_duplicate)
+                        for id2, is_duplicate in id2_to_is_duplicate.items()
+                        if id2 in sentences_map
+                    )
         if duplicates_list is not None:
             for id1, id2 in duplicates_list:
                 if id1 in sentences_map and id2 in sentences_map:
@@ -140,7 +146,7 @@ class ParaphraseMiningEvaluator(BaseEvaluator):
         positive_key_pairs = set()
         for key1, neighbors in self.duplicates.items():
             for key2, is_duplicate in neighbors.items():
-                if is_duplicate and key1 != key2 and key1 in sentences_map and key2 in sentences_map:
+                if is_duplicate and key1 != key2:
                     positive_key_pairs.add(tuple(sorted([key1, key2])))
 
         self.total_num_duplicates = len(positive_key_pairs)

@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import json
 from collections import defaultdict
+from copy import deepcopy
 from multiprocessing.reduction import ForkingPickler
 from pathlib import Path
 
@@ -146,7 +147,14 @@ def test_ParaphraseMiningEvaluator_uses_model_similarity(similarity_fn_name: str
 def test_duplicates_dict_accepts_plain_dict(add_transitive_closure: bool) -> None:
     model = SentenceTransformer(modules=[BoW(["red", "blue"])], device="cpu")
     texts = {"a": "red", "b": "red", "c": "blue", "d": "red blue"}
-    duplicates = {"a": {"a": True, "b": True, "d": False}, "b": {"a": True}}
+    # A path through an ID outside the evaluated subset must not make "d" a duplicate of "a".
+    duplicates = {
+        "a": {"a": True, "b": True, "d": False},
+        "b": {"a": True, "outside": True},
+        "outside": {"b": True, "d": True},
+        "d": {"outside": True},
+    }
+    original = deepcopy(duplicates)
     evaluator = ParaphraseMiningEvaluator(
         texts,
         duplicates_list=[("b", "c")],
@@ -159,12 +167,12 @@ def test_duplicates_dict_accepts_plain_dict(add_transitive_closure: bool) -> Non
     metrics = evaluator(model)
     expected = ParaphraseMiningEvaluator(
         texts,
-        duplicates_list=[("a", "b"), ("b", "c")],
+        duplicates_list=[("a", "b"), ("b", "c"), ("b", "outside"), ("outside", "d")],
         add_transitive_closure=add_transitive_closure,
         write_csv=False,
     )(model)
     assert metrics == pytest.approx(expected)
-    assert duplicates == {"a": {"a": True, "b": True, "d": False}, "b": {"a": True}}
+    assert duplicates == original
 
 
 def test_model_can_be_pickled_for_workers_after_paraphrase_evaluation() -> None:
