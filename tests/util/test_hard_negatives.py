@@ -2312,3 +2312,79 @@ def test_corpus_input_types(corpus_type: str, monkeypatch: pytest.MonkeyPatch) -
         verbose=False,
     )
     assert result.to_dict() == {"query": ["q"], "positive": ["p"], "negative": ["n_more_similar"]}
+
+
+@pytest.mark.parametrize(
+    ("filter_kwargs", "expected_negative"),
+    [
+        ({"max_score": 0.8}, "n1"),
+        ({"absolute_margin": 0.1}, "n2"),
+        ({"relative_margin": 0.2}, "n2"),
+        ({"max_score": 0.8, "min_score": 0.3}, "n1"),
+    ],
+)
+def test_range_min_counts_ranks_before_score_filters(filter_kwargs: dict[str, float], expected_negative: str) -> None:
+    """`range_min` must skip top candidates in the retrieved list rather than counting after score filters (#4755)."""
+    model = ControlledNegativeScoreModel()
+    model.embeddings = {
+        text: torch.tensor([score, math.sqrt(1 - score**2)])
+        for text, score in [("q", 1.0), ("p", 0.65), ("n0", 0.90), ("n1", 0.60), ("n2", 0.40), ("n3", 0.10)]
+    }
+    result = mine_hard_negatives(
+        dataset=Dataset.from_dict({"query": ["q"], "positive": ["p"]}),
+        model=model,
+        corpus=["p", "n0", "n1", "n2", "n3"],
+        range_min=1,
+        range_max=4,
+        num_negatives=1,
+        verbose=False,
+        **filter_kwargs,
+    )
+    assert result["negative"] == [expected_negative]
+
+
+def test_range_min_random_sampling_with_max_score() -> None:
+    """`range_min` must not shrink the random sampling pool by skipping candidates already removed by `max_score`."""
+    model = ControlledNegativeScoreModel()
+    model.embeddings = {
+        text: torch.tensor([score, math.sqrt(1 - score**2)])
+        for text, score in [("q", 1.0), ("p", 0.95), ("n0", 0.90), ("n1", 0.60), ("n2", 0.40), ("n3", 0.10)]
+    }
+    result = mine_hard_negatives(
+        dataset=Dataset.from_dict({"query": ["q"], "positive": ["p"]}),
+        model=model,
+        corpus=["p", "n0", "n1", "n2", "n3"],
+        range_min=1,
+        range_max=3,
+        max_score=0.8,
+        num_negatives=2,
+        sampling_strategy="random",
+        verbose=False,
+    )
+    assert result["negative"] == ["n1", "n2"]
+
+
+def test_range_min_with_cross_encoder_and_max_score() -> None:
+    """When rescoring with a CrossEncoder, `range_min` must skip the top reranked candidate before `max_score`."""
+    model = ControlledNegativeScoreModel()
+    model.embeddings = {
+        text: torch.tensor([score, math.sqrt(1 - score**2)])
+        for text, score in [("q", 1.0), ("p", 0.95), ("n0", 0.90), ("n1", 0.60), ("n2", 0.40)]
+    }
+    teacher_scores = {"p": 0.95, "n0": 0.40, "n1": 0.90, "n2": 0.70}
+    cross_encoder = Mock()
+    cross_encoder.predict.side_effect = lambda pairs, **kwargs: torch.tensor(
+        [teacher_scores[document] for _, document in pairs]
+    )
+    result = mine_hard_negatives(
+        dataset=Dataset.from_dict({"query": ["q"], "positive": ["p"]}),
+        model=model,
+        cross_encoder=cross_encoder,
+        corpus=["p", "n0", "n1", "n2"],
+        range_min=1,
+        range_max=3,
+        max_score=0.8,
+        num_negatives=1,
+        verbose=False,
+    )
+    assert result["negative"] == ["n2"]

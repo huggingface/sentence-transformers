@@ -668,6 +668,11 @@ def mine_hard_negatives(
         positive_mask = positive_keys[key_pos] == candidate_keys
         scores[positive_mask] = -float("inf")
 
+    # Mask the top range_min candidates before score/margin filters so range_min counts ranks in the retrieved list.
+    if range_min:
+        _, top_indices = torch.topk(scores, k=range_min, dim=1)
+        scores.scatter_(1, top_indices, -float("inf"))
+
     num_candidates = scores.numel()
 
     # Remove based on margin
@@ -728,13 +733,9 @@ def mine_hard_negatives(
                 "ratio": num_skipped / num_candidates,
             }
 
-    # Grab the top negative candidates and remove the first range_min candidates
-    negative_scores, local_indices = torch.topk(scores, k=range_max, dim=1)
+    # Grab the top remaining negative candidates after the masked range_min prefix
+    negative_scores, local_indices = torch.topk(scores, k=range_max - range_min, dim=1)
     indices = indices[batch_idx, local_indices]
-
-    if range_min:
-        indices = indices[:, range_min:]
-        negative_scores = negative_scores[:, range_min:]
 
     # Either grab the top negatives or sample randomly
     if sampling_strategy == "top":
