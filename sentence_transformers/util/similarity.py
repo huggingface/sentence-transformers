@@ -195,17 +195,19 @@ def euclidean_sim(a: list | np.ndarray | Tensor, b: list | np.ndarray | Tensor) 
 
     if a.is_sparse or b.is_sparse:
         a, b = _match_layouts(a, b)
+        dtype = a.dtype
+        if a.dtype == b.dtype == torch.float32:
+            # Nearby vectors can lose their entire squared distance to cancellation in float32.
+            # Sum duplicate entries in the input dtype before computing distances in float64.
+            a, b = a.coalesce().double(), b.coalesce().double()
         a_norm_sq = torch.sparse.sum(a * a, dim=1).to_dense().unsqueeze(1)  # Shape (N, 1)
         b_norm_sq = torch.sparse.sum(b * b, dim=1).to_dense().unsqueeze(0)  # Shape (1, M)
-        dot_product = torch.matmul(a, b.t()).to_dense()  # Shape (N, M)
 
-        # Calculate squared distance
-        squared_dist = a_norm_sq - 2 * dot_product + b_norm_sq
-
-        # Ensure no negative values before square root (due to numerical precision)
-        squared_dist = torch.clamp(squared_dist, min=0.0)
-
-        return -torch.sqrt(squared_dist).to_dense()
+        # Reuse the dot product buffer to avoid additional dense float64 matrices.
+        distances = torch.matmul(a, b.t()).to_dense()
+        distances.mul_(-2).add_(a_norm_sq).add_(b_norm_sq)
+        distances = distances.clamp_min_(0).sqrt_().to(dtype)
+        return -distances
     else:
         return -torch.cdist(a, b, p=2.0)
 
