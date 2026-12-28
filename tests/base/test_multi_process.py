@@ -155,7 +155,6 @@ def test_multi_process_worker_returns_cpu_tensors(model_class, chunk):
 def test_multi_process_restores_chunk_order(output_kind):
     chunks = [torch.tensor([[float(index)]]) for index in range(3)]
     if output_kind == "mixed":
-        # The first chunk to arrive must not narrow the dtype of the later ones.
         chunks[2] = chunks[2].half()
     elif output_kind == "sparse":
         chunks = [chunk.to_sparse() for chunk in chunks]
@@ -174,29 +173,34 @@ def test_multi_process_restores_chunk_order(output_kind):
     torch.testing.assert_close(result, expected)
 
 
-def test_multi_process_releases_dense_chunks_during_collection():
+@pytest.mark.parametrize("fail", [False, True])
+def test_multi_process_releases_dense_chunks_during_collection(fail):
     def results():
-        # A short final chunk can arrive first. The parent must not pin its
-        # shared storage while waiting for the rest of the results.
-        tail = torch.tensor([[5.0]])
-        reference = weakref.ref(tail)
-        yield 2, tail
-        del tail
-        yield 0, torch.tensor([[1.0], [2.0]])
+        yield 2, ValueError("worker failed") if fail else torch.tensor([[5.0]])
+        chunk = torch.tensor([[1.0], [2.0]])
+        reference = weakref.ref(chunk)
+        yield 0, chunk
+        del chunk
         assert reference() is None
         yield 1, torch.tensor([[3.0], [4.0]])
 
     chunks = results()
     pool = {"input": queue.Queue(), "output": SimpleNamespace(get=lambda timeout: next(chunks)), "processes": [None]}
     model = SentenceTransformer.__new__(SentenceTransformer)
-    result = model._multi_process(list("abcde"), pool=pool, chunk_size=2, show_progress_bar=False)
-    torch.testing.assert_close(result, torch.arange(1, 6, dtype=torch.float32).view(-1, 1))
+    if fail:
+        with pytest.raises(ValueError, match="worker failed"):
+            model._multi_process(list("abcde"), pool=pool, chunk_size=2, show_progress_bar=False)
+    else:
+        result = model._multi_process(list("abcde"), pool=pool, chunk_size=2, show_progress_bar=False)
+        torch.testing.assert_close(result, torch.arange(1, 6, dtype=torch.float32).view(-1, 1))
 
 
-def test_multi_process_drains_results_after_failure():
+@pytest.mark.parametrize("order", [(0, 1), (1, 0)])
+def test_multi_process_drains_results_after_failure(order):
     pool = {"input": queue.Queue(), "output": queue.Queue(), "processes": [None]}
-    pool["output"].put([0, ValueError("worker failed")])
-    pool["output"].put([1, torch.tensor([[1.0]])])
+    chunks = [ValueError("worker failed"), torch.tensor([[1.0]])]
+    for chunk_id in order:
+        pool["output"].put([chunk_id, chunks[chunk_id]])
     model = SentenceTransformer.__new__(SentenceTransformer)
 
     with pytest.raises(ValueError, match="worker failed"):
