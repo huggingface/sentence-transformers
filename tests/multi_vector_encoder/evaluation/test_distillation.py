@@ -153,7 +153,9 @@ def test_distillation_evaluator_single_candidate(mve_bert_tiny_model: MultiVecto
     evaluator = MultiVectorDistillationEvaluator(
         queries=["q1", "q2"], documents=[["d1"], ["d2"]], scores=[[1.0], [2.0]], write_csv=False
     )
-    assert evaluator(mve_bert_tiny_model)["spearman"] == 0.0
+    results = evaluator(mve_bert_tiny_model)
+    assert results["spearman"] == 0.0
+    assert results["kl_divergence"] == 0.0
 
 
 def test_distillation_evaluator_temperature_matches_training_loss(mve_bert_tiny_model: MultiVectorEncoder) -> None:
@@ -275,14 +277,11 @@ def test_distillation_evaluator_rejects_non_positive_temperature() -> None:
         MultiVectorDistillationEvaluator(queries=["q"], documents=["d"], scores=[1.0], student_temperature=-1.0)
 
 
-def test_distillation_evaluator_rejects_empty_queries() -> None:
+def test_distillation_evaluator_rejects_empty_inputs() -> None:
     with pytest.raises(ValueError, match="at least one query"):
         MultiVectorDistillationEvaluator(queries=[], documents=[], scores=[])
-
-
-def test_distillation_evaluator_rejects_empty_candidate_lists() -> None:
     with pytest.raises(ValueError, match="at least one candidate"):
-        MultiVectorDistillationEvaluator(queries=["q1", "q2"], documents=[[], []], scores=[[], []])
+        MultiVectorDistillationEvaluator(queries=["q"], documents=[[]], scores=[[]])
 
 
 def test_distillation_evaluator_rejects_mismatched_nested_shapes() -> None:

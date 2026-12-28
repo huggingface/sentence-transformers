@@ -62,8 +62,8 @@ class MultiVectorDistillationEvaluator(BaseEvaluator):
 
     Args:
         queries: Non-empty list of query texts.
-        documents: One document per query, or a list of N candidate documents per query (N positive and constant
-            across queries). Must have the same length as ``queries``.
+        documents: One document per query or one non-empty list of candidate documents per query.
+            All candidate lists must have the same length N.
         scores: Teacher scores: 1-D (one per pair) for flat documents, 2-D ``(num_queries, N)`` for
             candidate sets.
         temperature: Temperature dividing both the teacher and student scores before the softmax
@@ -149,7 +149,7 @@ class MultiVectorDistillationEvaluator(BaseEvaluator):
         # Flat per-query documents, or per-query candidate lists when nested_documents is set.
         self.documents: list[Any]
         if self.nested_documents:
-            n_ways = len(documents[0])
+            n_ways = len(first)
             if any(len(row) != n_ways for row in documents):
                 raise ValueError("All per-query candidate lists in documents must have the same length.")
             if n_ways == 0:
