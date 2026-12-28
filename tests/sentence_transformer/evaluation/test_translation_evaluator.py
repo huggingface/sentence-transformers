@@ -23,12 +23,13 @@ def test_translation_scores_in_blocks_and_keeps_first_match(capsys):
     targets = ["alpha"] * 512 + ["beta"] * 514
     block_sizes = []
 
-    def similarity_fct(source, target):
+    def similarity(embeddings1, embeddings2):
         assert not torch.is_grad_enabled()
-        block_sizes.append(len(source))
-        return source @ target.T
+        block_sizes.append(len(embeddings1))
+        return embeddings1 @ embeddings2.T
 
-    metrics = TranslationEvaluator(sources, targets, print_wrong_matches=True, similarity_fct=similarity_fct)(model)
+    model.similarity = similarity
+    metrics = TranslationEvaluator(sources, targets, print_wrong_matches=True)(model)
 
     assert block_sizes == [512, 512, 2]
     assert metrics["src2trg_accuracy"] == 1025 / 1026
@@ -49,12 +50,10 @@ def test_translation_low_precision_near_matches(dtype):
     assert metrics["src2trg_accuracy"] == metrics["trg2src_accuracy"] == 1.0
 
 
-@pytest.mark.parametrize(
-    "similarity_fn_name,similarity_fct,expected", [("cosine", None, 0.5), ("dot", None, 0.0), ("dot", cos_sim, 0.5)]
-)
-def test_translation_configured_similarity_under_autocast(similarity_fn_name, similarity_fct, expected):
+@pytest.mark.parametrize("similarity_fn_name,expected", [("cosine", 0.5), ("dot", 0.0)])
+def test_translation_configured_similarity_under_autocast(similarity_fn_name, expected):
     model = SentenceTransformer(modules=[BoW(["alpha", "beta"])], similarity_fn_name=similarity_fn_name, device="cpu")
-    evaluator = TranslationEvaluator(["alpha", "beta"], ["alpha", "alpha alpha"], similarity_fct=similarity_fct)
+    evaluator = TranslationEvaluator(["alpha", "beta"], ["alpha", "alpha alpha"])
     with torch.autocast("cpu", dtype=torch.bfloat16):
         metrics = evaluator(model)
 

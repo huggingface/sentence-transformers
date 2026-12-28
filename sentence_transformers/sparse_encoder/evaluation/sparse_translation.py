@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import logging
 from collections import defaultdict
-from collections.abc import Callable
 from typing import TYPE_CHECKING, Any
 
 import torch
@@ -26,7 +25,7 @@ class SparseTranslationEvaluator(TranslationEvaluator):
     Given two sets of sentences in different languages, e.g. (en_1, en_2, en_3...) and (fr_1, fr_2, fr_3, ...),
     and assuming that fr_i is the translation of en_i.
     Checks whether the most similar sentence has the same text as the expected translation.
-    Computes accuracy in both directions.
+    Computes accuracy in both directions using the model's configured similarity function (dot product by default).
 
     Args:
         source_sentences (List[str]): List of sentences in the source language.
@@ -36,9 +35,6 @@ class SparseTranslationEvaluator(TranslationEvaluator):
         name (str): The name of the evaluator. Defaults to an empty string.
         print_wrong_matches (bool): Whether to print incorrect matches. Defaults to False.
         write_csv (bool): Whether to write the evaluation results to a CSV file. Defaults to True.
-        similarity_fct (Callable[[torch.Tensor, torch.Tensor], torch.Tensor], optional): Computes the similarity
-            matrix between a block of sparse source embeddings and all sparse target embeddings.
-            Defaults to ``model.similarity`` (dot product by default for sparse encoders).
         max_active_dims (Optional[int], optional): The maximum number of active dimensions to use.
             `None` uses the model's current `max_active_dims`. Defaults to None.
 
@@ -90,7 +86,6 @@ class SparseTranslationEvaluator(TranslationEvaluator):
         name: str = "",
         print_wrong_matches: bool = False,
         write_csv: bool = True,
-        similarity_fct: Callable[[torch.Tensor, torch.Tensor], torch.Tensor] | None = None,
         max_active_dims: int | None = None,
     ):
         self.max_active_dims = max_active_dims
@@ -103,7 +98,6 @@ class SparseTranslationEvaluator(TranslationEvaluator):
             name=name,
             print_wrong_matches=print_wrong_matches,
             write_csv=write_csv,
-            similarity_fct=similarity_fct,
         )
         self.csv_headers.extend(["active_dims", "sparsity_ratio"])
 

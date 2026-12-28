@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import logging
-from collections.abc import Callable
 from typing import TYPE_CHECKING
 
 import torch
@@ -23,7 +22,7 @@ class TranslationEvaluator(BaseEvaluator):
     Given two sets of sentences in different languages, e.g. (en_1, en_2, en_3...) and (fr_1, fr_2, fr_3, ...),
     and assuming that fr_i is the translation of en_i.
     Checks whether the most similar sentence has the same text as the expected translation.
-    Computes accuracy in both directions.
+    Computes accuracy in both directions using the model's configured similarity function.
 
     Args:
         source_sentences (List[str]): List of sentences in the source language.
@@ -33,8 +32,6 @@ class TranslationEvaluator(BaseEvaluator):
         name (str): The name of the evaluator. Defaults to an empty string.
         print_wrong_matches (bool): Whether to print incorrect matches. Defaults to False.
         write_csv (bool): Whether to write the evaluation results to a CSV file. Defaults to True.
-        similarity_fct (Callable[[torch.Tensor, torch.Tensor], torch.Tensor], optional): Computes the similarity
-            matrix between a block of source embeddings and all target embeddings. Defaults to ``model.similarity``.
         truncate_dim (int, optional): The dimension to truncate sentence embeddings to. If None, the model's
             current truncation dimension will be used. Defaults to None.
 
@@ -78,7 +75,6 @@ class TranslationEvaluator(BaseEvaluator):
         name: str = "",
         print_wrong_matches: bool = False,
         write_csv: bool = True,
-        similarity_fct: Callable[[torch.Tensor, torch.Tensor], torch.Tensor] | None = None,
         truncate_dim: int | None = None,
     ):
         super().__init__()
@@ -88,7 +84,6 @@ class TranslationEvaluator(BaseEvaluator):
         self.batch_size = batch_size
         self.show_progress_bar = show_progress_bar
         self.print_wrong_matches = print_wrong_matches
-        self.similarity_fct = similarity_fct
         self.truncate_dim = truncate_dim
 
         if len(self.source_sentences) != len(self.target_sentences):
@@ -113,7 +108,6 @@ class TranslationEvaluator(BaseEvaluator):
     ) -> dict[str, float]:
         source_embeddings = self.embed_inputs(model, self.source_sentences)
         target_embeddings = torch.stack(self.embed_inputs(model, self.target_sentences))
-        similarity_fct = self.similarity_fct if self.similarity_fct is not None else model.similarity
 
         correct_src2trg = 0
         correct_trg2src = 0
@@ -121,7 +115,7 @@ class TranslationEvaluator(BaseEvaluator):
         block_size = 512
         for start in range(0, num_sentences, block_size):
             block = torch.stack(source_embeddings[start : start + block_size])
-            similarities = similarity_fct(block, target_embeddings)
+            similarities = model.similarity(block, target_embeddings)
             scores, indices = similarities.max(dim=0)
             if start == 0:
                 best_scores, best_indices = scores, indices
