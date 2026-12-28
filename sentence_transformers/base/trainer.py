@@ -361,7 +361,6 @@ class BaseTrainer(Trainer, ABC):
 
     @property
     def processing_class(self):
-        # Trainer reads this when building callbacks, before its constructor returns.
         return self._processing_class if self._processing_class is not None else self._model_processor
 
     @processing_class.setter
@@ -377,6 +376,8 @@ class BaseTrainer(Trainer, ABC):
             processor, (PreTrainedTokenizerBase, BaseImageProcessor, FeatureExtractionMixin, ProcessorMixin)
         ):
             processor = None
+        # Store the model's processor separately because Trainer.__init__ assigns
+        # self.processing_class after calling model_init, even when the argument is None.
         self._model_processor = processor
 
     def get_data_collator(
