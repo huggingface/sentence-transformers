@@ -124,10 +124,10 @@ class _ScoreModel(CrossEncoder):
 
 @pytest.mark.parametrize("loss_cls", [PListMLELoss, ListMLELoss])
 def test_listmle_preserves_ties_across_padding(loss_cls):
-    model = _ScoreModel(torch.linspace(-2, 2, 20))
-    long = [str(i) for i in range(20)]
-    short = long[:12]
-    labels = [torch.tensor([0] * 11 + [1]), torch.tensor([1] + [0] * 19)]
+    long = [str(i) for i in range(40)]
+    short = long[:24]
+    model = _ScoreModel(torch.linspace(-2, 2, len(long)))
+    labels = [torch.tensor([0] * (len(short) - 1) + [1]), torch.tensor([1] + [0] * (len(long) - 1))]
     actual = loss_cls(model, respect_input_order=False)((["a", "b"], [short, long]), labels)
 
     # Move the positive to the front and keep the tied negatives in input order.
