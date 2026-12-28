@@ -34,4 +34,4 @@ SimCSE will be training using these sentences. Checkpoints are stored every 500 
 ## Further Training Examples
 
 - **[train_stsb_ct_improved.py](train_stsb_ct_improved.py)**: This example uses 1 million sentences from Wikipedia to train with CT. It evaluate the performance on the [STSbenchmark dataset](https://huggingface.co/datasets/sentence-transformers/stsb).
-- **[train_askubuntu_ct_improved.py](train_askubuntu_ct_improved.py)**: This example trains on [AskUbuntu Questions dataset](https://github.com/taolei87/askubuntu), a dataset with questions from the AskUbuntu Stackexchange forum.
+- **[train_askubuntu_ct_improved.py](train_askubuntu_ct_improved.py)**: This example trains on [AskUbuntu Questions dataset](https://huggingface.co/datasets/sentence-transformers/askubuntu-questions), a dataset with questions from the AskUbuntu Stackexchange forum.
