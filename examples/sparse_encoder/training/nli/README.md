@@ -12,7 +12,7 @@ To train on NLI, see the following example file:
   1. A ranking loss, typically :class:`~sentence_transformers.sparse_encoder.losses.SparseMultipleNegativesRankingLoss`, to ensure that relevant (e.g., entailment) pairs have higher similarity scores than irrelevant ones (in-batch negatives).
   2. Regularization terms (controlled by `document_regularizer_weight` and potentially other parameters in the loss) to encourage sparsity in the learned term weightings in the sparse vectors. This is a key characteristic of SPLADE models, leading to highly efficient and effective sparse representations.
 
-  The script uses the `pair` subset of the AllNLI dataset, which contains only (anchor, positive) entailment pairs (premise and entailment hypothesis). The ranking loss treats every pair as a positive and ignores labels or scores, so the `pair-score` subset, which also contains neutral and contradiction pairs, would train non-entailments as positives.
+  The script uses the `pair` subset of AllNLI, which contains only entailment pairs, because the ranking loss treats every pair as positive regardless of its score.
   ```
 
 ## Data
