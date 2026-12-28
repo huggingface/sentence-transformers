@@ -10,7 +10,7 @@ from typing import TYPE_CHECKING
 import numpy as np
 import torch
 from torch import Tensor
-from tqdm.autonotebook import tqdm
+from tqdm.autonotebook import trange
 
 from .similarity import cos_sim, dot_score
 from .tensor import _convert_to_batch_tensor, _convert_to_tensor, normalize_embeddings
@@ -121,8 +121,8 @@ def paraphrase_mining_embeddings(
     queued_pairs = set()  # The (i, j) of every pair currently in `pairs`
     min_score = float("-inf")
 
-    for query_start_idx in tqdm(
-        range(0, len(embeddings), query_chunk_size), desc="Mining paraphrases", disable=not show_progress_bar
+    for query_start_idx in trange(
+        0, len(embeddings), query_chunk_size, desc="Mining paraphrases", disable=not show_progress_bar
     ):
         query_embeddings = embeddings[query_start_idx : query_start_idx + query_chunk_size]
 
@@ -315,9 +315,7 @@ def community_detection(
     # Maximum size for community
     sort_max_size = min(max(2 * min_community_size, 50), len(embeddings))
 
-    for start_idx in tqdm(
-        range(0, len(embeddings), batch_size), desc="Finding clusters", disable=not show_progress_bar
-    ):
+    for start_idx in trange(0, len(embeddings), batch_size, desc="Finding clusters", disable=not show_progress_bar):
         # Compute cosine similarity scores
         cos_scores = embeddings[start_idx : start_idx + batch_size] @ embeddings.T
 
