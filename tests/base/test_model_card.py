@@ -977,6 +977,18 @@ class TestComputeDatasetMetricsNonText:
                 assert os.path.isfile(os.path.join(tmpdir, "assets", f"example_image_{i}.jpg"))
 
 
+def test_model_card_with_numpy_formatted_text(word_embeddings_model, tmp_path) -> None:
+    model = word_embeddings_model
+    model.model_card_data.generate_widget_examples = True
+    dataset = Dataset.from_dict({"anchor": ["hello", "hello world"] * 5, "positive": ["world"] * 10})
+    args = SentenceTransformerTrainingArguments(output_dir=tmp_path, report_to="none", use_cpu=True)
+    SentenceTransformerTrainer(model=model, args=args, train_dataset=dataset.with_format("numpy"))
+
+    card = ModelCard(generate_model_card(model))
+    assert card.data.widget
+    assert "mean: 1.5 tokens" in card.text
+
+
 @pytest.mark.parametrize("dataset_type", ["train", "eval"])
 @pytest.mark.parametrize("mapping_type", ["single", "shared", "per_dataset"])
 def test_dataset_metrics_respect_router_mapping(word_embeddings_model, tmp_path, dataset_type, mapping_type):

@@ -6,17 +6,10 @@ from typing import Any, cast
 
 import pytest
 import torch
-from packaging.version import parse as parse_version
-from transformers import __version__ as transformers_version
 
 from sentence_transformers import SentenceTransformer
 from sentence_transformers.sentence_transformer.modules import Pooling
 from sentence_transformers.sentence_transformer.modules.pooling import _convert_legacy_pooling_kwargs
-
-requires_transformers_v5 = pytest.mark.skipif(
-    parse_version(transformers_version) < parse_version("5.0.0"),
-    reason="Flattened inputs require transformers >= 5.0",
-)
 
 
 @pytest.fixture(
@@ -140,11 +133,7 @@ def test_pooling_forward_all_strategies(pooling_mode: str) -> None:
 
 
 @pytest.mark.parametrize("pooling_mode", Pooling.POOLING_MODES)
-@pytest.mark.parametrize(
-    "flattened",
-    [False, pytest.param(True, marks=requires_transformers_v5)],
-    ids=["padded", "flattened"],
-)
+@pytest.mark.parametrize("flattened", [False, True], ids=["padded", "flattened"])
 def test_pooling_gradient_flow(pooling_mode: str, flattened: bool) -> None:
     """Verify that gradients flow through every pooling mode in both padded and flattened paths."""
     embedding_dimension = 8
@@ -191,7 +180,6 @@ def test_pooling_cls_uses_cls_token_embeddings() -> None:
     assert torch.allclose(sentence_embedding, cls_token_embeddings)
 
 
-@requires_transformers_v5
 def test_pooling_flattened_cls_uses_cls_token_embeddings() -> None:
     dim = 4
     pooling = Pooling(embedding_dimension=dim, pooling_mode="cls")
@@ -541,11 +529,7 @@ def _build_flattened_features(token_embeddings: torch.Tensor, attention_mask: to
 
 
 @pytest.mark.parametrize("pooling_mode", Pooling.POOLING_MODES)
-@pytest.mark.parametrize(
-    "flattened",
-    [False, pytest.param(True, marks=requires_transformers_v5)],
-    ids=["padded", "flattened"],
-)
+@pytest.mark.parametrize("flattened", [False, True], ids=["padded", "flattened"])
 def test_pooling_exact_values(pooling_mode: str, flattened: bool) -> None:
     """Verify each pooling mode produces the expected exact values."""
     pooling = Pooling(embedding_dimension=_DIM, pooling_mode=pooling_mode)
@@ -567,11 +551,7 @@ def test_pooling_exact_values(pooling_mode: str, flattened: bool) -> None:
         ("cls", "max", "mean", "mean_sqrt_len_tokens", "weightedmean", "lasttoken"),
     ],
 )
-@pytest.mark.parametrize(
-    "flattened",
-    [False, pytest.param(True, marks=requires_transformers_v5)],
-    ids=["padded", "flattened"],
-)
+@pytest.mark.parametrize("flattened", [False, True], ids=["padded", "flattened"])
 def test_pooling_multi_mode(modes: tuple[str, ...], flattened: bool) -> None:
     """Verify multiple pooling modes are concatenated in the correct order."""
     pooling = Pooling(embedding_dimension=_DIM, pooling_mode=modes)
@@ -636,11 +616,7 @@ def test_weightedmean_empty_sequence() -> None:
     [*Pooling.POOLING_MODES, ("cls", "mean", "weightedmean")],
 )
 @pytest.mark.parametrize("padding_side", ["left", "right"])
-@pytest.mark.parametrize(
-    "flattened",
-    [False, pytest.param(True, marks=requires_transformers_v5)],
-    ids=["padded", "flattened"],
-)
+@pytest.mark.parametrize("flattened", [False, True], ids=["padded", "flattened"])
 def test_pooling_excludes_prompt_tokens_for_padded_and_flattened_inputs(
     pooling_mode: str | tuple[str, ...], flattened: bool, padding_side: str
 ) -> None:
@@ -736,7 +712,6 @@ def test_pooling_config_round_trip(tmp_path: Path) -> None:
         assert loaded.include_prompt == pooling.include_prompt
 
 
-@requires_transformers_v5
 @pytest.mark.parametrize("pooling_mode", ["mean", "mean_sqrt_len_tokens", "weightedmean"])
 @pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16, torch.float32, torch.float64])
 @pytest.mark.parametrize("prompt_length", [0, 5])
@@ -849,7 +824,6 @@ def test_pooling_invalid_mode_raises() -> None:
         Pooling(embedding_dimension=8, pooling_mode="nonexistent")
 
 
-@requires_transformers_v5
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA not available")
 @pytest.mark.parametrize("pooling_mode", Pooling.POOLING_MODES)
 def test_pooling_flattened_live_flash_attention(pooling_mode: str) -> None:

@@ -1074,7 +1074,7 @@ class BaseModelCardData(CardData):
                 if task is None:
                     task = "query" if getattr(self.model[0], "transformer_task", None) == "retrieval" else "document"
                 for chunk in chunks():
-                    tokenized = self.model.preprocess(chunk, task=task)
+                    tokenized = self.model.preprocess(list(chunk), task=task)
                     if isinstance(tokenized, (dict, UserDict)) and "attention_mask" in tokenized:
                         stats.add_many(tokenized["attention_mask"].sum(dim=1).tolist())
                         suffix = "tokens"

@@ -40,7 +40,6 @@ from .conftest import (
     FAULTY_CHECKPOINTS,
     REQUIRES_CUDA,
     TINY_MODEL_MAPPING,
-    TRANSFORMERS_V4_XFAIL_ARCHITECTURES,
     XFAIL_ARCHITECTURES,
     create_modality_samples,
     load_transformer,
@@ -63,7 +62,6 @@ XFAIL_FEATURE_EXTRACTION = [
         if value is not None
         and key not in XFAIL_ARCHITECTURES
         and key not in XFAIL_FEATURE_EXTRACTION
-        and (key not in TRANSFORMERS_V4_XFAIL_ARCHITECTURES or Version(transformers_version) >= Version("5.0.0"))
         and key not in FAULTY_CHECKPOINTS
         and key in MODEL_KEYS
     ],
@@ -192,6 +190,13 @@ class TestTransformerArchitectures:
 
         for modality_desc, inputs in test_samples.items():
             with subtests.test(msg=f"Testing {modality_desc}"):
+                if (
+                    arch == "flava"
+                    and modality_desc in {"image (url)", "image (path)"}
+                    and Version(transformers_version) < Version("5.4.0")
+                ):
+                    pytest.skip("FLAVA requires transformers >= 5.4.0 for image URLs and paths.")
+
                 context = nullcontext()
                 expected_fail = EXPECT_FORWARD_FAIL.get(arch)
                 if expected_fail is None and arch in EXPECT_FORWARD_FAIL:
@@ -215,24 +220,7 @@ class TestTransformerArchitectures:
 
                 with context:
                     # Preprocess the data & forward
-                    try:
-                        features = model.preprocess(inputs)
-                    except ValueError as exc:
-                        if (
-                            "Could not make a flat list of images from" in str(exc)
-                            and "image" in modality_desc
-                            and ("url" in modality_desc or "path" in modality_desc)
-                        ):
-                            pytest.skip(
-                                f"The {arch!r} architecture with an older transformers version doesn't support image URLs, skipping this modality format."
-                            )
-                        raise
-                    except KeyError as exc:
-                        if "'height'" in str(exc) and "image" in modality_desc:
-                            pytest.skip(
-                                f"The {arch!r} architecture with an older transformers version doesn't yet nicely extract the size of image inputs, skipping this modality format."
-                            )
-                        raise
+                    features = model.preprocess(inputs)
 
                     if arch in REQUIRES_CUDA:
                         features = batch_to_device(features, torch.device("cuda"))

@@ -41,23 +41,8 @@ class CLIPModel(Transformer):
                 The modality_config maps modality keys to dicts with 'method' and 'method_output_name'.
                 The module_output_name is the name of the output feature this module creates.
         """
-        from transformers import CLIPModel as TransformersCLIPModel
-
-        # Use Transformer._infer_method_output_name to check whether the method outputs a BaseModelOutputWithPooling
-        # with a pooler_output, or just a Tensor output
         modality_config: ModalityConfig = {
-            "text": {
-                "method": "get_text_features",
-                "method_output_name": Transformer._infer_method_output_name(
-                    "pooler_output", TransformersCLIPModel.get_text_features
-                ),
-            },
-            "image": {
-                "method": "get_image_features",
-                "method_output_name": Transformer._infer_method_output_name(
-                    "pooler_output", TransformersCLIPModel.get_image_features
-                ),
-            },
+            "text": {"method": "get_text_features", "method_output_name": "pooler_output"},
+            "image": {"method": "get_image_features", "method_output_name": "pooler_output"},
         }
-        module_output_name = "sentence_embedding"
-        return modality_config, module_output_name
+        return modality_config, "sentence_embedding"

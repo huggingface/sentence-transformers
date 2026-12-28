@@ -122,7 +122,7 @@ ce_args = CrossEncoderTrainingArguments(
     output_dir=cross_encoder_path,
     num_train_epochs=num_epochs,
     per_device_train_batch_size=batch_size,
-    warmup_ratio=0.1,
+    warmup_steps=0.1,
     eval_strategy="epoch",
 )
 
@@ -175,7 +175,7 @@ for sent, idx in sent2idx.items():
     res = es.search(index=index_name, body={"query": {"match": {"sent": sent}}}, size=top_k)
     progress.update(1)
     for hit in res["hits"]["hits"]:
-        if idx != int(hit["_id"]) and (idx, int(hit["_id"])) not in set(duplicates):
+        if idx != int(hit["_id"]) and (idx, int(hit["_id"])) not in duplicates:
             silver_data.append((sent, hit["_source"]["sent"]))
             duplicates.add((idx, int(hit["_id"])))
 
@@ -227,7 +227,7 @@ args = SentenceTransformerTrainingArguments(
     num_train_epochs=num_epochs,
     per_device_train_batch_size=batch_size,
     per_device_eval_batch_size=batch_size,
-    warmup_ratio=0.1,
+    warmup_steps=0.1,
     bf16=True,  # Replace with fp16=True if your GPU lacks BF16 support
     # Optional tracking/debugging parameters:
     eval_strategy="steps",

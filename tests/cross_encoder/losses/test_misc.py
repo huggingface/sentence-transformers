@@ -122,6 +122,23 @@ class _ScoreModel(CrossEncoder):
         return {"scores": scores.unsqueeze(-1) if scores.ndim == 1 else scores}
 
 
+@pytest.mark.parametrize("loss_cls", [PListMLELoss, ListMLELoss])
+def test_listmle_preserves_ties_across_padding(loss_cls):
+    long = [str(i) for i in range(40)]
+    short = long[:24]
+    model = _ScoreModel(torch.linspace(-2, 2, len(long)))
+    labels = [torch.tensor([0] * (len(short) - 1) + [1]), torch.tensor([1] + [0] * (len(long) - 1))]
+    actual = loss_cls(model, respect_input_order=False)((["a", "b"], [short, long]), labels)
+
+    # Move the positive to the front and keep the tied negatives in input order.
+    ordered = loss_cls(model)
+    short_loss = ordered((["a"], [[short[-1], *short[:-1]]]), [labels[0].flip(0)])
+    long_loss = ordered((["b"], [long]), [labels[1]])
+    expected = (short_loss + long_loss) / 2
+    torch.testing.assert_close(actual, expected)
+    torch.testing.assert_close(torch.autograd.grad(actual, model.scores), torch.autograd.grad(expected, model.scores))
+
+
 @pytest.mark.parametrize("loss_cls", LISTWISE_LOSSES)
 def test_listwise_loss_preserves_document_order(loss_cls):
     model = _ScoreModel(torch.tensor([0.2, 0.7, -0.5, 0.4, 0.1]))

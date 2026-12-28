@@ -16,16 +16,21 @@ from transformers import (
     AutoModel,
     AutoModelForCausalLM,
     AutoModelForMaskedLM,
+    AutoModelForMultimodalLM,
     AutoModelForSequenceClassification,
     AutoProcessor,
+    BaseVideoProcessor,
     BlenderbotConfig,
     BlenderbotSmallConfig,
+    DataCollatorWithFlattening,
     FeatureExtractionMixin,
     ImageProcessingMixin,
     LongT5Config,
     M2M100Config,
     MarianConfig,
+    MoonshineConfig,
     MT5Config,
+    PaliGemmaProcessor,
     PegasusConfig,
     PegasusXConfig,
     PretrainedConfig,
@@ -35,13 +40,19 @@ from transformers import (
     ProphetNetConfig,
     SwitchTransformersConfig,
     T5Config,
+    T5Gemma2Config,
+    T5Gemma2TextConfig,
+    T5GemmaConfig,
+    TimmWrapperConfig,
     UdopConfig,
     UMT5Config,
     WhisperConfig,
 )
 from transformers import __version__ as transformers_version
+from transformers.modeling_flash_attention_utils import lazy_import_flash_attention
 from transformers.utils import ModelOutput
 from transformers.utils import logging as transformers_logging
+from transformers.utils.generic import is_flash_attention_requested
 from transformers.utils.import_utils import is_peft_available
 from transformers.utils.peft_utils import find_adapter_config_file
 from typing_extensions import NotRequired
@@ -64,67 +75,14 @@ try:
 except ImportError:
     from typing_extensions import Self
 
-try:
-    from transformers import BaseVideoProcessor
-except ImportError:
-
-    class BaseVideoProcessor:
-        pass
-
-
-try:
-    from transformers import T5Gemma2Config, T5Gemma2TextConfig
-except ImportError:
-
-    class T5Gemma2Config:
-        pass
-
-    class T5Gemma2TextConfig:
-        pass
-
-
-try:
-    from transformers import T5GemmaConfig
-except ImportError:
-
-    class T5GemmaConfig:
-        pass
-
-
-try:
-    from transformers import MoonshineConfig
-except ImportError:
-
-    class MoonshineConfig:
-        pass
-
-
-try:
-    from transformers import TimmWrapperConfig
-except ImportError:
-
-    class TimmWrapperConfig:
-        pass
-
-
-try:
-    from transformers import PaliGemmaProcessor
-except ImportError:
-
-    class PaliGemmaProcessor:
-        pass
-
-
 if TYPE_CHECKING and is_peft_available():
     from peft import PeftConfig
 
 logger = transformers_logging.get_logger(__name__)
 
-_TRANSFORMERS_PROCESSOR_SUPPORTS_MODALITY_KWARGS = parse_version(transformers_version) > parse_version("4.56.1")
 _TRANSFORMERS_APPLY_CHAT_TEMPLATE_RECOMMENDS_PROCESSOR_KWARGS = parse_version(transformers_version) >= parse_version(
     "5.4.0.dev0"
 )
-_TRANSFORMERS_SUPPORTS_USE_BIDIRECTIONAL_ATTENTION = parse_version(transformers_version) >= parse_version("4.56.2")
 _TRANSFORMERS_SUPPORTS_IS_CAUSAL_FALSE = parse_version(transformers_version) >= parse_version("5.2.0")
 
 # The size/output kwargs of apply_chat_template, which a bare tokenizer wants as top-level kwargs.
@@ -197,18 +155,10 @@ TRANSFORMER_TASK_TO_AUTO_MODEL: dict[TransformerTask, Any] = {
     "feature-extraction": AutoModel,  # Used by SentenceTransformer, also covers "image-feature-extraction"
     "sequence-classification": AutoModelForSequenceClassification,  # Used by CrossEncoder
     "text-generation": AutoModelForCausalLM,  # Used by CrossEncoder
+    "any-to-any": AutoModelForMultimodalLM,  # Used by CrossEncoder, also covers "image-text-to-text"
     "fill-mask": AutoModelForMaskedLM,  # Used by SparseEncoder
     "retrieval": None,  # Used by MultiVectorEncoder, via _resolve_retrieval_model_class
 }
-
-try:
-    from transformers import AutoModelForMultimodalLM
-
-    TRANSFORMER_TASK_TO_AUTO_MODEL["any-to-any"] = (
-        AutoModelForMultimodalLM  # Used by CrossEncoder, also covers "image-text-to-text"
-    )
-except ImportError:
-    pass
 
 # Default (modality_config, module_output_name) per transformer task.
 # Used as the fallback when loading models saved before modality_config was introduced,
@@ -272,28 +222,22 @@ _ENCODER_ONLY_MODELS: list[tuple[type, str, str]] = [
 ]
 
 # Hard-coded modality configs for model types that can't be handled by the general inference path.
-# Each entry maps a model_type string to (modality_config, module_output_name, validate_output_names).
-# When validate_output_names is True, each modality's method_output_name is validated at runtime
-# against the model method's return type via _infer_method_output_name (for transformers v4/v5 compat).
-_AUDIO_MODALITY_CONFIG: tuple[ModalityConfig, str, bool] = (
+_AUDIO_MODALITY_CONFIG: tuple[ModalityConfig, str] = (
     {
         "audio": {"method": "forward", "method_output_name": "last_hidden_state"},
         ("audio", "text"): {"method": "forward", "method_output_name": "last_hidden_state"},
     },
     "token_embeddings",
-    False,
 )
 
-_FEATURE_EXTRACTION_EDGE_CASES: dict[str, tuple[ModalityConfig, str, bool]] = {
-    # Models with custom get_*_features methods that need output name validation
+_FEATURE_EXTRACTION_EDGE_CASES: dict[str, tuple[ModalityConfig, str]] = {
     "blip": (
         {
             "text": {"method": "get_text_features", "method_output_name": "pooler_output"},
             "image": {"method": "get_image_features", "method_output_name": "pooler_output"},
-            ("image", "text"): {"method": "get_multimodal_features", "method_output_name": "pooler_output"},
+            ("image", "text"): {"method": "get_multimodal_features", "method_output_name": None},
         },
         "sentence_embedding",
-        True,
     ),
     "blip-2": (
         {
@@ -301,7 +245,6 @@ _FEATURE_EXTRACTION_EDGE_CASES: dict[str, tuple[ModalityConfig, str, bool]] = {
             "image": {"method": "get_image_features", "method_output_name": "last_hidden_state"},
         },
         "token_embeddings",
-        True,
     ),
     "sam3": (
         {
@@ -309,7 +252,6 @@ _FEATURE_EXTRACTION_EDGE_CASES: dict[str, tuple[ModalityConfig, str, bool]] = {
             "image": {"method": "get_vision_features", "method_output_name": "last_hidden_state"},
         },
         "token_embeddings",
-        True,
     ),
     "flava": (
         {
@@ -317,7 +259,6 @@ _FEATURE_EXTRACTION_EDGE_CASES: dict[str, tuple[ModalityConfig, str, bool]] = {
             "image": {"method": "get_image_features", "method_output_name": "pooler_output"},
         },
         "token_embeddings",
-        True,
     ),
     # Models supporting text+image without message format
     "git": (
@@ -326,7 +267,6 @@ _FEATURE_EXTRACTION_EDGE_CASES: dict[str, tuple[ModalityConfig, str, bool]] = {
             ("image", "text"): {"method": "forward", "method_output_name": "last_hidden_state"},
         },
         "token_embeddings",
-        False,
     ),
     "visual_bert": (
         {
@@ -334,33 +274,27 @@ _FEATURE_EXTRACTION_EDGE_CASES: dict[str, tuple[ModalityConfig, str, bool]] = {
             ("image", "text"): {"method": "forward", "method_output_name": "last_hidden_state"},
         },
         "token_embeddings",
-        False,
     ),
     # Only combined (image, text) input is supported, no text-only nor image-only
     "kosmos-2": (
         {("image", "text"): {"method": "forward", "method_output_name": "last_hidden_state"}},
         "token_embeddings",
-        False,
     ),
     "grounding-dino": (
         {("image", "text"): {"method": "forward", "method_output_name": "last_hidden_state"}},
         "token_embeddings",
-        False,
     ),
     "mm-grounding-dino": (
         {("image", "text"): {"method": "forward", "method_output_name": "last_hidden_state"}},
         "token_embeddings",
-        False,
     ),
     "paligemma": (
         {("image", "text"): {"method": "forward", "method_output_name": "last_hidden_state"}},
         "token_embeddings",
-        False,
     ),
     "vilt": (
         {("image", "text"): {"method": "forward", "method_output_name": "last_hidden_state"}},
         "token_embeddings",
-        False,
     ),
     # Image+text supported without message format, plus image-only
     "layoutlmv3": (
@@ -369,14 +303,12 @@ _FEATURE_EXTRACTION_EDGE_CASES: dict[str, tuple[ModalityConfig, str, bool]] = {
             ("image", "text"): {"method": "forward", "method_output_name": "last_hidden_state"},
         },
         "token_embeddings",
-        False,
     ),
     "got_ocr2": (
         {
             "image": {"method": "forward", "method_output_name": "last_hidden_state"},
         },
         "token_embeddings",
-        False,
     ),
     # All modalities via forward
     "idefics": (
@@ -386,7 +318,6 @@ _FEATURE_EXTRACTION_EDGE_CASES: dict[str, tuple[ModalityConfig, str, bool]] = {
             ("image", "text"): {"method": "forward", "method_output_name": "last_hidden_state"},
         },
         "token_embeddings",
-        False,
     ),
     "florence2": (
         {
@@ -395,7 +326,6 @@ _FEATURE_EXTRACTION_EDGE_CASES: dict[str, tuple[ModalityConfig, str, bool]] = {
             ("image", "text"): {"method": "forward", "method_output_name": "last_hidden_state"},
         },
         "token_embeddings",
-        False,
     ),
     # Audio encoder models: we load only the encoder, so text decoding is not available
     "hubert": _AUDIO_MODALITY_CONFIG,
@@ -411,7 +341,7 @@ _FEATURE_EXTRACTION_EDGE_CASES: dict[str, tuple[ModalityConfig, str, bool]] = {
     "voxtral_realtime": _AUDIO_MODALITY_CONFIG,
 }
 
-_FILL_MASK_EDGE_CASES: dict[str, tuple[ModalityConfig, str, bool]] = {
+_FILL_MASK_EDGE_CASES: dict[str, tuple[ModalityConfig, str]] = {
     # wav2vec2's forward outputs 'logits' rather than 'last_hidden_state' for fill-mask,
     # but accepts audio input rather than text
     "wav2vec2": (
@@ -419,7 +349,6 @@ _FILL_MASK_EDGE_CASES: dict[str, tuple[ModalityConfig, str, bool]] = {
             "audio": {"method": "forward", "method_output_name": "logits"},
         },
         "token_embeddings",
-        False,
     ),
 }
 
@@ -429,7 +358,6 @@ _TEXT_GENERATION_EDGE_CASES = {
             "image": {"method": "forward", "method_output_name": "logits"},
         },
         "causal_logits",
-        False,
     ),
     # Models supporting text+image without message format, but no image-only
     "git": (
@@ -438,7 +366,6 @@ _TEXT_GENERATION_EDGE_CASES = {
             ("image", "text"): {"method": "forward", "method_output_name": "logits"},
         },
         "causal_logits",
-        False,
     ),
     # The Whisper decoder is text only
     "whisper": (
@@ -446,7 +373,6 @@ _TEXT_GENERATION_EDGE_CASES = {
             "text": {"method": "forward", "method_output_name": "logits"},
         },
         "causal_logits",
-        False,
     ),
 }
 
@@ -456,7 +382,6 @@ _ANY_TO_ANY_EDGE_CASES = {
             "image": {"method": "forward", "method_output_name": "logits"},
         },
         "causal_logits",
-        False,
     ),
     "florence2": (
         {
@@ -465,7 +390,6 @@ _ANY_TO_ANY_EDGE_CASES = {
             ("image", "text"): {"method": "forward", "method_output_name": "logits"},
         },
         "causal_logits",
-        False,
     ),
     # Models supporting text+image without message format, but no image-only
     "git": (
@@ -474,28 +398,23 @@ _ANY_TO_ANY_EDGE_CASES = {
             ("image", "text"): {"method": "forward", "method_output_name": "logits"},
         },
         "causal_logits",
-        False,
     ),
     # Only combined (image, text) input is supported, no text-only nor image-only
     "blip": (
         {("image", "text"): {"method": "forward", "method_output_name": "logits"}},
         "causal_logits",
-        False,
     ),
     "blip-2": (
         {("image", "text"): {"method": "forward", "method_output_name": "logits"}},
         "causal_logits",
-        False,
     ),
     "kosmos-2": (
         {("image", "text"): {"method": "forward", "method_output_name": "logits"}},
         "causal_logits",
-        False,
     ),
     "paligemma": (
         {("image", "text"): {"method": "forward", "method_output_name": "logits"}},
         "causal_logits",
-        False,
     ),
     # Models supporting text+audio, but no text-only
     "voxtral_realtime": (
@@ -504,11 +423,10 @@ _ANY_TO_ANY_EDGE_CASES = {
             ("audio", "text"): {"method": "forward", "method_output_name": "logits"},
         },
         "causal_logits",
-        False,
     ),
 }
 
-_EDGE_CASE_MODALITY_CONFIGS: dict[str, dict[str, tuple[ModalityConfig, str, bool]]] = {
+_EDGE_CASE_MODALITY_CONFIGS: dict[str, dict[str, tuple[ModalityConfig, str]]] = {
     "feature-extraction": _FEATURE_EXTRACTION_EDGE_CASES,
     "text-generation": _TEXT_GENERATION_EDGE_CASES,
     "any-to-any": _ANY_TO_ANY_EDGE_CASES,
@@ -706,7 +624,7 @@ class Transformer(InputModule):
             - ``"text-generation"``: :class:`~transformers.AutoModelForCausalLM`, e.g. used by generative
               :class:`~sentence_transformers.cross_encoder.model.CrossEncoder` models. Sets the ``tokenizer`` padding_side to "left".
             - ``"any-to-any"``: :class:`~transformers.AutoModelForMultimodalLM`, e.g. used by multimodal generative
-              :class:`~sentence_transformers.cross_encoder.model.CrossEncoder` models (requires transformers v5+). Sets the
+              :class:`~sentence_transformers.cross_encoder.model.CrossEncoder` models. Sets the
               ``tokenizer`` padding_side to "left".
             - ``"fill-mask"``: :class:`~transformers.AutoModelForMaskedLM`, e.g. used by
               :class:`~sentence_transformers.sparse_encoder.model.SparseEncoder`.
@@ -839,11 +757,6 @@ class Transformer(InputModule):
     ) -> None:
         super().__init__()
         if transformer_task not in TRANSFORMER_TASK_TO_AUTO_MODEL:
-            if transformer_task == "any-to-any":
-                raise ImportError(
-                    "The 'any-to-any' transformer task requires transformers v5+. "
-                    "Please upgrade transformers with `pip install transformers>=5.0.0`."
-                )
             raise ValueError(
                 f"Unsupported transformer_task '{transformer_task}'. Supported tasks are: {list(TRANSFORMER_TASK_TO_AUTO_MODEL.keys())}"
             )
@@ -929,7 +842,6 @@ class Transformer(InputModule):
                 )
 
             if do_lower_case:
-                # NOTE: All Transformers v5 tokenizers are fast tokenizers, but we keep the v4 branch for compatibility
                 if self.tokenizer.is_fast:
                     normalizer = self.tokenizer.backend_tokenizer.normalizer
                     if not _has_lowercase(normalizer):
@@ -940,8 +852,6 @@ class Transformer(InputModule):
                             new_normalizers.append(normalizer)
                         self.tokenizer.backend_tokenizer.normalizer = NormalizerSequence(new_normalizers)
                 else:
-                    # Some v4 Tokenizers have do_lower_case as property without a setter, and those often
-                    # have a basic_tokenizer on which do_lower_case can be set.
                     try:
                         self.tokenizer.do_lower_case = do_lower_case
                     except AttributeError:
@@ -1128,16 +1038,6 @@ class Transformer(InputModule):
         ):
             return False
 
-        try:
-            from transformers import DataCollatorWithFlattening
-            from transformers.modeling_flash_attention_utils import lazy_import_flash_attention
-        except ImportError:
-            logger.debug(
-                "Consider upgrading to transformers >= 5.0.0 to skip padding for text-only inputs, "
-                "which can significantly speed up processing."
-            )
-            return False
-
         if not self._is_flash_attention_requested():
             return False
 
@@ -1186,15 +1086,7 @@ class Transformer(InputModule):
         if self.tokenizer is not None:
             return self.tokenizer.model_max_length
 
-        # Get text config for multi-modal models that don't have a tokenizer
-        if hasattr(self.model.config, "get_text_config"):
-            text_config = self.model.config.get_text_config()
-        else:
-            text_config = self.model.config
-
-        if hasattr(text_config, "max_position_embeddings"):
-            return text_config.max_position_embeddings
-        return None
+        return getattr(self.model.config.get_text_config(), "max_position_embeddings", None)
 
     @max_seq_length.setter
     def max_seq_length(self, value: int | None) -> None:
@@ -1261,10 +1153,6 @@ class Transformer(InputModule):
 
     def _is_flash_attention_requested(self) -> bool:
         """Whether the loaded model was configured for FlashAttention-2 (via ``attn_implementation``)."""
-        try:
-            from transformers.utils.generic import is_flash_attention_requested
-        except ImportError:
-            return False
         attn_impl = getattr(self.config, "_attn_implementation", None)
         if attn_impl is None:
             # E.g. ONNX/OpenVINO-loaded configs never materialize _attn_implementation.
@@ -1800,8 +1688,7 @@ class Transformer(InputModule):
 
         1. **Message modality**: delegates to :meth:`_process_chat_messages`.
         2. **Multi-modal processor** (:class:`ProcessorMixin`): delegates to
-           :meth:`_call_multimodal_processor`, which handles both legacy (flat kwargs) and
-           transformers v5 (per-modality kwargs) calling conventions.
+           :meth:`_call_multimodal_processor`.
         3. **Single-modality processor** (tokenizer, feature extractor, image/video processor):
            delegates to :meth:`_call_single_modality_processor`, which matches the processor
            type and passes the primary input as a positional argument when available.
@@ -1839,7 +1726,7 @@ class Transformer(InputModule):
         modality_kwargs: dict[str, dict[str, Any]],
         common_kwargs: dict[str, Any],
     ) -> dict[str, Any]:
-        """Call a :class:`ProcessorMixin` processor, handling both legacy and v5 calling conventions."""
+        """Call a :class:`ProcessorMixin` processor, using per-modality or flat kwargs."""
         # `*ForRetrieval` processors reject raw image strings, and the retrieval path skips the chat
         # template that resolves them elsewhere: load URLs / paths / base64 here (also converts to RGB).
         if self.transformer_task == "retrieval" and "image" in processor_inputs:
@@ -1855,11 +1742,8 @@ class Transformer(InputModule):
         # Convert modality keys to processor argument names (e.g., "image" -> "images")
         processor_inputs = {MODALITY_TO_PROCESSOR_ARG.get(key, key): value for key, value in processor_inputs.items()}
 
-        # Some transformers processors are still outdated, and don't accept common_kwargs, etc.
-        if (
-            self.config.model_type in {"clipseg", "whisper", "sam3"}
-            or not _TRANSFORMERS_PROCESSOR_SUPPORTS_MODALITY_KWARGS
-        ):
+        # These processors expect flat kwargs, but may be updated in future transformers versions.
+        if self.config.model_type in {"clipseg", "whisper", "sam3"}:
             # Check against the only valid multimodal modality for these architectures
             if modality == ("audio", "text"):
                 # Audio must have priority for whisper, to correctly set padding to max_length
@@ -1868,7 +1752,6 @@ class Transformer(InputModule):
                 kwargs = modality_kwargs[modality]
             return self.processor(**processor_inputs, **kwargs, **common_kwargs)
 
-        # This is the much cleaner transformers v5 approach
         return self.processor(
             **processor_inputs,
             text_kwargs=modality_kwargs["text"],
@@ -2328,29 +2211,16 @@ class Transformer(InputModule):
 
     @staticmethod
     def _warn_on_unsupported_attention_config(config: PretrainedConfig) -> None:
-        """Warn if the config requests bidirectional attention settings not supported by the installed transformers version."""
-        configs_to_check: list[PretrainedConfig] = [config]
-        if hasattr(config, "sub_configs"):
-            for sub_config_name in config.sub_configs.keys():
-                sub_config = getattr(config, sub_config_name, None)
-                if isinstance(sub_config, PretrainedConfig):
-                    configs_to_check.append(sub_config)
+        if _TRANSFORMERS_SUPPORTS_IS_CAUSAL_FALSE:
+            return
 
-        def warn_if_unsupported(param: str, expected_value: bool, is_supported: bool, min_version: str) -> None:
-            if is_supported or not any(getattr(cfg, param, None) is expected_value for cfg in configs_to_check):
-                return
+        configs = [config] + [getattr(config, name, None) for name in config.sub_configs]
+        if any(getattr(cfg, "is_causal", None) is False for cfg in configs):
             logger.warning(
-                f"The model config specifies `{param}={expected_value}`, but the installed "
-                f"`transformers` version ({transformers_version}) may not support this parameter, "
-                "in which case it may be silently ignored and the model will fall back to its default attention "
-                "behavior (often causal), likely producing degraded model outputs. Consider upgrading with "
-                f'`pip install -U "transformers>={min_version}"`.'
+                f"The model config specifies `is_causal=False`, but the installed `transformers` version "
+                f"({transformers_version}) may silently ignore it and use causal attention. "
+                'Consider upgrading with `pip install -U "transformers>=5.2.0"`.'
             )
-
-        warn_if_unsupported(
-            "use_bidirectional_attention", True, _TRANSFORMERS_SUPPORTS_USE_BIDIRECTIONAL_ATTENTION, "4.56.2"
-        )
-        warn_if_unsupported("is_causal", False, _TRANSFORMERS_SUPPORTS_IS_CAUSAL_FALSE, "5.2.0")
 
     def _load_model(
         self,
@@ -2528,37 +2398,21 @@ class Transformer(InputModule):
     ) -> tuple[ModalityConfig, str] | None:
         """Return a ``(modality_config, module_output_name)`` for model types that cannot be handled
         by the general :meth:`infer_modalities` inference path, or ``None`` to fall through.
-
-        Looks up the model type in the task-specific edge case configs from
-        :data:`_EDGE_CASE_MODALITY_CONFIGS`. For entries that require output name validation
-        (transformers v4/v5 compat), resolves each modality's ``method_output_name`` against the
-        actual model method via :meth:`_infer_method_output_name`.
         """
-        task_edge_cases = _EDGE_CASE_MODALITY_CONFIGS.get(self.transformer_task)
-        if task_edge_cases is None:
-            return None
-
-        entry = task_edge_cases.get(model.config.model_type)
+        entry = _EDGE_CASE_MODALITY_CONFIGS.get(self.transformer_task, {}).get(model.config.model_type)
         if entry is None:
             return None
 
-        raw_config, module_output_name, validate_output_names = entry
-        if not validate_output_names:
-            return raw_config, module_output_name
-
-        modality_config: ModalityConfig = {}
-        for modality, params in raw_config.items():
+        modality_config, module_output_name = entry
+        modalities: ModalityConfig = {}
+        for modality, params in modality_config.items():
             if not hasattr(model, params["method"]):
                 logger.warning_once(
                     f"Model does not have method {params['method']!r} for modality {modality!r}. Skipping."
                 )
                 continue
-            method = getattr(model, params["method"])
-            modality_config[modality] = {
-                "method": params["method"],
-                "method_output_name": self._infer_method_output_name(params["method_output_name"], method),
-            }
-        return modality_config, module_output_name
+            modalities[modality] = params.copy()
+        return modalities, module_output_name
 
     def infer_modalities_from_processor(
         self,
@@ -2572,7 +2426,7 @@ class Transformer(InputModule):
             "video_processor": "video",
         }
         if isinstance(processor, ProcessorMixin):
-            processor_attributes = self._get_processor_attributes() or {}
+            processor_attributes = processor.get_attributes()
             return [
                 modality_name
                 for processor_attribute, modality_name in processor_attribute_mapping.items()
@@ -2594,19 +2448,6 @@ class Transformer(InputModule):
             "Returning an empty modality list."
         )
         return []
-
-    def _get_processor_attributes(self) -> list[str] | None:
-        """Get the attributes of the processor if available. Will be removed in the future as transformers v5
-        becomes the minimum requirement.
-
-        Returns:
-            list[str] | None: The processor attribute names, or None if not available.
-        """
-        if hasattr(self.processor, "get_attributes"):  # Transformers v5+
-            return self.processor.get_attributes()
-        elif hasattr(self.processor, "attributes"):  # Transformers v4
-            return self.processor.attributes
-        return None
 
     @staticmethod
     def _get_method_output_fields(method: Callable) -> list[str] | None:
@@ -2635,19 +2476,6 @@ class Transformer(InputModule):
         if output_class is None:
             return None
         return [field.name for field in fields(output_class)]
-
-    @staticmethod
-    def _infer_method_output_name(method_output_name: str, method: Callable) -> str | None:
-        """Validate that ``method_output_name`` is present in the method's return type annotation.
-
-        Returns the name if found, or ``None`` if the method's output type does not include it.
-        Primarily needed for transformers v4 compatibility: v5 often allows ``pooler_output``
-        from ``get_..._features`` methods, but v4 didn't use ``BaseModelOutputWithPooling`` yet.
-        """
-        output_fields = Transformer._get_method_output_fields(method) or []
-        if method_output_name in output_fields:
-            return method_output_name
-        return None
 
     def save(self, output_path: str, *args, safe_serialization: bool = True, **kwargs) -> None:
         """Save the model, processor, and module config to ``output_path``."""
