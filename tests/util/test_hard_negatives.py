@@ -1126,7 +1126,7 @@ def test_custom_dataset_transform(dataset: Dataset, static_retrieval_mrl_en_v1_m
     assert result.to_dict() == expected.to_dict()
 
 
-@pytest.mark.parametrize("output_format", ["triplet", "n-tuple"])
+@pytest.mark.parametrize("output_format", ["triplet", "n-tuple", "labeled-list"])
 @pytest.mark.parametrize("output_scores", [False, True])
 @pytest.mark.parametrize("num_negatives", [3, 4])
 def test_uneven_positives_match_expected_rows(
@@ -1174,6 +1174,12 @@ def test_uneven_positives_match_expected_rows(
                     {**row, "negative": negative, "scores": [scores[positive], scores[negative]]}
                     for negative in negatives
                 )
+            elif output_format == "labeled-list":
+                row["passage"] = [positive, *negatives]
+                row["scores"] = [scores[passage] for passage in row["passage"]]
+                if not output_scores:
+                    row["labels"] = [1] + [0] * len(negatives)
+                expected.append(row)
             elif len(negatives) == num_negatives:
                 expected.append(
                     {
@@ -2027,6 +2033,27 @@ def test_min_score_counts_only_remaining_candidates(capsys: pytest.CaptureFixtur
     assert result["negative"] == ["keep"]
     output = capsys.readouterr().out
     assert any("Skipped 1 potential negatives" in line and "min_score" in line for line in output.splitlines())
+
+
+@pytest.mark.parametrize("margin", [{"absolute_margin": 0.1}, {"relative_margin": 0.1}])
+def test_margin_uses_hardest_positive_of_each_query(margin: dict[str, float]) -> None:
+    """The harder positive for q is a valid negative for q2, even with identical query embeddings."""
+    model = ControlledNegativeScoreModel()
+    model.embeddings = {
+        text: torch.tensor([score, math.sqrt(1 - score**2)])
+        for text, score in [("q", 1.0), ("p_easy", 0.9), ("p_hard", 0.6), ("n_close", 0.58), ("n_far", 0.3)]
+    }
+    model.embeddings["q2"] = model.embeddings["q"]
+    result = mine_hard_negatives(
+        dataset=Dataset.from_dict({"query": ["q", "q2", "q"], "positive": ["p_easy", "p_easy", "p_hard"]}),
+        model=model,
+        corpus=["n_close", "n_far"],
+        range_max=2,
+        num_negatives=1,
+        verbose=False,
+        **margin,
+    )
+    assert result["negative"] == ["n_far", "n_far", "p_hard"]
 
 
 def test_relative_margin_with_negative_positive_score() -> None:
