@@ -140,6 +140,22 @@ def test_scalar_quantize_preserves_bucket_edges_on_read_only_input(precision: st
     np.testing.assert_array_equal(result, expected.astype(precision), strict=True)
 
 
+def test_int8_quantize_reuses_saved_ranges(tmp_path) -> None:
+    rng = np.random.default_rng(0)
+    calibration = rng.standard_normal((20, 8)).astype(np.float32)
+    embeddings = rng.standard_normal((4, 8)).astype(np.float32)
+    ranges_path = tmp_path / "ranges.npy"
+    np.save(ranges_path, np.array([calibration.min(axis=0), calibration.max(axis=0)]))
+
+    expected = quantize_embeddings(embeddings, precision="int8", calibration_embeddings=calibration)
+    batches = [
+        quantize_embeddings(batch, precision="int8", ranges=np.load(ranges_path))
+        for batch in (embeddings[:3], embeddings[3:])
+    ]
+
+    np.testing.assert_array_equal(np.concatenate(batches), expected, strict=True)
+
+
 @pytest.mark.parametrize("precision", ["int8", "uint8"])
 @pytest.mark.parametrize("input_type", ["vector", "matrix", "multi_vector"])
 def test_scalar_quantize_single_embedding_without_calibration_raises(precision: str, input_type: str) -> None:
