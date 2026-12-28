@@ -107,14 +107,19 @@ class MSEEvaluator(BaseEvaluator):
         self, model: SentenceTransformer, output_path: str | None = None, epoch=-1, steps=-1
     ) -> dict[str, float]:
         target_embeddings = self.embed_inputs(model, self.target_sentences)
+        return self._compute_metrics(model, target_embeddings)
 
-        mse = ((self.source_embeddings - target_embeddings) ** 2).mean()
+    def _compute_metrics(self, model: SentenceTransformer, target_embeddings: np.ndarray) -> dict[str, float]:
+        mse = self._compute_mse(target_embeddings)
         mse = (mse * 100).item()
 
         logger.info(f"MSE (*100):\t{mse:4f}")
 
         # Return negative score as SentenceTransformers maximizes the performance
         return {"negative_mse": -mse}
+
+    def _compute_mse(self, target_embeddings: np.ndarray):
+        return ((self.source_embeddings - target_embeddings) ** 2).mean()
 
     def embed_inputs(
         self,
