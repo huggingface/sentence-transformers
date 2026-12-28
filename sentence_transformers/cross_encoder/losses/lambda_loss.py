@@ -155,7 +155,9 @@ class LambdaLoss(nn.Module):
 
         Requirements:
             1. Query with multiple documents (listwise approach)
-            2. Documents must have relevance scores/labels. Both binary and continuous labels are supported.
+            2. Documents must have non-negative relevance scores/labels. Both binary and continuous labels are supported.
+               The NDCG-based weighting schemes compute gains as ``2 ** label - 1`` after clamping labels to 0, so all
+               documents with a label of 0 or below count as equally irrelevant.
 
         Inputs:
             +----------------------------------------+--------------------------------+-------------------------------+
@@ -167,6 +169,10 @@ class LambdaLoss(nn.Module):
         Recommendations:
             - Use :class:`~sentence_transformers.util.hard_negatives.mine_hard_negatives` with ``output_format="labeled-list"``
               to convert question-answer pairs to the required input format with hard negatives.
+            - If your labels are raw logits from a CrossEncoder teacher, such as the scores from
+              :class:`~sentence_transformers.util.hard_negatives.mine_hard_negatives` with ``output_scores=True``,
+              convert them to non-negative relevance labels before training, e.g. with a sigmoid. The best
+              conversion depends on the teacher and the data.
 
         Relations:
             - :class:`~sentence_transformers.cross_encoder.losses.LambdaLoss` anecdotally performs better than
