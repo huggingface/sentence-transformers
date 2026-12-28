@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import logging
-from collections import defaultdict
+from collections import defaultdict, deque
 from functools import partial
 from typing import TYPE_CHECKING
 
@@ -229,9 +229,9 @@ class ParaphraseMiningEvaluator(BaseEvaluator):
                 connected_subgraph_nodes.add(a)
 
                 # Add all nodes in the connected graph, following only the pairs marked as duplicates
-                neighbor_nodes_queue = [node for node, is_duplicate in graph[a].items() if is_duplicate]
+                neighbor_nodes_queue = deque(node for node, is_duplicate in graph[a].items() if is_duplicate)
                 while len(neighbor_nodes_queue) > 0:
-                    node = neighbor_nodes_queue.pop(0)
+                    node = neighbor_nodes_queue.popleft()
                     if node not in connected_subgraph_nodes:
                         connected_subgraph_nodes.add(node)
                         neighbor_nodes_queue.extend(n for n, is_duplicate in graph[node].items() if is_duplicate)

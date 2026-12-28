@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import json
 from collections import defaultdict
+from itertools import combinations
 from multiprocessing.reduction import ForkingPickler
 from pathlib import Path
 
@@ -81,6 +82,19 @@ def test_add_transitive_closure_ignores_non_duplicate_pairs(non_duplicate_id: st
     for id in ("a", "b", "c"):
         assert not evaluator.duplicates[id]["d"]
         assert not evaluator.duplicates["d"][id]
+
+
+def test_add_transitive_closure_merges_densely_labeled_groups() -> None:
+    """Fully labeled groups linked by a single pair are merged, while unrelated groups stay separate."""
+    groups = [range(0, 40), range(40, 80), range(80, 100)]
+    duplicates = [pair for group in groups for pair in combinations(group, 2)]
+    duplicates.append((39, 40))
+    sentences = {i: f"sentence {i}" for i in range(100)}
+    evaluator = ParaphraseMiningEvaluator(sentences, duplicates, add_transitive_closure=True)
+
+    expected = {pair for group in (range(80), range(80, 100)) for pair in combinations(group, 2)}
+    assert {(a, b) for a, b in combinations(sentences, 2) if evaluator.duplicates[a][b]} == expected
+    assert evaluator.total_num_duplicates == len(expected)
 
 
 @pytest.mark.parametrize("duplicate_pair", [("a", "b"), ("a", "c"), ("b", "c")])
