@@ -30,7 +30,7 @@ def main():
     # 1. Define our CrossEncoder model
     # Loading in fp32 is preferred for training if your memory can handle it
     model = CrossEncoder(model_name, model_kwargs={"torch_dtype": "float32"})
-    print("Model max length:", model.max_length)
+    print("Model max length:", model.max_seq_length)
     print("Model num labels:", model.num_labels)
 
     # 2. Load the MS MARCO dataset: https://huggingface.co/datasets/sentence-transformers/msmarco
