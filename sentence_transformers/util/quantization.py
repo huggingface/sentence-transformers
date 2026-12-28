@@ -419,23 +419,38 @@ def _rescore_candidates(
 
 
 def _get_quantization_ranges(
-    embeddings: np.ndarray,
+    embeddings: np.ndarray | list[np.ndarray],
     precision: Literal["int8", "uint8"],
     calibration_embeddings: np.ndarray | None,
 ) -> np.ndarray:
     if calibration_embeddings is None:
-        if embeddings.ndim == 1 or embeddings.shape[0] == 1:
+        if isinstance(embeddings, list):
+            if any(matrix.shape[1:] != embeddings[0].shape[1:] for matrix in embeddings):
+                raise ValueError("All multi-vector embeddings must have the same embedding dimension.")
+            count = sum(map(len, embeddings))
+        else:
+            count = 1 if embeddings.ndim == 1 else len(embeddings)
+        if count == 1:
             raise ValueError(
                 f"Cannot compute {precision} quantization ranges from a single embedding. "
                 "Call `quantize_embeddings` with `ranges` or `calibration_embeddings` "
                 "from a representative set of embeddings instead."
             )
-        if embeddings.shape[0] < 100:
+        if count < 100:
             logger.warning(
-                f"Computing {precision} quantization buckets based on {len(embeddings)} embeddings."
+                f"Computing {precision} quantization buckets based on {count} embeddings."
                 f" {precision} quantization is more stable with `ranges` calculated from more embeddings "
                 "or a `calibration_embeddings` that can be used to calculate the buckets."
             )
+        if isinstance(embeddings, list):
+            # Fold in one document at a time instead of concatenating all token embeddings.
+            matrices = (matrix for matrix in embeddings if len(matrix))
+            first = next(matrices)
+            lower, upper = np.min(first, axis=0), np.max(first, axis=0)
+            for matrix in matrices:
+                lower = np.minimum(lower, matrix.min(axis=0))
+                upper = np.maximum(upper, matrix.max(axis=0))
+            return np.stack((lower, upper))
         calibration_embeddings = embeddings
     return np.vstack((np.min(calibration_embeddings, axis=0), np.max(calibration_embeddings, axis=0)))
 
@@ -501,37 +516,21 @@ def quantize_embeddings(
         if isinstance(embeddings[0], Tensor):
             embeddings = [_tensor_to_numpy(embedding) for embedding in embeddings]
         if isinstance(embeddings[0], np.ndarray) and embeddings[0].ndim == 2:
-            # Calibrate once so all documents use the same ranges.
-            if precision.endswith("int8") and ranges is None:
-                calibration_data = (
-                    np.concatenate(embeddings, axis=0) if calibration_embeddings is None else calibration_embeddings
-                )
-                if len(calibration_data):
-                    ranges = _get_quantization_ranges(calibration_data, precision, calibration_embeddings)
-            return [
-                quantize_embeddings(
-                    matrix, precision=precision, ranges=ranges, calibration_embeddings=calibration_embeddings
-                )
-                for matrix in embeddings
-            ]
-        embeddings = np.array(embeddings)
-    if embeddings.dtype in (np.uint8, np.int8):
+            if precision not in ("int8", "uint8"):
+                return [quantize_embeddings(matrix, precision=precision) for matrix in embeddings]
+        else:
+            embeddings = np.array(embeddings)
+
+    matrices = embeddings if isinstance(embeddings, list) else [embeddings]
+    if any(matrix.dtype in (np.uint8, np.int8) for matrix in matrices):
         raise Exception("Embeddings to quantize must be float rather than int8 or uint8.")
 
-    if embeddings.ndim == 2 and embeddings.shape[0] == 0:
-        # A (0, dim) matrix (e.g. a fully-masked multi-vector document) has nothing to calibrate or
-        # pack: return the correctly-shaped empty output for the precision.
-        dim = embeddings.shape[1]
-        if precision.endswith("int8"):
-            return np.zeros((0, dim), dtype=np.int8 if precision == "int8" else np.uint8)
-        if precision.endswith("binary"):
-            return np.zeros((0, (dim + 7) // 8), dtype=np.int8 if precision == "binary" else np.uint8)
-
-    if precision == "float32":
-        return embeddings.astype(np.float32)
-
     if precision in ("int8", "uint8"):
-        # Either use the 1. provided ranges, 2. the calibration dataset or 3. the provided embeddings
+        if not any(map(len, matrices)):
+            empty = [matrix.astype(precision) for matrix in matrices]
+            return empty if isinstance(embeddings, list) else empty[0]
+
+        # All documents share the same bucket boundaries and step sizes.
         if ranges is None:
             ranges = _get_quantization_ranges(embeddings, precision, calibration_embeddings)
         ranges = ranges.astype(np.float32, copy=False)
@@ -539,13 +538,21 @@ def quantize_embeddings(
         steps = (ranges[1, :] - starts) / 255
         steps = np.where(steps == 0, 1, steps)
 
-        q_vals = embeddings - starts
-        q_vals /= steps
-        np.floor(q_vals, out=q_vals)
-        np.clip(q_vals, 0, 255, out=q_vals)
-        if precision == "int8":
-            q_vals -= 128
-        return q_vals.astype(precision)
+        def quantize(matrix: np.ndarray) -> np.ndarray:
+            q_vals = matrix - starts
+            q_vals /= steps
+            np.floor(q_vals, out=q_vals)
+            np.clip(q_vals, 0, 255, out=q_vals)
+            if precision == "int8":
+                q_vals -= 128
+            return q_vals.astype(precision)
+
+        if isinstance(embeddings, list):
+            return [quantize(matrix) for matrix in embeddings]
+        return quantize(embeddings)
+
+    if precision == "float32":
+        return embeddings.astype(np.float32)
 
     if precision == "binary":
         return (np.packbits(embeddings > 0, axis=-1) - 128).astype(np.int8)

@@ -253,6 +253,26 @@ def test_quantize_multi_vector_calibrates_once(precision: str, calibration_sourc
     assert maximum.call_count == expected_scans
 
 
+@pytest.mark.parametrize("precision", ["int8", "uint8"])
+def test_multi_vector_ranges_span_documents_without_concatenating_tokens(precision: str) -> None:
+    matrices = [
+        np.empty((0, 2), dtype=np.float32),
+        np.array([[0, 255], [128, 64]], dtype=np.float16),
+        np.array([[255, 0]], dtype=np.float32),
+    ]
+    expected = quantize_embeddings(np.concatenate(matrices), precision)
+    with patch.object(np, "concatenate", side_effect=AssertionError("Unexpected corpus copy")):
+        result = quantize_embeddings(matrices, precision)
+
+    assert [matrix.shape for matrix in result] == [(0, 2), (2, 2), (1, 2)]
+    np.testing.assert_array_equal(np.concatenate(result), expected, strict=True)
+
+
+def test_multi_vector_calibration_rejects_broadcastable_widths() -> None:
+    with pytest.raises(ValueError):
+        quantize_embeddings([np.ones((2, 1)), np.ones((2, 3))], "int8")
+
+
 skip_without_faiss = pytest.mark.skipif(importlib.util.find_spec("faiss") is None, reason="faiss not installed")
 skip_without_usearch = pytest.mark.skipif(importlib.util.find_spec("usearch") is None, reason="usearch not installed")
 
