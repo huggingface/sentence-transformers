@@ -258,9 +258,13 @@ def test_model_init_uses_current_preprocessing(stsb_bert_tiny_model, tmp_path):
     inputs = {}
     seeds = []
 
-    class CheckProcessor(TrainerCallback):
+    class CheckPreprocessing(TrainerCallback):
         def on_init_end(self, args, state, control, model, processing_class, **kwargs):
             assert processing_class is model.processor
+
+        def on_train_begin(self, args, state, control, model, processing_class, eval_dataloader, **kwargs):
+            assert processing_class is model.processor
+            assert eval_dataloader is None
 
     def record_anchor(module, args):
         # MultipleNegativesRankingLoss encodes the anchors before the positives.
@@ -275,7 +279,7 @@ def test_model_init_uses_current_preprocessing(stsb_bert_tiny_model, tmp_path):
 
     trainer = SentenceTransformerTrainer(
         model_init=model_init,
-        callbacks=[CheckProcessor],
+        callbacks=[CheckPreprocessing],
         loss=MultipleNegativesRankingLoss,
         train_dataset=dataset,
         eval_dataset=dataset,
@@ -304,7 +308,6 @@ def test_model_init_uses_current_preprocessing(stsb_bert_tiny_model, tmp_path):
             assert inputs[training].shape == expected.shape
             assert sorted(inputs[training].tolist()) == sorted(expected.tolist())
         assert trainer.processing_class is trainer.model.processor
-        assert trainer.callback_handler.processing_class is trainer.model.processor
     assert seeds == [123, 123, 123]
 
 

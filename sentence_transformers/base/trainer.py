@@ -452,8 +452,9 @@ class BaseTrainer(Trainer, ABC):
             self.data_collator = self.get_data_collator(
                 model=model, args=self.args, processing_class=self.processing_class
             )
-            # Persistent workers keep their own copy of the previous collator.
+            # Eval loaders retain the previous model through the collator.
             self._eval_dataloaders.clear()
+            self.callback_handler.eval_dataloader = None
 
         if isinstance(self.loss_init, dict):
             for key, loss_fn in self.loss_init.items():
