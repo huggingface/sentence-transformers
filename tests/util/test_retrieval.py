@@ -7,6 +7,7 @@ import pytest
 import torch
 
 from sentence_transformers import SentenceTransformer
+from sentence_transformers.sentence_transformer.modules import BoW
 from sentence_transformers.util.retrieval import (
     community_detection,
     paraphrase_mining,
@@ -105,6 +106,17 @@ def test_semantic_search_cos_sim_matches_generic_score_function(
         query_embeddings, corpus_embeddings, score_function=lambda a, b: cos_sim(a, b), **kwargs
     )
     assert results == expected
+
+
+def test_paraphrase_mining_progress(capsys: pytest.CaptureFixture[str]) -> None:
+    model = SentenceTransformer(modules=[BoW(["red", "blue"])], device="cpu")
+    sentences = ["red", "blue", "red blue", "red", "blue"]
+    expected = paraphrase_mining(model, sentences, query_chunk_size=2)
+    assert "Mining paraphrases" not in capsys.readouterr().err
+
+    pairs = paraphrase_mining(model, sentences, query_chunk_size=2, show_progress_bar=True)
+    assert "Mining paraphrases" in capsys.readouterr().err
+    assert pairs == expected
 
 
 @pytest.mark.slow

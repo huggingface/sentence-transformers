@@ -10,8 +10,6 @@ from contextlib import nullcontext
 
 import pytest
 import torch
-from packaging.version import Version
-from transformers import __version__ as transformers_version
 from transformers.models.auto.modeling_auto import MODEL_FOR_MASKED_LM_MAPPING_NAMES
 
 try:
@@ -32,7 +30,6 @@ from .conftest import (
     FAULTY_CHECKPOINTS,
     REQUIRES_CUDA,
     TINY_MODEL_MAPPING,
-    TRANSFORMERS_V4_XFAIL_ARCHITECTURES,
     XFAIL_ARCHITECTURES,
     create_modality_samples,
     load_transformer,
@@ -50,7 +47,6 @@ def _get_fill_mask_archs() -> list[str]:
         if value is not None
         and key not in XFAIL_ARCHITECTURES
         and key not in XFAIL_FILL_MASK
-        and (key not in TRANSFORMERS_V4_XFAIL_ARCHITECTURES or Version(transformers_version) >= Version("5.0.0"))
         and key not in FAULTY_CHECKPOINTS
         and key in MODEL_FOR_MASKED_LM_MAPPING_NAMES
         and key in MODEL_KEYS

@@ -12,7 +12,6 @@ from torch import Tensor
 
 from sentence_transformers import SparseEncoder
 
-IS_TRANSFORMERS_V5 = parse_version(transformers.__version__).release >= (5,)
 IS_TRANSFORMERS_V5_6 = parse_version(transformers.__version__).release >= (5, 6)
 
 QUERY = "Which planet is known as the Red Planet?"
@@ -56,16 +55,6 @@ MODELS_TO_SIMILARITIES_BF16_SDPA: dict[
     "opensearch-project/opensearch-neural-sparse-encoding-doc-v2-distill": ([8.8719, 21.10436, 16.59436, 18.5146], {}),
     "opensearch-project/opensearch-neural-sparse-encoding-doc-v2-mini": ([5.62505, 14.09715, 12.41688, 13.27353], {}),
     "opensearch-project/opensearch-neural-sparse-encoding-doc-v3-distill": ([5.4128, 11.59968, 9.66586, 10.57532], {}),
-    **(
-        {}
-        if IS_TRANSFORMERS_V5
-        else {
-            "opensearch-project/opensearch-neural-sparse-encoding-doc-v3-gte": (
-                [6.58088, 14.59468, 10.92079, 12.53643],
-                {"trust_remote_code": True},
-            ),
-        }
-    ),
     "opensearch-project/opensearch-neural-sparse-encoding-multilingual-v1": (
         [4.69841, 12.14315, 9.92087, 10.66483],
         {},
@@ -80,38 +69,28 @@ MODELS_TO_SIMILARITIES_BF16_SDPA: dict[
     "sparse-encoder-testing/splade-bert-tiny-nq": ([137.12651, 152.06038, 151.48663, 152.78661], {}),
     "sparse-encoder/splade-camembert-base-v2": ([8.57059, 18.12678, 10.4873, 18.47635], {}),
     "sparse-encoder/splade-robbert-dutch-base-v1": (
-        [1.80892, 14.74882, 5.97042, 6.94052] if IS_TRANSFORMERS_V5 else [1.85773, 15.96318, 6.94405, 9.30947],
+        [1.80892, 14.74882, 5.97042, 6.94052],
         {},
     ),
     "telepix/PIXIE-Splade-Preview": (
-        [2.76069, 11.45358, 5.02983, 9.03306] if IS_TRANSFORMERS_V5 else [2.62051, 11.44341, 4.9242, 8.94279],
+        [2.76069, 11.45358, 5.02983, 9.03306],
         {},
         0.03,
     ),
     "telepix/PIXIE-Splade-v1.0": (
-        [10.1284, 36.94011, 25.10815, 25.92997] if IS_TRANSFORMERS_V5 else [10.41965, 37.15937, 25.17496, 26.31808],
+        [10.1284, 36.94011, 25.10815, 25.92997],
         {},
         0.02,
     ),
     "thierrydamiba/splade-ecommerce-multidomain": ([73.08874, 83.1048, 78.1364, 76.66033], {}),
-    **(
-        {}
-        if IS_TRANSFORMERS_V5
-        else {
-            "thivy/norbert4-base-splade-retrieval": (
-                [18.24023, 46.84647, 37.37273, 36.52657],
-                {"trust_remote_code": True},
-            ),
-        }
-    ),
     "tomaarsen/csr-mxbai-embed-large-v1-nq": ([0.44531, 0.6524, 0.59419, 0.57389], {}),
     "tomaarsen/splade-modernbert-base-miriad": (
-        [1.03479, 5.89473, 5.92011, 5.49567] if IS_TRANSFORMERS_V5 else [1.00182, 5.71606, 6.1798, 5.60904],
+        [1.03479, 5.89473, 5.92011, 5.49567],
         {},
         0.09,
     ),
     "yjoonjang/splade-ko-v1": (
-        [22.42146, 69.34254, 52.45633, 62.36565] if IS_TRANSFORMERS_V5 else [22.38146, 69.97343, 52.51928, 62.40695],
+        [22.42146, 69.34254, 52.45633, 62.36565],
         {},
         0.03,
     ),

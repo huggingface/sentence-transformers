@@ -374,6 +374,10 @@ def _sample_value_str(value: Any) -> str:
     if encoded is not None:
         value = encoded
     try:
+        if isinstance(value, torch.Tensor) and value.layout == torch.strided and not value.is_quantized:
+            # Pickling a tensor includes its backing storage. A byte view also works for bfloat16.
+            data = value.detach().cpu().contiguous().flatten().view(torch.uint8)
+            value = (value.dtype, tuple(value.shape), data.numpy())
         return hashlib.sha256(pickle.dumps(value)).hexdigest()
     except Exception:
         return str(value)
@@ -387,7 +391,7 @@ def _xxhash_int64(value: str) -> int:
     return hashed
 
 
-def _hash_batch(
+def _hash_batch_values(
     batch: dict[str, list[Any]], columns: list[str], exclude_columns: set[str]
 ) -> dict[str, list[list[int]]]:
     # Must be defined at module scope because datasets.map with num_proc pickles this function.
@@ -412,7 +416,7 @@ def _hash_transformed_rows(
     batch: dict[str, list[int]], dataset: Dataset, exclude_columns: set[str]
 ) -> dict[str, list[list[int]]]:
     rows = dataset[batch["index"]]
-    return _hash_batch(rows, columns=list(rows), exclude_columns=exclude_columns)
+    return _hash_batch_values(rows, columns=list(rows), exclude_columns=exclude_columns)
 
 
 class NoDuplicatesBatchSampler(DefaultBatchSampler):
@@ -502,7 +506,7 @@ class NoDuplicatesBatchSampler(DefaultBatchSampler):
         # Hashes depend on dataset content, not epoch seed/order.
         if not self.precompute_hashes or self._row_hashes is not None:
             return
-        dataset, function = self.dataset, _hash_batch
+        dataset, function = self.dataset, _hash_batch_values
         columns = list(dataset.column_names)
         fn_kwargs = {"columns": columns, "exclude_columns": self._exclude_columns}
         if dataset.format["type"] == "custom":
