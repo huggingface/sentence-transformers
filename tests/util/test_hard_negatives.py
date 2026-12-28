@@ -19,7 +19,7 @@ from torch import Tensor
 
 from sentence_transformers import CrossEncoder
 from sentence_transformers.sentence_transformer.model import SentenceTransformer
-from sentence_transformers.sentence_transformer.modules import StaticEmbedding
+from sentence_transformers.sentence_transformer.modules import BoW, StaticEmbedding
 from sentence_transformers.util import cos_sim, mine_hard_negatives, pairwise_cos_sim
 
 pytest.importorskip("datasets", exc_type=ModuleNotFoundError)
@@ -1023,25 +1023,35 @@ def test_non_faiss_batched_search_matches_single_batch(
             assert batched[column] == single[column]
 
 
-def test_cache(dataset: Dataset, static_retrieval_mrl_en_v1_model: SentenceTransformer, tmp_path: Path) -> None:
-    """Test cache_folder parameter."""
-    model = static_retrieval_mrl_en_v1_model
-    cache_dir = os.path.join(tmp_path, "embeddings_cache")
+def test_cache(tmp_path: Path) -> None:
+    model = SentenceTransformer(modules=[BoW(["red", "blue"])], device="cpu")
+    dataset = Dataset.from_dict({"query": ["red red"], "positive": ["red red red"]})
+    cache_dir = tmp_path / "embeddings_cache"
 
-    # First run should create cache
-    result1 = mine_hard_negatives(dataset=dataset, model=model, cache_folder=cache_dir, verbose=False)
+    def mine(similarity_fn_name: str) -> dict:
+        model.similarity_fn_name = similarity_fn_name
+        return mine_hard_negatives(
+            dataset,
+            model,
+            corpus=["red red blue", "red"],
+            num_negatives=1,
+            output_scores=True,
+            cache_folder=str(cache_dir),
+            verbose=False,
+        )[0]
 
-    # Check that cache files were created
-    cache_files = os.listdir(cache_dir)
-    assert len(cache_files) > 0
-    assert any("query_embeddings" in f for f in cache_files)
-    assert any("corpus_embeddings" in f for f in cache_files)
+    cosine = mine("cosine")
+    assert cosine["negative"] == "red"
+    assert list(cache_dir.glob("query_embeddings_*.npy"))
+    assert list(cache_dir.glob("corpus_embeddings_*.npy"))
 
-    # Second run should use cache
-    result2 = mine_hard_negatives(dataset=dataset, model=model, cache_folder=cache_dir, verbose=False)
+    dot = mine("dot")
+    assert dot["negative"] == "red red blue"
+    assert dot["scores"] == pytest.approx([6.0, 4.0])
 
-    # Results should be the same
-    assert len(result1) == len(result2)
+    model.encode = Mock(side_effect=AssertionError("Expected a cache hit"))
+    assert mine("cosine") == cosine
+    assert mine("dot") == dot
 
 
 def test_cache_respects_prompt(
