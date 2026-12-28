@@ -952,7 +952,8 @@ def test_data_collator(
         only_prompt_length += 1
     # The task is intentionally excluded from the cache key: prompts are measured under plain
     # tokenization, and caching once per prompt avoids redundant per-task entries.
-    assert model[0]._prompt_length_mapping == {("Prompt: ",): only_prompt_length}
+    # The tokenizer max length is part of the key so a later max_seq_length change remeasures.
+    assert model[0]._prompt_length_mapping == {("Prompt: ", model.max_seq_length): only_prompt_length}
 
 
 def test_trainer_get_batch_sampler_class(

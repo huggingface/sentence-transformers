@@ -1162,6 +1162,20 @@ class TestGetPromptLength:
         assert len1 == len2
         assert len(model._prompt_length_mapping) == 1
 
+    def test_prompt_length_cache_refreshes_after_max_seq_length_change(self, bert_tiny_transformer):
+        """A cached prompt length must not survive a later ``max_seq_length`` change."""
+        model = bert_tiny_transformer
+        model._prompt_length_mapping.clear()
+        prompt = "Represent the Wikipedia document for retrieval: "
+        original_length = model._get_prompt_length(prompt)
+        assert original_length is not None and original_length > 2
+
+        model.max_seq_length = original_length - 2
+        refreshed_length = model._get_prompt_length(prompt)
+        assert refreshed_length is not None
+        assert refreshed_length < original_length
+        assert refreshed_length < model.max_seq_length
+
     def test_prompt_length_cache_distinguishes_kwarg_keys(self, bert_tiny_transformer):
         """Different kwarg keys with the same values should produce separate cache entries."""
         model = bert_tiny_transformer
