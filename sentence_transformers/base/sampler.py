@@ -375,9 +375,8 @@ def _sample_value_str(value: Any) -> str:
         value = encoded
     try:
         if isinstance(value, torch.Tensor) and value.layout == torch.strided and not value.is_quantized:
-            # Tensor pickles include storage IDs and offsets. Use only this row's bytes, including
-            # for dtypes such as bfloat16 that NumPy cannot represent directly.
-            data = value.detach().cpu().contiguous().reshape(-1).view(torch.uint8)
+            # Pickling a tensor includes its backing storage. A byte view also works for bfloat16.
+            data = value.detach().cpu().contiguous().flatten().view(torch.uint8)
             value = (value.dtype, tuple(value.shape), data.numpy())
         return hashlib.sha256(pickle.dumps(value)).hexdigest()
     except Exception:
@@ -392,7 +391,7 @@ def _xxhash_int64(value: str) -> int:
     return hashed
 
 
-def _hash_batch(
+def _hash_batch_values(
     batch: dict[str, list[Any]], columns: list[str], exclude_columns: set[str]
 ) -> dict[str, list[list[int]]]:
     # Must be defined at module scope because datasets.map with num_proc pickles this function.
@@ -501,7 +500,7 @@ class NoDuplicatesBatchSampler(DefaultBatchSampler):
         # Precompute hash values once to avoid repeated string processing per batch.
         # Use num_proc to parallelize hashing across CPU cores.
         hash_ds = self.dataset.map(
-            _hash_batch,
+            _hash_batch_values,
             batched=True,
             batch_size=self.precompute_batch_size,
             num_proc=self.precompute_num_proc,

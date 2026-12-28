@@ -477,8 +477,6 @@ def test_no_duplicates_batch_sampler_list_values_match_between_hash_and_non_hash
 @pytest.mark.parametrize("dataset_format", [None, "torch"])
 @pytest.mark.parametrize("precompute_hashes", [False, True])
 def test_no_duplicates_batch_sampler_deduplicates_images(precompute_hashes: bool, dataset_format: str | None) -> None:
-    # PIL images stringify to a fresh object address on every dataset access, and tensors pickle one,
-    # so without content digests every image row looks unique and the dedup silently no-ops.
     pil_image = pytest.importorskip("PIL.Image")
     sampler_kwargs = {}
     if precompute_hashes:
@@ -554,7 +552,8 @@ def test_no_duplicates_batch_sampler_deduplicates_audio(precompute_hashes: bool)
 
 
 def test_sample_value_str_uses_tensor_content() -> None:
-    images = torch.arange(12, dtype=torch.bfloat16).reshape(2, 2, 3)
+    images = torch.zeros(2, 32, 32, dtype=torch.bfloat16)
+    images[1, 12, 16] = 1
     image = images[1].T
     assert _sample_value_str(image) == _sample_value_str(image.contiguous())
     assert _sample_value_str(image) != _sample_value_str(images[0].T)
