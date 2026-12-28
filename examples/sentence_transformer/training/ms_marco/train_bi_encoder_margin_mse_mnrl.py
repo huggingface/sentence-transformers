@@ -26,6 +26,11 @@ Hard negatives are mined from the 13 datasets in the
 and unioned per query, then ``dataset.set_transform`` samples ``num_negatives`` of them
 fresh every batch, deferring the ID -> text lookup until a batch is actually consumed.
 
+For each query, the first positive with a teacher score is used for training and for
+all margins. A row skips that ID and its own positive when adding negatives. A passage
+marked positive in another row can still be in the pool; the example does not load
+separate relevance judgments (qrels).
+
 Running this script:
 python train_bi_encoder_margin_mse_mnrl.py
 """
