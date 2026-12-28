@@ -256,12 +256,18 @@ def test_model_init_uses_current_preprocessing(stsb_bert_tiny_model, tmp_path):
     dataset = Dataset.from_dict({"anchor": anchors, "positive": ["book", "python"]})
     max_length = 12
     inputs = {}
+    seeds = []
+
+    class CheckProcessor(TrainerCallback):
+        def on_init_end(self, args, state, control, model, processing_class, **kwargs):
+            assert processing_class is model.processor
 
     def record_anchor(module, args):
         # MultipleNegativesRankingLoss encodes the anchors before the positives.
         inputs.setdefault(module.training, args[0]["input_ids"])
 
     def model_init():
+        seeds.append(torch.initial_seed())
         model = deepcopy(stsb_bert_tiny_model)
         model.max_seq_length = max_length
         model[0].register_forward_pre_hook(record_anchor)
@@ -269,11 +275,13 @@ def test_model_init_uses_current_preprocessing(stsb_bert_tiny_model, tmp_path):
 
     trainer = SentenceTransformerTrainer(
         model_init=model_init,
+        callbacks=[CheckProcessor],
         loss=MultipleNegativesRankingLoss,
         train_dataset=dataset,
         eval_dataset=dataset,
         args=SentenceTransformerTrainingArguments(
             output_dir=str(tmp_path),
+            seed=123,
             use_cpu=True,
             report_to=[],
             max_steps=1,
@@ -284,6 +292,7 @@ def test_model_init_uses_current_preprocessing(stsb_bert_tiny_model, tmp_path):
             save_strategy="no",
         ),
     )
+    assert seeds == [123]
     assert trainer.data_collator.preprocess_fn.__self__ is trainer.model
     assert trainer.processing_class is trainer.model.processor
 
@@ -295,6 +304,8 @@ def test_model_init_uses_current_preprocessing(stsb_bert_tiny_model, tmp_path):
             assert inputs[training].shape == expected.shape
             assert sorted(inputs[training].tolist()) == sorted(expected.tolist())
         assert trainer.processing_class is trainer.model.processor
+        assert trainer.callback_handler.processing_class is trainer.model.processor
+    assert seeds == [123, 123, 123]
 
 
 @pytest.mark.parametrize("as_dict", [False, True])

@@ -214,19 +214,11 @@ class BaseTrainer(Trainer, ABC):
                         "instead of an initialized loss instance."
                     )
 
-        if model is None:
-            if model_init is not None:
-                self.model_init = model_init
-                model = self.call_model_init()
-            else:
-                raise RuntimeError(f"`{self.__class__.__name__}` requires either a `model` or `model_init` argument")
-        else:
-            if model_init is not None:
-                logger.warning(
-                    f"`{self.__class__.__name__}` requires either a `model` or `model_init` argument, but not both. "
-                    "`model_init` will overwrite your model when calling the `train` method."
-                )
-            self.model_init = model_init
+            if model is not None:
+                logger.warning("Both `model` and `model_init` were provided. Using `model_init`.")
+                model = None
+        elif model is None:
+            raise RuntimeError(f"`{self.__class__.__name__}` requires either a `model` or `model_init` argument")
 
         if compute_metrics is not None:
             logger.warning(
@@ -240,18 +232,6 @@ class BaseTrainer(Trainer, ABC):
         default_args_dict = self.training_args_class(
             output_dir="unused", accelerator_config={"use_configured_state": True}
         ).to_dict()
-
-        # If the model ID is set via the ...TrainingArguments, but not via the ...sModelCardData,
-        # then we can set it here for the model card regardless
-        if args.hub_model_id and not model.model_card_data.model_id:
-            model.model_card_data.set_model_id(args.hub_model_id)
-
-        self._infer_processing_class = processing_class is None
-        self._use_default_collator = data_collator is None
-        if self._infer_processing_class:
-            processing_class = self._get_model_processor(model)
-        if self._use_default_collator:
-            data_collator = self.get_data_collator(model=model, args=args, processing_class=processing_class)
 
         for dataset_name, dataset in zip(["train", "eval"], [train_dataset, eval_dataset]):
             if isinstance(dataset, IterableDataset) and dataset.column_names is None:
@@ -286,8 +266,13 @@ class BaseTrainer(Trainer, ABC):
                 "or set `args.eval_strategy='no'` to skip evaluation."
             )
 
+        self._model_processor = None
+        self.processing_class = processing_class
+        if model is not None:
+            self._prepare_model_for_training(model, args)
+
         super().__init__(
-            model=None if self.model_init else model,
+            model=model,
             args=args,
             data_collator=data_collator,
             train_dataset=train_dataset,
@@ -300,14 +285,15 @@ class BaseTrainer(Trainer, ABC):
             optimizer_cls_and_kwargs=optimizer_cls_and_kwargs,
             preprocess_logits_for_metrics=preprocess_logits_for_metrics,
         )
+        self._use_default_collator = data_collator is None
+        if self._use_default_collator:
+            self.data_collator = self.get_data_collator(
+                model=self.model, args=args, processing_class=self.processing_class
+            )
+
         # Trainer skips get_optimizer_cls_and_kwargs when this attribute is set.
         self._optimizer_cls_and_kwargs = optimizer_cls_and_kwargs
         self.optimizer_cls_and_kwargs = None
-
-        self._eval_dataloaders: dict[str, DataLoader] = {}
-        # Transformers calls model_init again during initialization.
-        if self.model is not model:
-            self._refresh_preprocessing(self.model)
 
         # If the eval_dataset is "dummy", then we set it back to None
         if self.eval_dataset == "dummy":
@@ -369,28 +355,29 @@ class BaseTrainer(Trainer, ABC):
             self.train_dataset = self.preprocess_dataset(train_dataset, dataset_name="train")
         if self.eval_dataset is not None:
             self.eval_dataset = self.preprocess_dataset(eval_dataset, dataset_name="eval")
+        self._eval_dataloaders: dict[str, DataLoader] = {}
         self.add_model_card_callback(default_args_dict)
         self.add_callback(_OptimizerZeroGradCallback())
 
-    @staticmethod
-    def _get_model_processor(model: BaseModel):
-        processor = getattr(model, "processor", None)
-        if isinstance(
+    @property
+    def processing_class(self):
+        # Trainer reads this when building callbacks, before its constructor returns.
+        return self._processing_class if self._processing_class is not None else self._model_processor
+
+    @processing_class.setter
+    def processing_class(self, value):
+        self._processing_class = value
+
+    def _prepare_model_for_training(self, model: BaseModel, args: BaseTrainingArguments) -> None:
+        if args.hub_model_id and not model.model_card_data.model_id:
+            model.model_card_data.set_model_id(args.hub_model_id)
+
+        processor = getattr(model, "processor", None) if self._processing_class is None else None
+        if not isinstance(
             processor, (PreTrainedTokenizerBase, BaseImageProcessor, FeatureExtractionMixin, ProcessorMixin)
         ):
-            return processor
-        return None
-
-    def _refresh_preprocessing(self, model: BaseModel) -> None:
-        if self._infer_processing_class:
-            self.processing_class = self._get_model_processor(model)
-            self.callback_handler.processing_class = self.processing_class
-        if self._use_default_collator:
-            self.data_collator = self.get_data_collator(
-                model=model, args=self.args, processing_class=self.processing_class
-            )
-            # Persistent workers keep their own copy of the previous collator.
-            self._eval_dataloaders.clear()
+            processor = None
+        self._model_processor = processor
 
     def get_data_collator(
         self,
@@ -456,10 +443,18 @@ class BaseTrainer(Trainer, ABC):
 
     def call_model_init(self, trial=None) -> BaseModel:
         model = super().call_model_init(trial=trial)
+        self._prepare_model_for_training(model, self.args)
         if not hasattr(self, "loss"):
             return model
 
-        self._refresh_preprocessing(model)
+        self.callback_handler.processing_class = self.processing_class
+        if self._use_default_collator:
+            self.data_collator = self.get_data_collator(
+                model=model, args=self.args, processing_class=self.processing_class
+            )
+            # Persistent workers keep their own copy of the previous collator.
+            self._eval_dataloaders.clear()
+
         if isinstance(self.loss_init, dict):
             for key, loss_fn in self.loss_init.items():
                 if not isinstance(loss_fn, torch.nn.Module):
