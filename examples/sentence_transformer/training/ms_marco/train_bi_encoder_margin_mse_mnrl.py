@@ -26,11 +26,6 @@ Hard negatives are mined from the 13 datasets in the
 and unioned per query, then ``dataset.set_transform`` samples ``num_negatives`` of them
 fresh every batch, deferring the ID -> text lookup until a batch is actually consumed.
 
-For each query, the first positive with a teacher score is used for training and for
-all margins. A row skips that ID and its own positive when adding negatives. A passage
-marked positive in another row can still be in the pool; the example does not load
-separate relevance judgments (qrels).
-
 Running this script:
 python train_bi_encoder_margin_mse_mnrl.py
 """
@@ -56,6 +51,9 @@ from sentence_transformers.util import dot_score
 
 logging.basicConfig(format="%(asctime)s - %(message)s", datefmt="%Y-%m-%d %H:%M:%S", level=logging.INFO)
 logging.getLogger("httpx").setLevel(logging.WARNING)
+random.seed(12)
+torch.manual_seed(12)
+numpy.random.seed(12)
 
 # Hard-negative mining datasets on the Hub. Each has a ``triplet-50-ids`` subset with
 # columns (query, positive, negative_1, ..., negative_50), all integer IDs that look up
@@ -77,29 +75,7 @@ SYSTEMS = {
 }
 
 
-def add_mined_negatives(entry, row, scores, limit):
-    """Add up to `limit` new scored passages from one mining system's row."""
-    # Different systems can supply rows for the same query. Margins must use the
-    # positive that the training example will actually emit.
-    pos_ce_score = scores[entry["pid"]]
-    added = 0
-    for i in range(1, 51):
-        neg_pid = row[f"negative_{i}"]
-        if neg_pid in (entry["pid"], row["positive"]):
-            continue
-        if neg_pid in entry["neg_labels_by_pid"] or neg_pid not in scores:
-            continue
-        entry["neg_labels_by_pid"][neg_pid] = pos_ce_score - scores[neg_pid]
-        added += 1
-        if added >= limit:
-            break
-
-
 def main():
-    random.seed(12)
-    torch.manual_seed(12)
-    numpy.random.seed(12)
-
     model_name = "distilbert/distilbert-base-uncased"
     train_batch_size = 32  # The MNRL component benefits from larger batches, but also increases memory usage
     max_seq_length = 300
@@ -149,8 +125,20 @@ def main():
             pos_pid = row["positive"]
             if qid not in ce_scores or pos_pid not in ce_scores[qid]:
                 continue
+
             entry = train_data.setdefault(qid, {"qid": qid, "pid": pos_pid, "neg_labels_by_pid": {}})
-            add_mined_negatives(entry, row, ce_scores[qid], num_negs_per_system)
+            pos_ce_score = ce_scores[qid][entry["pid"]]
+            added = 0
+            for i in range(1, 51):
+                neg_pid = row[f"negative_{i}"]
+                if neg_pid in (entry["pid"], pos_pid):
+                    continue
+                if neg_pid in entry["neg_labels_by_pid"] or neg_pid not in ce_scores[qid]:
+                    continue
+                entry["neg_labels_by_pid"][neg_pid] = pos_ce_score - ce_scores[qid][neg_pid]
+                added += 1
+                if added >= num_negs_per_system:
+                    break
 
     train_data = {qid: data for qid, data in train_data.items() if len(data["neg_labels_by_pid"]) >= num_negatives}
     logging.info(f"Kept {len(train_data)} queries with >= {num_negatives} negatives")
