@@ -1893,6 +1893,48 @@ def test_query_expansion_with_message_backbone_raises() -> None:
         transformer.preprocess(["hello"], task="query")
 
 
+@pytest.mark.parametrize("strategy", ["fixed", "min"])
+def test_query_expansion_forces_right_padding(strategy: str) -> None:
+    """Left-padded tokenizers (or processing_kwargs padding_side='left') must still right-pad
+    expansion queries so expansion tokens trail the query, single/batched encodings match, and
+    the tokenizer's own padding_side is left untouched for non-query batches."""
+    model = MultiVectorEncoder("sentence-transformers-testing/stsb-bert-tiny-safetensors")
+    transformer = model[0]
+    tokenizer = transformer.tokenizer
+    tokenizer.padding_side = "left"
+    transformer.query_expansion = {"strategy": strategy, "attend": False, "length": 8}
+
+    short_batch = transformer.preprocess(["hi", "hello world foo bar"], task="query")
+    assert tokenizer.padding_side == "left"
+    assert short_batch["input_ids"].shape == (2, 8)
+    assert short_batch["attention_mask"][0].tolist() == [1, 1, 1, 0, 0, 0, 0, 0]
+    assert short_batch["query_expansion_positions"][0].tolist() == [False, False, False, True, True, True, True, True]
+    assert short_batch["input_ids"][0, 3:].eq(tokenizer.mask_token_id).all()
+
+    single_emb = model.encode_query(["hi"])[0]
+    batched_emb = model.encode_query(["hi", "hello world foo bar"])[0]
+    assert torch.allclose(single_emb, batched_emb, atol=1e-5)
+
+    # processing_kwargs overrides in either "text" or "common" must also keep right-padding.
+    for overrides in ({"text": {"padding_side": "left"}}, {"common": {"padding_side": "left"}}):
+        overridden = transformer.preprocess(["hi", "hello world foo bar"], task="query", processing_kwargs=overrides)
+        assert overridden["attention_mask"][0].tolist() == [1, 1, 1, 0, 0, 0, 0, 0]
+        assert overridden["query_expansion_positions"][0].tolist() == [False] * 3 + [True] * 5
+
+    if strategy == "min":
+        long_batch = transformer.preprocess(["hi", "one two three four five six seven eight nine ten"], task="query")
+        assert long_batch["input_ids"].shape[1] == 12
+        assert long_batch["attention_mask"][0].tolist() == [1, 1, 1] + [0] * 9
+        assert long_batch["query_expansion_positions"][0].tolist() == [False] * 3 + [True] * 5 + [False] * 4
+        assert long_batch["input_ids"][0, 3:8].eq(tokenizer.mask_token_id).all()
+        assert long_batch["input_ids"][0, 8:].eq(tokenizer.pad_token_id).all()
+
+    # Non-query batches still honor the tokenizer's configured left padding.
+    doc_batch = transformer.preprocess(["hi", "hello world foo bar"], task="document")
+    assert doc_batch["attention_mask"][0, 0].item() == 0
+    assert doc_batch["attention_mask"][0, -1].item() == 1
+
+
 def test_skiplist_words_set_at_init_and_resolved_on_demand() -> None:
     """The skiplist is set at construction. Changing it on a built model requires the documented
     resolve_with_tokenizer call, which then takes effect."""

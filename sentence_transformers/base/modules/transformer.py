@@ -1357,6 +1357,18 @@ class Transformer(InputModule):
         # post-tokenization.
         if expansion is not None:
             text_overrides = effective_processing_kwargs.get("text") or {}
+            # Query expansion pads and marks positions from the right: left padding would place
+            # expansion tokens ahead of the query (and mix left pads with right expansion tokens
+            # under strategy='min' when a batch sits below the floor).
+            requested_padding_side = common_kwargs.pop("padding_side", None)
+            if requested_padding_side is None:
+                requested_padding_side = text_overrides.get("padding_side")
+            if requested_padding_side is not None and requested_padding_side != "right":
+                logger.warning_once(
+                    f"processing_kwargs overrides padding_side to {requested_padding_side!r}, but query "
+                    "expansion pads queries on the right: re-applying padding_side='right' for query batches."
+                )
+            modality_kwargs["text"]["padding_side"] = "right"
             if expansion["strategy"] == "fixed":
                 if "padding" in text_overrides or "max_length" in text_overrides:
                     logger.warning_once(
