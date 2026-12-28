@@ -155,10 +155,9 @@ class LambdaLoss(nn.Module):
 
         Requirements:
             1. Query with multiple documents (listwise approach)
-            2. Documents must have relevance scores/labels. Both binary and continuous labels are supported.
-               NDCG-based weighting schemes (including the default) require non-negative relevance labels.
-               Negative labels are clamped to zero when computing gains, so a query with only negative labels
-               contributes no loss or gradient with the default weighting scheme, even if the labels differ.
+            2. Documents must have binary or continuous relevance labels. NDCG-based weighting schemes (including the
+               default) require non-negative labels. Negative labels are clamped to zero before computing gains, so an
+               all-negative label list yields zero loss and gradient with the default scheme, even if the labels differ.
 
         Inputs:
             +----------------------------------------+--------------------------------+-------------------------------+
@@ -169,11 +168,10 @@ class LambdaLoss(nn.Module):
 
         Recommendations:
             - Use :func:`~sentence_transformers.util.hard_negatives.mine_hard_negatives` with ``output_format="labeled-list"``
-              to convert question-answer pairs to the required input format with hard negatives. Keep the default
-              ``output_scores=False`` for binary (0/1) labels. With ``output_scores=True`` and a CrossEncoder teacher,
-              returned scores may be raw logits. Convert them to meaningful non-negative relevance labels during
-              dataset preprocessing, using a transformation appropriate for your task. The ``activation_fn`` argument
-              applies to the student model's logits, so it does not transform the teacher labels.
+              to convert question-answer pairs to the required input format with hard negatives. Use the default
+              ``output_scores=False`` for binary (0/1) labels. If ``output_scores=True`` yields raw CrossEncoder
+              teacher logits, convert them to non-negative relevance labels appropriate for your task during dataset
+              preprocessing. ``activation_fn`` applies only to the student model's logits.
 
         Relations:
             - :class:`~sentence_transformers.cross_encoder.losses.LambdaLoss` anecdotally performs better than
