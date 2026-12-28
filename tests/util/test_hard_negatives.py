@@ -2198,6 +2198,29 @@ def test_anchor_exclusion_preserves_candidate_window(
         }
 
 
+def test_cross_encoder_preserves_scores_under_autocast() -> None:
+    """Both candidates round to 0.5 in bfloat16, but only one passes the reranker's threshold."""
+    teacher_scores = {"p": 0.9, "n_more_similar": 0.4992, "n_far": 0.4998}
+
+    def predict(pairs, **kwargs):
+        return torch.tensor([teacher_scores[doc] for _, doc in pairs], dtype=torch.float32)
+
+    with torch.autocast("cpu", dtype=torch.bfloat16):
+        result = mine_hard_negatives(
+            dataset=Dataset.from_dict({"query": ["q"], "positive": ["p"]}),
+            model=ControlledNegativeScoreModel(),
+            cross_encoder=SimpleNamespace(predict=predict),
+            corpus=["n_more_similar", "n_far"],
+            num_negatives=2,
+            min_score=0.4995,
+            output_scores=True,
+            verbose=False,
+        )
+
+    assert result["negative"] == ["n_far"]
+    assert result[0]["scores"] == pytest.approx([0.9, 0.4998])
+
+
 @pytest.mark.parametrize("use_faiss", [False, True])
 def test_cross_encoder_batches_candidates_across_queries(use_faiss: bool) -> None:
     if use_faiss:
