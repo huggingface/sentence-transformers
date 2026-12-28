@@ -207,19 +207,11 @@ class BaseTrainer(Trainer, ABC):
                         "instead of an initialized loss instance."
                     )
 
-        if model is None:
-            if model_init is not None:
-                self.model_init = model_init
-                model = self.call_model_init()
-            else:
-                raise RuntimeError(f"`{self.__class__.__name__}` requires either a `model` or `model_init` argument")
-        else:
-            if model_init is not None:
-                logger.warning(
-                    f"`{self.__class__.__name__}` requires either a `model` or `model_init` argument, but not both. "
-                    "`model_init` will overwrite your model when calling the `train` method."
-                )
-            self.model_init = model_init
+            if model is not None:
+                logger.warning("Both `model` and `model_init` were provided. Using `model_init`.")
+                model = None
+        elif model is None:
+            raise RuntimeError(f"`{self.__class__.__name__}` requires either a `model` or `model_init` argument")
 
         if compute_metrics is not None:
             logger.warning(
@@ -233,23 +225,6 @@ class BaseTrainer(Trainer, ABC):
         default_args_dict = self.training_args_class(
             output_dir="unused", accelerator_config={"use_configured_state": True}
         ).to_dict()
-
-        # If the model ID is set via the ...TrainingArguments, but not via the ...sModelCardData,
-        # then we can set it here for the model card regardless
-        if args.hub_model_id and not model.model_card_data.model_id:
-            model.model_card_data.set_model_id(args.hub_model_id)
-
-        if (
-            processing_class is None
-            and hasattr(model, "processor")
-            and isinstance(
-                model.processor, (PreTrainedTokenizerBase, BaseImageProcessor, FeatureExtractionMixin, ProcessorMixin)
-            )
-        ):
-            processing_class = model.processor
-
-        if data_collator is None:
-            data_collator = self.get_data_collator(model=model, args=args, processing_class=processing_class)
 
         for dataset_name, dataset in zip(["train", "eval"], [train_dataset, eval_dataset]):
             if isinstance(dataset, IterableDataset) and dataset.column_names is None:
@@ -284,8 +259,13 @@ class BaseTrainer(Trainer, ABC):
                 "or set `args.eval_strategy='no'` to skip evaluation."
             )
 
+        self._model_processor = None
+        self.processing_class = processing_class
+        if model is not None:
+            self._prepare_model_for_training(model, args)
+
         super().__init__(
-            model=None if self.model_init else model,
+            model=model,
             args=args,
             data_collator=data_collator,
             train_dataset=train_dataset,
@@ -298,6 +278,12 @@ class BaseTrainer(Trainer, ABC):
             optimizer_cls_and_kwargs=optimizer_cls_and_kwargs,
             preprocess_logits_for_metrics=preprocess_logits_for_metrics,
         )
+        self._use_default_collator = data_collator is None
+        if self._use_default_collator:
+            self.data_collator = self.get_data_collator(
+                model=self.model, args=args, processing_class=self.processing_class
+            )
+
         # Trainer skips get_optimizer_cls_and_kwargs when this attribute is set.
         self._optimizer_cls_and_kwargs = optimizer_cls_and_kwargs
         self.optimizer_cls_and_kwargs = None
@@ -364,6 +350,27 @@ class BaseTrainer(Trainer, ABC):
         self.add_model_card_callback(default_args_dict)
         self.add_callback(_OptimizerZeroGradCallback())
 
+    @property
+    def processing_class(self):
+        return self._processing_class if self._processing_class is not None else self._model_processor
+
+    @processing_class.setter
+    def processing_class(self, value):
+        self._processing_class = value
+
+    def _prepare_model_for_training(self, model: BaseModel, args: BaseTrainingArguments) -> None:
+        if args.hub_model_id and not model.model_card_data.model_id:
+            model.model_card_data.set_model_id(args.hub_model_id)
+
+        processor = getattr(model, "processor", None) if self._processing_class is None else None
+        if not isinstance(
+            processor, (PreTrainedTokenizerBase, BaseImageProcessor, FeatureExtractionMixin, ProcessorMixin)
+        ):
+            processor = None
+        # Store the model's processor separately because Trainer.__init__ assigns
+        # self.processing_class after calling model_init, even when the argument is None.
+        self._model_processor = processor
+
     def get_data_collator(
         self,
         model: BaseModel,
@@ -428,8 +435,18 @@ class BaseTrainer(Trainer, ABC):
 
     def call_model_init(self, trial=None) -> BaseModel:
         model = super().call_model_init(trial=trial)
+        self._prepare_model_for_training(model, self.args)
         if not hasattr(self, "loss"):
             return model
+
+        self.callback_handler.processing_class = self.processing_class
+        if self._use_default_collator:
+            self.data_collator = self.get_data_collator(
+                model=model, args=self.args, processing_class=self.processing_class
+            )
+            # Eval loaders retain the previous model through the collator.
+            self._eval_dataloaders.clear()
+            self.callback_handler.eval_dataloader = None
 
         if isinstance(self.loss_init, dict):
             for key, loss_fn in self.loss_init.items():
