@@ -150,6 +150,7 @@ You can perform HPO on any regular training loop, the only difference being that
     # 7. Define the training arguments
     args = SentenceTransformerTrainingArguments(
         output_dir="checkpoints",
+        warmup_steps=0.0,  # HPO casts sampled warmup ratios to the type of this initial value
         # Optional training parameters:
         # max_steps=10000, # We might want to limit the number of steps for HPO
         bf16=True,  # Replace with fp16=True if your GPU lacks BF16 support
