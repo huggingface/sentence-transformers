@@ -136,6 +136,10 @@ If you're using a GPU, then you can use the following options to speed up your i
       model[0].unpad_inputs = True    # Explicitly request unpadding
       model[0].unpad_inputs = None    # Auto-detect (default)
 
+   Token embeddings can stay flat throughout encoding. The model automatically restores padding
+   before a module that requires it and when you request raw outputs (``output_value=None``). Custom modules can opt
+   in by setting ``supports_flattened_inputs = True``. See :ref:`custom-module-flattened-inputs` for details.
+
    Input flattening also speeds up training. When training with
    :class:`~sentence_transformers.multi_vector_encoder.losses.CachedMultiVectorMultipleNegativesRankingLoss`, you can
    set ``mini_batch_num_tokens`` instead of ``mini_batch_size``: mini-batches are then packed by total token count

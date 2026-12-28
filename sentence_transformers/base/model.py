@@ -46,6 +46,7 @@ from sentence_transformers.base.modality import infer_batch_modality, is_message
 from sentence_transformers.base.modality_types import Modality, PairInput, SingleInput
 from sentence_transformers.base.model_card import BaseModelCardData, generate_model_card
 from sentence_transformers.base.modules import Module, Router, Transformer
+from sentence_transformers.base.modules.module import _requires_repadding
 from sentence_transformers.base.peft_mixin import PeftAdapterMixin
 from sentence_transformers.util import (
     _move_tensors_to_cpu,
@@ -54,6 +55,7 @@ from sentence_transformers.util import (
     import_module_class,
     load_dir_path,
     load_file_path,
+    repad_flattened_features,
     save_to_hub_args_decorator,
 )
 from sentence_transformers.util.file_io import _resolve_model_revision, _validate_relative_path
@@ -630,7 +632,11 @@ class BaseModel(nn.Sequential, PeftAdapterMixin, ABC):
         return 1
 
     def forward(self, input: dict[str, Tensor], **kwargs) -> dict[str, Tensor]:
-        """Forward pass through all modules in the model."""
+        """Pass the input features through the modules sequentially and return the resulting features.
+
+        When input unpadding is enabled, token embeddings may remain flattened. Use
+        :func:`~sentence_transformers.util.tensor.repad_flattened_features` to restore padding if needed.
+        """
         for module_name, module in self.named_children():
             module_kwargs = {}
             if isinstance(module, Router):
@@ -644,6 +650,8 @@ class BaseModel(nn.Sequential, PeftAdapterMixin, ABC):
                     for key, value in kwargs.items()
                     if key in module_kwarg_keys or (hasattr(module, "forward_kwargs") and key in module.forward_kwargs)
                 }
+            if _requires_repadding(module, input):
+                input = repad_flattened_features(input)
             input = module(input, **module_kwargs)
         # DDP skips UserDict wrappers such as BatchEncoding when looking for output tensors.
         return input.data if isinstance(input, UserDict) else input

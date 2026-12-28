@@ -275,6 +275,27 @@ Optionally, you can also implement the following methods:
 * A :meth:`~sentence_transformers.base.modules.Module.load` class method that accepts a ``model_name_or_path`` argument, keyword arguments for loading from Hugging Face (``subfolder``, ``token``, ``cache_folder``, etc.) and module kwargs (``model_kwargs``, ``trust_remote_code``, ``backend``, etc.) and initializes the Module given the module's configuration from that directory or model name.
 * A ``get_embedding_dimension`` method that returns the dimensionality of the embeddings produced by the module. This is required if the module generates the embeddings or updates the embeddings' dimensionality.
 
+.. _custom-module-flattened-inputs:
+
+Handling Flattened Inputs
+^^^^^^^^^^^^^^^^^^^^^^^^^
+
+By default, the model restores padding before calling a custom module. Set
+:attr:`supports_flattened_inputs <sentence_transformers.base.modules.Module.supports_flattened_inputs>`
+to ``True`` on the class only if ``forward`` produces the same result for each input with
+both layouts of ``token_embeddings``.
+
+* **Padded** ``(batch_size, max_length, dim)``. Each input occupies one row.
+* **Flattened** ``(1, total_tokens, dim)``. All inputs share one row. ``cu_seq_lens_q`` marks
+  their boundaries, and ``attention_mask`` may be absent.
+
+Since ``nn.Linear`` projects each token separately, it doesn't need to know where one input ends
+and the next begins. Those boundaries matter when you average tokens together. For example,
+with ``cu_seq_lens_q = [0, 3, 5]``, averaging the whole row would give you a single mean for all
+five tokens instead of one for the first three and another for the last two. Because the
+``DecayMeanPooling`` example below computes one mean per row, it relies on the model to
+restore padding first.
+
 Example Module
 ^^^^^^^^^^^^^^
 

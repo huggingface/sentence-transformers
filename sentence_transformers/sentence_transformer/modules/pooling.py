@@ -73,6 +73,9 @@ class Pooling(Module):
     Generates a fixed-size sentence embedding from variable-length token embeddings. Supports
     multiple pooling strategies that can also be combined by passing a tuple of mode names.
 
+    For padded inputs, pooling uses ``attention_mask`` to exclude masked tokens. For flattened
+    inputs, pooling uses ``cu_seq_lens_q`` for sequence boundaries and ignores ``attention_mask``.
+
     Args:
         embedding_dimension: The dimensionality of the input token embeddings.
         pooling_mode: The pooling strategy to use. Can be a single mode name (``str``) or
@@ -88,6 +91,7 @@ class Pooling(Module):
 
     POOLING_MODES = ("cls", "max", "mean", "mean_sqrt_len_tokens", "weightedmean", "lasttoken")
 
+    supports_flattened_inputs = True
     config_keys = ["embedding_dimension", "pooling_mode", "include_prompt"]
     config_key_renames = {"word_embedding_dimension": "embedding_dimension"}
 

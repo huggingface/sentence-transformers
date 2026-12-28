@@ -15,6 +15,7 @@ from sentence_transformers.util.decorators import deprecated_kwargs
 class WeightedLayerPooling(Module):
     """Token embeddings are weighted mean of their different hidden layer representations"""
 
+    supports_flattened_inputs = True
     config_keys: list[str] = ["embedding_dimension", "layer_start", "num_hidden_layers"]
     config_key_renames = {"word_embedding_dimension": "embedding_dimension"}
 

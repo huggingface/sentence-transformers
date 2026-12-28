@@ -30,7 +30,7 @@ from sentence_transformers.multi_vector_encoder.modules import (
 )
 from sentence_transformers.multi_vector_encoder.modules.token_pooling import _normalize_token_embeddings
 from sentence_transformers.multi_vector_encoder.scoring.colbert import _MaxSimScorer
-from sentence_transformers.util import batch_to_device, load_file_path
+from sentence_transformers.util import batch_to_device, load_file_path, repad_flattened_features
 from sentence_transformers.util.kernels import _split_kernel_config
 from sentence_transformers.util.misc import _to_list, import_from_string
 from sentence_transformers.util.similarity import SimilarityFunction
@@ -976,6 +976,8 @@ class MultiVectorEncoder(BaseModel):
 
         all_embeddings: list[Any] = []
         length_sorted_idx = np.argsort([-self._input_length(sen) for sen in inputs])
+        if self._can_flatten_inputs():
+            length_sorted_idx = self._interleave_sorted_indices(length_sorted_idx)
         inputs_sorted = [inputs[idx] for idx in length_sorted_idx]
 
         batch_starts = range(0, len(inputs_sorted), batch_size)
@@ -988,9 +990,10 @@ class MultiVectorEncoder(BaseModel):
             features = batch_to_device(features, device)
 
             with torch.inference_mode():
-                # Route through __call__ so that model.compile() applies to the forward pass.
                 features = self(features, task=task, **kwargs)
                 if output_value is None:
+                    if "cu_seq_lens_q" in features and "token_embeddings" in features:
+                        features = repad_flattened_features(features)
                     # Unlike normalization, pooling applies here, as ST's truncate_dim does.
                     # The pooling's own ``tasks`` gate decides whether this task is pooled.
                     if token_pooling is not None:

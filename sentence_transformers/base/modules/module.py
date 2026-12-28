@@ -4,6 +4,7 @@ import json
 import os
 import warnings
 from abc import ABC, abstractmethod
+from collections.abc import Callable
 from typing import TYPE_CHECKING, Any
 
 try:
@@ -20,6 +21,13 @@ from sentence_transformers.util import load_dir_path, load_file_path
 
 if TYPE_CHECKING:
     from sentence_transformers.base.model import BaseModel
+
+
+def _requires_repadding(module: torch.nn.Module, features: dict[str, Any]) -> bool:
+    if "cu_seq_lens_q" not in features or "token_embeddings" not in features:
+        return False
+    supported = getattr(module, "supports_flattened_inputs", False)
+    return not (supported(features) if callable(supported) else supported)
 
 
 class Module(ABC, torch.nn.Module):
@@ -78,6 +86,16 @@ class Module(ABC, torch.nn.Module):
     """
     A set of keyword arguments that can be passed to the forward method of the module. These arguments are used to
     pass additional information from the model's encode method to the module's forward method.
+    """
+
+    supports_flattened_inputs: bool | Callable[[dict[str, Any]], bool] = False
+    """
+    Set to ``True`` if the module accepts ``token_embeddings`` of shape ``(1, total_tokens, dim)``
+    with sequence boundaries in ``cu_seq_lens_q`` and an optional ``attention_mask``. The module
+    must still accept padded inputs.
+
+    To decide per batch, implement ``supports_flattened_inputs(self, features)`` and return a
+    boolean. Set to ``False`` (default) to have the model restore padding before calling the module.
     """
 
     def __init__(self, *args, **kwargs):

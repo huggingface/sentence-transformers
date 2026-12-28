@@ -43,6 +43,7 @@ class Dense(Module):
             ``nn.Linear(in_features, out_features, bias=False)``. Defaults to False.
     """
 
+    supports_flattened_inputs = True
     config_keys: list[str] = [
         "in_features",
         "out_features",

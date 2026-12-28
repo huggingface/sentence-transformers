@@ -25,6 +25,7 @@ class Normalize(Module):
         module_output_name: The key to write the normalized tensor to. Defaults to ``module_input_name``.
     """
 
+    supports_flattened_inputs = True
     config_keys: list[str] = ["module_input_name", "module_output_name"]
 
     def __init__(

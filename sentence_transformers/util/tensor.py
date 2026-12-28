@@ -264,7 +264,7 @@ def repad_flattened_features(features: dict[str, Any]) -> dict[str, Any]:
     batch into ``token_embeddings: (1, sum_lens, D)`` / ``input_ids: (1, sum_lens)``, drops
     ``attention_mask``, and writes ``cu_seq_lens_q`` to mark sequence boundaries. This function
     reverses that: pad ``token_embeddings`` and ``input_ids`` back to ``(B, T_max, ...)``, rebuild
-    ``attention_mask`` from the cumulative lengths, and drop the FA2-specific keys. Caller is
+    ``attention_mask`` while preserving any scoring exclusions, and drop the FA2-specific keys. Caller is
     responsible for gating on ``cu_seq_lens_q in features``.
 
     Args:
@@ -273,21 +273,32 @@ def repad_flattened_features(features: dict[str, Any]) -> dict[str, Any]:
     Returns:
         The same ``features`` dict, with the standard ``(B, T_max, ...)`` shape restored.
     """
-    cu = features["cu_seq_lens_q"].tolist()
+    lengths = _restore_padded_inputs(features)
     flat_emb = features["token_embeddings"][0]
-    flat_ids = features["input_ids"][0]
-    features["token_embeddings"] = torch.nn.utils.rnn.pad_sequence(
-        [flat_emb[s:e] for s, e in zip(cu[:-1], cu[1:])], batch_first=True, padding_value=0.0
-    )
-    features["input_ids"] = torch.nn.utils.rnn.pad_sequence(
-        [flat_ids[s:e] for s, e in zip(cu[:-1], cu[1:])], batch_first=True, padding_value=0
-    )
-    lengths = torch.tensor([e - s for s, e in zip(cu[:-1], cu[1:])], device=flat_emb.device)
-    T_max = features["input_ids"].shape[1]
-    features["attention_mask"] = torch.arange(T_max, device=flat_emb.device).unsqueeze(0) < lengths.unsqueeze(1)
-    for key in ("cu_seq_lens_q", "cu_seq_lens_k", "max_length_q", "max_length_k", "seq_idx", "position_ids"):
-        features.pop(key, None)
+    features["token_embeddings"] = torch.nn.utils.rnn.pad_sequence(flat_emb.split(lengths), batch_first=True)
+    mask = features.get("attention_mask")
+    if mask is None:
+        positions = torch.arange(features["token_embeddings"].shape[1], device=flat_emb.device)
+        features["attention_mask"] = positions < torch.tensor(lengths, device=flat_emb.device)[:, None]
+    else:
+        features["attention_mask"] = torch.nn.utils.rnn.pad_sequence(mask[0].split(lengths), batch_first=True)
     return features
+
+
+def _restore_padded_inputs(features: dict[str, Any]) -> list[int]:
+    """Unpack token-aligned inputs, clear packing metadata and return the original sequence lengths."""
+    lengths = features.pop("cu_seq_lens_q").diff().tolist()
+    if "input_ids" in features:
+        flat_ids = features["input_ids"][0]
+        features["input_ids"] = torch.nn.utils.rnn.pad_sequence(flat_ids.split(lengths), batch_first=True)
+    if features.get("all_layer_embeddings") is not None:
+        features["all_layer_embeddings"] = tuple(
+            torch.nn.utils.rnn.pad_sequence(layer[0].split(lengths), batch_first=True)
+            for layer in features["all_layer_embeddings"]
+        )
+    for key in ("cu_seq_lens_k", "max_length_q", "max_length_k", "seq_idx", "position_ids"):
+        features.pop(key, None)
+    return lengths
 
 
 def _unpad_token_embeddings(features: dict[str, Any]) -> list[Tensor]:
@@ -296,9 +307,14 @@ def _unpad_token_embeddings(features: dict[str, Any]) -> list[Tensor]:
     if mask is not None:
         keep = mask.bool()
         tokens = embeddings[keep]
-        if len(embeddings) == 1:
+        if "cu_seq_lens_q" in features:
+            # Count retained tokens at each packed boundary, including fully masked sequences.
+            counts = torch.nn.functional.pad(keep[0].cumsum(0), (1, 0))
+            lengths = counts[features["cu_seq_lens_q"]].diff().tolist()
+        elif len(embeddings) == 1:
             return [tokens]
-        lengths = keep.sum(dim=1).tolist()
+        else:
+            lengths = keep.sum(dim=1).tolist()
         return list(torch.split_with_sizes_copy(tokens, lengths))
     if "cu_seq_lens_q" in features:
         return list(embeddings.squeeze(0).split(features["cu_seq_lens_q"].diff().tolist()))

@@ -12,6 +12,7 @@ class Dropout(Module):
         dropout: Sets a dropout value for dense layer.
     """
 
+    supports_flattened_inputs = True
     config_keys: list[str] = ["dropout"]
 
     def __init__(self, dropout: float = 0.2):

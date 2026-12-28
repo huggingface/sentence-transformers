@@ -11,6 +11,7 @@ from sentence_transformers.base.modules.module import Module
 
 
 class LayerNorm(Module):
+    supports_flattened_inputs = True
     config_keys: list[str] = ["dimension"]
 
     def __init__(self, dimension: int):
