@@ -248,13 +248,10 @@ def mine_hard_negatives(
             is available, and 4 CPU processes if it's not available. You can also pass a list of PyTorch devices like
             ["cuda:0", "cuda:1", ...] or ["cpu", "cpu", "cpu", "cpu"].
         verbose (bool): Whether to print statistics and logging. Defaults to True.
-        cache_folder (str, optional): Directory path for caching embeddings. If provided, the function will save
-            ``query_embeddings_{hash}.npy`` and ``corpus_embeddings_{hash}.npy`` under this folder after the first run,
-            and on subsequent calls will load from these files if they exist to avoid recomputation. The hashes are
-            computed based on the model name, the query/corpus prompts, and the queries/corpus, so changing the prompt
-            arguments invalidates the cache rather than silently returning embeddings from a different prompt.
-            Non-cosine models use a separate ``_unnormalized.npy`` suffix to avoid reusing normalized embeddings.
-            Defaults to None.
+        cache_folder (str, optional): Directory for caching query and corpus embeddings between runs. Cache files
+            depend on the model name, prompt arguments, input texts, and whether embeddings are normalized for
+            cosine similarity. Use a fresh directory if you change the model weights or prompt definitions.
+            Defaults to None (no caching).
         as_triplets (bool, optional): Deprecated. Use `output_format` instead. Defaults to None.
         margin (float, optional): Deprecated. Use `absolute_margin` or `relative_margin` instead. Defaults to None.
 
@@ -459,10 +456,10 @@ def mine_hard_negatives(
         avg_positives_per_query = np.mean(positives_per_query)
         print(f"Found an average of {avg_positives_per_query:.3f} positives per query.")
 
+    normalize_embeddings = model.similarity_fn_name == "cosine"
     corpus_embeddings = None
     query_embeddings = None
 
-    normalize_embeddings = model.similarity_fn_name == "cosine"
     if cache_folder:
         os.makedirs(cache_folder, exist_ok=True)
 
@@ -476,7 +473,6 @@ def mine_hard_negatives(
             usedforsecurity=False,
         ).hexdigest()
 
-        # Older releases normalized embeddings for every similarity function.
         suffix = "" if normalize_embeddings else "_unnormalized"
         query_cache_file = os.path.join(cache_folder, f"query_embeddings_{query_hash}{suffix}.npy")
         corpus_cache_file = os.path.join(cache_folder, f"corpus_embeddings_{corpus_hash}{suffix}.npy")
