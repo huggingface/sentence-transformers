@@ -58,6 +58,18 @@ def fullname(obj) -> str:
     return module + "." + obj.__name__
 
 
+def _get_class_ref(obj) -> str:
+    """Get the class reference to save for a module, which :func:`import_module_class` resolves when loading.
+
+    Custom code loaded with ``trust_remote_code=True`` is imported as ``transformers_modules.<repo>.<hash>.<file>``,
+    which is specific to this machine. As the file is saved with the model, only ``<file>`` is kept.
+    """
+    class_ref = fullname(obj)
+    if class_ref.startswith("transformers_modules."):
+        class_ref = ".".join(class_ref.split(".")[-2:])
+    return class_ref
+
+
 def similarity_fct_name(similarity_fct: Callable) -> str:
     """Readable config-dict rendering of a loss's scoring callable: objects exposing
     ``get_config_dict`` (e.g. configured metric classes) and :func:`functools.partial` bindings

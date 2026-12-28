@@ -20,6 +20,7 @@ from sentence_transformers.base.modules.input_module import InputModule
 from sentence_transformers.base.modules.module import Module
 from sentence_transformers.util import import_module_class, load_dir_path
 from sentence_transformers.util.file_io import _validate_relative_path
+from sentence_transformers.util.misc import _get_class_ref
 
 if TYPE_CHECKING:
     from sentence_transformers.base.model import BaseModel
@@ -564,7 +565,7 @@ class Router(InputModule):
                     model_id = f"{name}_{module_idx}_{type(model).__name__}"
                     model_ids[id(model)] = model_id
                     model_lookup[model_id] = model
-                    model_types[model_id] = f"{type(model).__module__}.{type(model).__name__}"
+                    model_types[model_id] = _get_class_ref(model)
                 model_structure[name].append(model_id)
 
         for model_id, model in model_lookup.items():
