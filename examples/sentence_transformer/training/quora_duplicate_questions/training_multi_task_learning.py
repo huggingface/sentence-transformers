@@ -126,8 +126,8 @@ new_ir_queries = load_dataset("BeIR/quora", "queries", split="queries")
 new_ir_relevant_docs_data = load_dataset("BeIR/quora-qrels", split="validation")
 
 # Shrink the corpus size heavily to only the relevant documents + 10,000 random documents
-required_corpus_ids = list(map(str, new_ir_relevant_docs_data["corpus-id"]))
-required_corpus_ids += random.sample(new_ir_corpus["_id"], k=10_000)
+required_corpus_ids = set(map(str, new_ir_relevant_docs_data["corpus-id"]))
+required_corpus_ids.update(random.sample(new_ir_corpus["_id"], k=10_000))
 new_ir_corpus = new_ir_corpus.filter(lambda x: x["_id"] in required_corpus_ids)
 
 # Convert the datasets to dictionaries

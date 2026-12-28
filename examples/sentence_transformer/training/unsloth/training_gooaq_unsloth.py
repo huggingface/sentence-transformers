@@ -69,7 +69,7 @@ args = SentenceTransformerTrainingArguments(
     per_device_train_batch_size=1024,
     per_device_eval_batch_size=1024,
     learning_rate=2e-5,
-    warmup_ratio=0.1,
+    warmup_steps=0.1,
     bf16=True,
     batch_sampler=BatchSamplers.NO_DUPLICATES,  # MultipleNegativesRankingLoss benefits from no duplicate samples in a batch
     # Optional tracking/debugging parameters:

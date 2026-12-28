@@ -55,7 +55,7 @@ def test_train_stsb_slow(distilroberta_base_ce_model: CrossEncoder, stsb_dataset
             output_dir=tmp_dir,
             num_train_epochs=1,
             per_device_train_batch_size=16,
-            warmup_ratio=0.1,
+            warmup_steps=0.1,
         )
         trainer = CrossEncoderTrainer(
             model=model,
@@ -78,7 +78,7 @@ def test_train_stsb(distilroberta_base_ce_model: CrossEncoder, stsb_dataset_dict
             output_dir=tmp_dir,
             num_train_epochs=1,
             per_device_train_batch_size=16,
-            warmup_ratio=0.1,
+            warmup_steps=0.1,
         )
         trainer = CrossEncoderTrainer(
             model=model,

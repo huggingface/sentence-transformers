@@ -60,7 +60,7 @@ def test_train_stsb_slow(distilbert_base_uncased_model: SentenceTransformer, sts
             output_dir=tmp_dir,
             num_train_epochs=1,
             per_device_train_batch_size=16,
-            warmup_ratio=0.1,
+            warmup_steps=0.1,
         )
         trainer = SentenceTransformerTrainer(
             model=model,
@@ -86,7 +86,7 @@ def test_train_stsb(distilbert_base_uncased_model: SentenceTransformer, stsb_dat
             output_dir=tmp_dir,
             num_train_epochs=1,
             per_device_train_batch_size=16,
-            warmup_ratio=0.1,
+            warmup_steps=0.1,
         )
         trainer = SentenceTransformerTrainer(
             model=model,
@@ -117,7 +117,7 @@ def test_train_nli_slow(
             output_dir=tmp_dir,
             num_train_epochs=1,
             per_device_train_batch_size=16,
-            warmup_ratio=0.1,
+            warmup_steps=0.1,
         )
         trainer = SentenceTransformerTrainer(
             model=model,
@@ -149,7 +149,7 @@ def test_train_nli(
             output_dir=tmp_dir,
             num_train_epochs=1,
             per_device_train_batch_size=16,
-            warmup_ratio=0.1,
+            warmup_steps=0.1,
         )
         trainer = SentenceTransformerTrainer(
             model=model,

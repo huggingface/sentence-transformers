@@ -138,7 +138,7 @@ args = SentenceTransformerTrainingArguments(
     per_device_train_batch_size=train_batch_size,
     per_device_eval_batch_size=train_batch_size,
     learning_rate=2e-5,
-    warmup_ratio=0.1,
+    warmup_steps=0.1,
     bf16=True,  # Replace with fp16=True if your GPU lacks BF16 support
     # Use NO_DUPLICATES to ensure each batch has unique samples, which benefits MultipleNegativesRankingLoss
     batch_sampler=BatchSamplers.NO_DUPLICATES,
