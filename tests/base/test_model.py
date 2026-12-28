@@ -67,7 +67,7 @@ def test_token_sorted_batches(model_fixture: str, output_options: dict, request:
     ("model_name", "input_format"),
     [
         ("huggingface-mic/Qwen3-0.6B-mic", "flat"),
-        ("huggingface-mic/Qwen3-VL-2B-Instruct-mic", "structured"),
+        ("huggingface-mic/llava-mic", "structured"),
         ("huggingface-mic/clip-vit-base-patch32-mic", "text"),
     ],
 )
@@ -100,7 +100,7 @@ def test_token_sorted_batches_with_multimodal_and_chat_models(model_name: str, i
 
 
 def test_token_sorting_skips_media_and_explicit_chat_padding() -> None:
-    model = SentenceTransformer("huggingface-mic/Qwen3-VL-2B-Instruct-mic", device="cpu")
+    model = SentenceTransformer("huggingface-mic/llava-mic", device="cpu")
     media = [{"role": "user", "content": [{"type": "image", "image": Image.new("RGB", (28, 28))}]}]
     backbone = model[0]
     assert isinstance(backbone, Transformer)
@@ -182,7 +182,7 @@ def test_flattened_batches_distribute_lengths(
 
 
 def test_interleaving_respects_message_content(monkeypatch: pytest.MonkeyPatch) -> None:
-    model = SentenceTransformer("huggingface-mic/Qwen3-VL-2B-Instruct-mic", device="cpu")
+    model = SentenceTransformer("huggingface-mic/llava-mic", device="cpu")
     monkeypatch.setattr(model[0], "can_flatten_inputs", True)
     monkeypatch.setattr(model, "preprocess", lambda inputs: {})
     contents = [[{"type": "text", "text": text}] for text in ("a", "dddd", "bb", "ccc")]
