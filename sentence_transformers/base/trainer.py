@@ -305,6 +305,10 @@ class BaseTrainer(Trainer, ABC):
             optimizer_cls_and_kwargs=optimizer_cls_and_kwargs,
             preprocess_logits_for_metrics=preprocess_logits_for_metrics,
         )
+        # Trainer skips get_optimizer_cls_and_kwargs when this attribute is set.
+        self._optimizer_cls_and_kwargs = optimizer_cls_and_kwargs
+        self.optimizer_cls_and_kwargs = None
+
         # If the eval_dataset is "dummy", then we set it back to None
         if self.eval_dataset == "dummy":
             self.eval_dataset = None
@@ -1279,134 +1283,70 @@ class BaseTrainer(Trainer, ABC):
 
         self.model._create_model_card(self.args.output_dir, model_name=model_name)
 
-    def create_optimizer(self, *args, **kwargs) -> torch.optim.Optimizer:
-        """Create the optimizer with the current loss parameters, including after model reinitialization."""
-        if self.optimizer is not None or self.optimizer_cls_and_kwargs is None:
-            return super().create_optimizer(*args, **kwargs)
-
-        # Trainer skips get_optimizer_cls_and_kwargs for an explicit optimizer class and pops the
-        # parameter groups from its kwargs. Supply fresh groups for this call only.
-        original = self.optimizer_cls_and_kwargs
-        self.optimizer_cls_and_kwargs = self.get_optimizer_cls_and_kwargs(self.args, self.model)
-        try:
-            return super().create_optimizer(*args, **kwargs)
-        finally:
-            self.optimizer_cls_and_kwargs = original
-
     def get_optimizer_cls_and_kwargs(
         self, args: BaseTrainingArguments, model: BaseModel | None = None
     ) -> tuple[Any, Any]:
-        """
-        We have to override the optimizer_grouped_parameters because the Trainer superclass bases it on the `model`
-        itself, but the BaseModel losses can have weights that should be updated as well, e.g.
-        SoftmaxLoss (see #2872).
-
-        This method requires `transformers` >= 4.43.0.
-        """
-
-        parameter_keys = {"params", "model", "optimizer_dict"}
-        if self.optimizer_cls_and_kwargs is not None:
-            optimizer_cls, optimizer_kwargs = self.optimizer_cls_and_kwargs
-            optimizer_kwargs = optimizer_kwargs.copy()
-            # Optimizer factories and explicit parameter groups handle parameter selection themselves.
-            if (
-                not inspect.isclass(optimizer_cls)
-                or not issubclass(optimizer_cls, torch.optim.Optimizer)
-                or not parameter_keys.isdisjoint(optimizer_kwargs)
-            ):
-                return optimizer_cls, optimizer_kwargs
-
-        dataset_names = None
-        if isinstance(self.loss, dict):
-            try:
-                loss_model = nn.Sequential(OrderedDict(self.loss))
-            except KeyError:
-                # Dataset keys such as "train" and "sts.v1" are not valid PyTorch module names.
-                loss_model = nn.ModuleList(self.loss.values())
-                dataset_names = tuple(self.loss)
-        else:
-            loss_model = self.loss
-
-        if self.optimizer_cls_and_kwargs is None:
+        """Include trainable parameters owned by the loss, such as the SoftmaxLoss classifier."""
+        loss_model = self.loss
+        if self._optimizer_cls_and_kwargs is None:
+            if isinstance(loss_model, dict):
+                loss_model = nn.Sequential(OrderedDict(loss_model))
             optimizer_cls, optimizer_kwargs = super().get_optimizer_cls_and_kwargs(args, loss_model)
-
-        # Include trainable loss parameters unless the optimizer already specifies its own groups.
-        if isinstance(self.loss, dict):
-            # A dataset name like "debiasing" must not exclude all its weights from decay.
-            decay_parameters = {
-                f"{name}.{param}"
-                for name, loss in loss_model.named_children()
-                for param in self.get_decay_parameter_names(loss)
-            }
         else:
-            decay_parameters = self.get_decay_parameter_names(loss_model)
+            optimizer_cls, optimizer_kwargs = self._optimizer_cls_and_kwargs
+            optimizer_kwargs = optimizer_kwargs.copy()
 
-        if parameter_keys.isdisjoint(optimizer_kwargs):
-            optimizer_kwargs["optimizer_dict"] = [
-                {
-                    "params": [
-                        p for n, p in loss_model.named_parameters() if (n in decay_parameters and p.requires_grad)
-                    ],
-                    "weight_decay": self.args.weight_decay,
-                },
-                {
-                    "params": [
-                        p for n, p in loss_model.named_parameters() if (n not in decay_parameters and p.requires_grad)
-                    ],
-                    "weight_decay": 0.0,
-                },
+        if "model" in optimizer_kwargs or "optimizer_dict" in optimizer_kwargs:
+            if args.learning_rate_mapping:
+                raise ValueError(
+                    "`learning_rate_mapping` is not supported for optimizers that use `model` or `optimizer_dict`."
+                )
+            return optimizer_cls, optimizer_kwargs
+
+        # Optimizer factories and explicit parameter groups control parameter selection.
+        if self._optimizer_cls_and_kwargs is not None and (
+            not inspect.isclass(optimizer_cls)
+            or not issubclass(optimizer_cls, torch.optim.Optimizer)
+            or "params" in optimizer_kwargs
+        ):
+            return optimizer_cls, optimizer_kwargs
+
+        # Custom optimizers only need dataset names for learning rate matching.
+        losses = loss_model if isinstance(loss_model, dict) else {"": loss_model}
+        param_names = {}
+        decay_params = set()
+        for dataset, loss in losses.items():
+            decay_names = set(self.get_decay_parameter_names(loss))
+            for name, param in loss.named_parameters():
+                if not param.requires_grad or param in param_names:
+                    continue
+                param_names[param] = f"{dataset}.{name}" if dataset else name
+                if name in decay_names:
+                    decay_params.add(param)
+
+        def parameter_groups(params, **kwargs):
+            return [
+                {"params": [p for p in params if p in decay_params], "weight_decay": args.weight_decay, **kwargs},
+                {"params": [p for p in params if p not in decay_params], "weight_decay": 0.0, **kwargs},
             ]
 
-        # One of "params", "model", or "optimizer_dict" should be in the optimizer_kwargs
-        for parameter_pattern, learning_rate in args.learning_rate_mapping.items():
-            # Check which optimizer parameter key is present
-            optimizer_param_keys = set(optimizer_kwargs.keys()) & parameter_keys
-            optimizer_param_key = optimizer_param_keys.pop() if optimizer_param_keys else "optimizer_dict"
+        if "params" in optimizer_kwargs:
+            groups = optimizer_kwargs["params"]
+        else:
+            groups = parameter_groups(param_names)
+            optimizer_kwargs["optimizer_dict"] = groups
 
-            # Match the original dataset names even when the losses have numeric module names.
-            matching_params = {}
-            for name, param in loss_model.named_parameters():
-                match_name = name
-                if dataset_names is not None:
-                    index, _, suffix = name.partition(".")
-                    match_name = f"{dataset_names[int(index)]}.{suffix}"
-                if param.requires_grad and re.search(parameter_pattern, match_name):
-                    matching_params[name] = param
-
-            if matching_params:
-                # Remove matching parameters from existing optimizer groups
-                for group in optimizer_kwargs[optimizer_param_key]:
-                    if "params" in group:
-                        group["params"] = [
-                            p for p in group["params"] if all(p is not param for param in matching_params.values())
-                        ]
-            else:
+        for pattern, learning_rate in args.learning_rate_mapping.items():
+            matching = {p: name for p, name in param_names.items() if re.search(pattern, name)}
+            if not matching:
                 raise ValueError(
-                    f"No trainable parameters found matching the pattern '{parameter_pattern}' in the model. "
+                    f"No trainable parameters found matching the pattern '{pattern}' in the model. "
                     "Please check the pattern or unfreeze the target parameters."
                 )
 
-            # Add new optimizer group with matching parameters
-            # decay_parameters = self.get_decay_parameter_names(loss_model)
-            matching_params_with_decay = {n: p for n, p in matching_params.items() if n in decay_parameters}
-            matching_params_without_decay = {n: p for n, p in matching_params.items() if n not in decay_parameters}
-
-            if matching_params_with_decay:
-                optimizer_kwargs[optimizer_param_key].append(
-                    {
-                        "params": list(matching_params_with_decay.values()),
-                        "lr": learning_rate,
-                        "weight_decay": self.args.weight_decay,
-                    }
-                )
-
-            if matching_params_without_decay:
-                optimizer_kwargs[optimizer_param_key].append(
-                    {
-                        "params": list(matching_params_without_decay.values()),
-                        "lr": learning_rate,
-                        "weight_decay": 0.0,
-                    }
-                )
+            for group in groups:
+                if "params" in group:
+                    group["params"] = [p for p in group["params"] if p not in matching]
+            groups.extend(group for group in parameter_groups(matching, lr=learning_rate) if group["params"])
 
         return optimizer_cls, optimizer_kwargs

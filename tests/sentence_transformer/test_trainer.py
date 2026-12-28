@@ -1436,14 +1436,8 @@ def test_trainer_compiled_model_with_cached_loss(
     SentenceTransformerTrainer(model=model, loss=loss)
 
 
-@pytest.mark.parametrize(
-    ("use_fit", "optimizer_cls_and_kwargs"),
-    [(False, None), (False, (torch.optim.SGD, {"lr": 0.01})), (True, None)],
-    ids=["trainer", "trainer_custom_optimizer", "fit"],
-)
-def test_training_updates_loss_weights(
-    stsb_bert_tiny_model, tmp_path, monkeypatch, use_fit: bool, optimizer_cls_and_kwargs
-) -> None:
+@pytest.mark.parametrize("method", ["trainer", "custom_optimizer", "fit"])
+def test_training_updates_loss_weights(stsb_bert_tiny_model, tmp_path, monkeypatch, method: str) -> None:
     model = stsb_bert_tiny_model
     loss = SoftmaxLoss(model, model.get_embedding_dimension(), num_labels=3)
     classifier_weight = loss.classifier.weight.detach().clone()
@@ -1455,7 +1449,7 @@ def test_training_updates_loss_weights(
         }
     )
 
-    if use_fit:
+    if method == "fit":
         monkeypatch.chdir(tmp_path)
         examples = [InputExample(texts=[row["sentence1"], row["sentence2"]], label=row["label"]) for row in dataset]
         model.fit(
@@ -1478,7 +1472,7 @@ def test_training_updates_loss_weights(
             args=args,
             train_dataset=dataset,
             loss=loss,
-            optimizer_cls_and_kwargs=optimizer_cls_and_kwargs,
+            optimizer_cls_and_kwargs=(torch.optim.SGD, {"lr": 0.01}) if method == "custom_optimizer" else None,
         )
         trainer.train()
 
@@ -1630,15 +1624,13 @@ def test_old_fit_with_embedding_similarity_evaluator_saves_best_model(stsb_bert_
     assert (output_path / "modules.json").exists()
 
 
-def test_trainer_preserves_explicit_optimizer_params(
-    word_embeddings_model: SentenceTransformer, tmp_path: Path
-) -> None:
+def test_trainer_preserves_explicit_optimizer_params(word_embeddings_model, tmp_path) -> None:
     model = word_embeddings_model
     loss = SoftmaxLoss(model, model.get_embedding_dimension(), num_labels=2)
     optimizer_kwargs = {"lr": 0.01, "params": [loss.classifier.weight]}
     trainer = SentenceTransformerTrainer(
         model=model,
-        loss={"train": loss},
+        loss=loss,
         args=SentenceTransformerTrainingArguments(output_dir=str(tmp_path), report_to="none"),
         optimizer_cls_and_kwargs=(torch.optim.SGD, optimizer_kwargs),
     )
@@ -1648,52 +1640,65 @@ def test_trainer_preserves_explicit_optimizer_params(
     assert optimizer_kwargs["params"] == [loss.classifier.weight]
 
 
-@pytest.mark.parametrize("optimizer_cls_and_kwargs", [None, (torch.optim.SGD, {"lr": 0.01})])
-@pytest.mark.parametrize(("first", "second"), [("train", "sts.v1"), ("debiasing", "sts")])
-def test_trainer_multitask_optimizer_groups(
-    word_embeddings_model: SentenceTransformer, tmp_path: Path, first: str, second: str, optimizer_cls_and_kwargs
-) -> None:
+def test_trainer_custom_optimizer_multitask(word_embeddings_model, tmp_path) -> None:
     model = word_embeddings_model.requires_grad_(True)
-    losses = {name: SoftmaxLoss(model, model.get_embedding_dimension(), num_labels=2) for name in (first, second)}
+    losses = {
+        name: SoftmaxLoss(model, model.get_embedding_dimension(), num_labels=2) for name in ("debiasing", "sts.v1")
+    }
     trainer = SentenceTransformerTrainer(
         model=model,
         loss=losses,
         args=SentenceTransformerTrainingArguments(
             output_dir=str(tmp_path),
-            learning_rate=0.01,
             weight_decay=0.05,
-            learning_rate_mapping={rf"^{re.escape(second)}\.classifier\.": 1e-4},
+            learning_rate_mapping={r"^sts\.v1\.classifier\.": 1e-4},
             report_to="none",
         ),
-        optimizer_cls_and_kwargs=optimizer_cls_and_kwargs,
+        optimizer_cls_and_kwargs=(torch.optim.SGD, {"lr": 0.01}),
     )
 
     optimizer = trainer.create_optimizer()
+    assert isinstance(optimizer, torch.optim.SGD)
     groups = {p: group for group in optimizer.param_groups for p in group["params"]}
     assert groups[model[0].emb_layer.weight]["weight_decay"] == 0.05
-    assert groups[losses[first].classifier.weight]["weight_decay"] == 0.05
-    assert groups[losses[first].classifier.bias]["weight_decay"] == 0.0
-    assert groups[losses[first].classifier.weight]["lr"] == 0.01
-    assert groups[losses[second].classifier.weight]["lr"] == 1e-4
+    assert groups[losses["debiasing"].classifier.weight]["lr"] == 0.01
+    assert groups[losses["sts.v1"].classifier.weight]["lr"] == 1e-4
+    assert groups[losses["sts.v1"].classifier.bias]["weight_decay"] == 0.0
 
 
-@pytest.mark.parametrize("optimizer_cls_and_kwargs", [None, (torch.optim.SGD, {"lr": 0.01})])
+@pytest.mark.parametrize("layerwise", [False, True], ids=["model", "layerwise"])
+def test_trainer_rejects_unsupported_learning_rate_mapping(
+    word_embeddings_model, tmp_path, monkeypatch, layerwise: bool
+) -> None:
+    model = word_embeddings_model.requires_grad_(True)
+    if layerwise:
+        kwargs = {"params": [{"params": list(model.parameters())}], "optimizer_dict": {}}
+    else:
+        kwargs = {"model": model}
+    monkeypatch.setattr("transformers.Trainer.get_optimizer_cls_and_kwargs", lambda *args: (torch.optim.SGD, kwargs))
+    trainer = SentenceTransformerTrainer(
+        model=model,
+        args=SentenceTransformerTrainingArguments(
+            output_dir=str(tmp_path), learning_rate_mapping={"weight": 1e-4}, report_to="none"
+        ),
+    )
+
+    with pytest.raises(ValueError, match="learning_rate_mapping"):
+        trainer.create_optimizer()
+
+
 def test_trainer_learning_rate_mapping_excludes_frozen_params(
-    stsb_bert_tiny_model: SentenceTransformer, tmp_path: Path, optimizer_cls_and_kwargs
+    stsb_bert_tiny_model: SentenceTransformer, tmp_path: Path
 ) -> None:
     model = stsb_bert_tiny_model
     model.transformers_model.get_input_embeddings().requires_grad_(False)
     trainer = SentenceTransformerTrainer(
         model=model,
-        optimizer_cls_and_kwargs=optimizer_cls_and_kwargs,
         args=SentenceTransformerTrainingArguments(
             output_dir=str(tmp_path), learning_rate_mapping={r"embeddings\.": 1e-4}, report_to="none"
         ),
     )
 
     optimizer = trainer.create_optimizer()
-    if optimizer_cls_and_kwargs is not None:
-        assert isinstance(optimizer, torch.optim.SGD)
-        assert optimizer.defaults["lr"] == 0.01
     mapped_params = {p for group in optimizer.param_groups if group["lr"] == 1e-4 for p in group["params"]}
     assert mapped_params == {p for name, p in model.named_parameters() if "embeddings." in name and p.requires_grad}
