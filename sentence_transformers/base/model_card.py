@@ -573,7 +573,7 @@ class BaseModelCardData(CardData):
                 # through the transform and keep their string values instead.
                 full_size = len(dataset[dataset_name])
                 try:
-                    materialized = [
+                    sampled_rows = [
                         {key: value for key, value in row.items() if isinstance(value, str)}
                         for row in dataset[dataset_name].select(
                             random.sample(range(full_size), k=min(num_samples_to_check, full_size))
@@ -582,9 +582,6 @@ class BaseModelCardData(CardData):
                 except Exception:
                     # A transform that fails on plain row access cannot produce widget examples.
                     continue
-                sampled_rows = [row for row in materialized if row]
-                if not sampled_rows:
-                    continue
             else:
                 columns = [
                     column
@@ -592,13 +589,10 @@ class BaseModelCardData(CardData):
                     if isinstance(feature, dict)
                     or (isinstance(feature, Value) and feature.dtype in {"string", "large_string"})
                 ]
-                if not columns:
-                    # Without columns, a shuffled or split dataset keeps its length, but has no rows to read
+                dataset_size = len(dataset[dataset_name])
+                if not columns or dataset_size == 0:
                     continue
-                str_dataset = dataset[dataset_name].select_columns(columns)
-                dataset_size = len(str_dataset)
-                if dataset_size == 0:
-                    continue
+                str_dataset = dataset[dataset_name].select_columns(columns).with_format(None)
                 sampled_rows = str_dataset.select(
                     random.sample(range(dataset_size), k=min(num_samples_to_check, dataset_size))
                 )
@@ -606,7 +600,6 @@ class BaseModelCardData(CardData):
             lengths = {}
             for idx, sample in enumerate(sampled_rows):
                 values = [value for key, value in sample.items() if key != "dataset_name"]
-                # A row can be left without texts, e.g. if only "dataset_name" was added to an image-only dataset
                 if not values or any(
                     value == "" or (isinstance(value, dict) and "" in value.values()) for value in values
                 ):
