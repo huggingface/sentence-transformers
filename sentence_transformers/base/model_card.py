@@ -592,7 +592,7 @@ class BaseModelCardData(CardData):
                     if isinstance(feature, dict)
                     or (isinstance(feature, Value) and feature.dtype in {"string", "large_string"})
                 ]
-                str_dataset = dataset[dataset_name].select_columns(columns)
+                str_dataset = dataset[dataset_name].select_columns(columns).with_format(None)
                 dataset_size = len(str_dataset)
                 if dataset_size == 0:
                     continue
@@ -1075,7 +1075,6 @@ class BaseModelCardData(CardData):
                 if task is None:
                     task = "query" if getattr(self.model[0], "transformer_task", None) == "retrieval" else "document"
                 for chunk in chunks():
-                    # Datasets formatted with .with_format("numpy") return an array of strings here
                     tokenized = self.model.preprocess(list(chunk), task=task)
                     if isinstance(tokenized, (dict, UserDict)) and "attention_mask" in tokenized:
                         stats.add_many(tokenized["attention_mask"].sum(dim=1).tolist())
