@@ -11,7 +11,6 @@ from packaging.version import parse as parse_version
 
 from sentence_transformers.cross_encoder import CrossEncoder
 
-IS_TRANSFORMERS_V5 = parse_version(transformers.__version__).release >= (5,)
 IS_TRANSFORMERS_V5_6 = parse_version(transformers.__version__).release >= (5, 6)
 
 QUERY = "Which planet is known as the Red Planet?"
@@ -43,30 +42,13 @@ def restore_cross_encoder_class():
 
 _BF16_EAGER = {"model_kwargs": {"torch_dtype": torch.bfloat16, "attn_implementation": "eager"}}
 MODELS_TO_PREDICTIONS_BF16_SDPA: dict[str, tuple[list[float], dict[str, Any]]] = {
-    **(
-        {}
-        if IS_TRANSFORMERS_V5
-        else {
-            "Alibaba-NLP/gte-multilingual-reranker-base": (
-                [0.38672, 0.85156, 0.70312, 0.65234],
-                {"trust_remote_code": True},
-            ),
-        }
-    ),
     "Alibaba-NLP/gte-reranker-modernbert-base": ([0.80859, 0.95312, 0.875, 0.91797], {}),
     "BAAI/bge-reranker-base": ([0.87891, 0.99609, 0.99609, 0.05029], {}),
     "BAAI/bge-reranker-large": ([0.69922, 1.0, 0.97266, 0.81641], {}),
     "BAAI/bge-reranker-v2-m3": ([0.01855, 1.0, 0.78906, 0.98828], {}),
-    **(
-        {}
-        if IS_TRANSFORMERS_V5
-        else {
-            "Derify/ChemRanker-alpha-sim": ([0.90625, 0.91406, 0.91406, 0.90234], {"trust_remote_code": True}),
-        }
-    ),
     "DiTy/cross-encoder-russian-msmarco": ([0.0017, 0.93359, 0.27539, 0.03564], {}),
     "cl-nagoya/ruri-v3-reranker-310m": (
-        [0.00035, 0.99609, 0.00247, 0.27539] if IS_TRANSFORMERS_V5 else [0.00037, 0.99609, 0.00232, 0.28906],
+        [0.00035, 0.99609, 0.00247, 0.27539],
         {},
     ),
     "cross-encoder-testing/reranker-bert-tiny-gooaq-bce": ([0.29297, 0.9375, 0.82031, 0.91016], {}),
@@ -96,30 +78,12 @@ MODELS_TO_PREDICTIONS_BF16_SDPA: dict[str, tuple[list[float], dict[str, Any]]] =
     "dragonkue/bge-reranker-v2-m3-ko": ([0.00711, 1.0, 0.96484, 1.0], {}),
     "hotchpotch/japanese-bge-reranker-v2-m3-v1": ([0.04077, 0.99609, 0.82031, 0.98438], {}),
     "hotchpotch/japanese-reranker-cross-encoder-large-v1": (
-        [0.001, 0.19531, 0.00073, 0.03027] if IS_TRANSFORMERS_V5 else [0.00044, 0.73047, 0.00212, 0.0542],
+        [0.001, 0.19531, 0.00073, 0.03027],
         {},
     ),
     "hotchpotch/japanese-reranker-cross-encoder-xsmall-v1": ([0.44727, 0.76953, 0.60156, 0.6875], {}),
     "hotchpotch/japanese-reranker-xsmall-v2": ([0.02405, 0.97266, 0.11768, 0.91797], {}),
     "ibm-granite/granite-embedding-reranker-english-r2": ([0.78906, 0.96484, 0.89062, 0.94141], {}),
-    **(
-        {}
-        if IS_TRANSFORMERS_V5
-        else {
-            "jinaai/jina-reranker-v1-tiny-en": (
-                [0.53516, 0.92969, 0.87891, 0.88672],
-                {"trust_remote_code": True, **_BF16_EAGER},
-            ),
-            "jinaai/jina-reranker-v1-turbo-en": (
-                [0.27148, 0.82422, 0.64844, 0.68359],
-                {"trust_remote_code": True, **_BF16_EAGER},
-            ),
-            "jinaai/jina-reranker-v2-base-multilingual": (
-                [0.23633, 0.71484, 0.50391, 0.31055],
-                {"trust_remote_code": True, **_BF16_EAGER},
-            ),
-        }
-    ),
     "mixedbread-ai/mxbai-rerank-base-v1": ([0.05176, 0.96875, 0.71484, 0.16895], _BF16_EAGER),
     "mixedbread-ai/mxbai-rerank-large-v1": ([0.00711, 0.99219, 0.80469, 0.3418], _BF16_EAGER),
     "mixedbread-ai/mxbai-rerank-xsmall-v1": ([0.21484, 0.9375, 0.57031, 0.72656], _BF16_EAGER),
@@ -127,7 +91,7 @@ MODELS_TO_PREDICTIONS_BF16_SDPA: dict[str, tuple[list[float], dict[str, Any]]] =
     "nickprock/cross-encoder-italian-bert-stsb": ([0.41602, 0.73047, 0.65234, 0.60547], {}),
     "qilowoq/bge-reranker-v2-m3-en-ru": ([0.01855, 1.0, 0.78906, 0.98828], {}),
     "radlab/polish-cross-encoder": (
-        [0.60156, 0.69531, 0.62109, 0.67969] if IS_TRANSFORMERS_V5 else [0.47852, 0.78516, 0.62109, 0.60547],
+        [0.60156, 0.69531, 0.62109, 0.67969],
         {},
     ),
     # transformers>=5.6 XLMRobertaTokenizer rebuilds its pre_tokenizer from class defaults instead of

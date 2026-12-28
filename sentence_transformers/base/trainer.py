@@ -18,7 +18,7 @@ from torch.utils.data import BatchSampler, ConcatDataset, DataLoader, RandomSamp
 from transformers import EvalPrediction, PreTrainedTokenizerBase, Trainer, TrainerCallback
 from transformers.feature_extraction_utils import FeatureExtractionMixin
 from transformers.image_processing_utils import BaseImageProcessor
-from transformers.integrations import WandbCallback
+from transformers.integrations import TrackioCallback, WandbCallback
 from transformers.processing_utils import ProcessorMixin
 from transformers.trainer import (
     OPTIMIZER_NAME,
@@ -72,13 +72,6 @@ if is_training_available():
     from accelerate.utils import broadcast_object_list
 
 logger = logging.getLogger(__name__)
-
-# The TrackioCallback is only available in the v4.54+ of transformers, but I'd like to keep Sentence Transformers
-# compatible with older versions of transformers as well, so we import it conditionally
-try:
-    from transformers.integrations import TrackioCallback
-except ImportError:
-    TrackioCallback = None
 
 
 class _OptimizerZeroGradCallback(TrainerCallback):
@@ -330,9 +323,7 @@ class BaseTrainer(Trainer, ABC):
         # Set the W&B or Trackio project via environment variables if it's not already set
         if any(isinstance(callback, WandbCallback) for callback in self.callback_handler.callbacks):
             os.environ.setdefault("WANDB_PROJECT", "sentence-transformers")
-        if TrackioCallback is not None and any(
-            isinstance(callback, TrackioCallback) for callback in self.callback_handler.callbacks
-        ):
+        if any(isinstance(callback, TrackioCallback) for callback in self.callback_handler.callbacks):
             os.environ.setdefault("TRACKIO_PROJECT", "sentence-transformers")
 
         if loss is None:
@@ -587,7 +578,7 @@ class BaseTrainer(Trainer, ABC):
             # If we don't copy the logs, we'll include the loss components in the on_evaluate as well,
             # whereas we prefer to have them only in the on_log
             logs = logs.copy()
-            # Transformers v4/v5 compatibility: v5.2 moves _nested_gather to `transformers.trainer_pt_utils`,
+            # Transformers v5.2 moved _nested_gather to `transformers.trainer_pt_utils`,
             # see https://github.com/huggingface/transformers/pull/43744
             if hasattr(self, "_nested_gather"):
                 accum_losses = self._nested_gather(self.accum_loss_components[training_type])
@@ -1040,14 +1031,7 @@ class BaseTrainer(Trainer, ABC):
         os.makedirs(output_dir, exist_ok=True)
         logger.info(f"Saving model checkpoint to {output_dir}")
 
-        # Transformers v5.0.0 removed the `save_safetensors` argument from the Training Arguments,
-        # so we check for its existence first
-        if hasattr(self.args, "save_safetensors"):
-            self.model.save_pretrained(output_dir, safe_serialization=self.args.save_safetensors)
-        else:
-            self.model.save_pretrained(output_dir)
-
-        # Transformers v4.46.0 changed the `tokenizer` attribute to a more general `processing_class` attribute
+        self.model.save_pretrained(output_dir)
         if self.processing_class is not None:
             self.processing_class.save_pretrained(output_dir)
 

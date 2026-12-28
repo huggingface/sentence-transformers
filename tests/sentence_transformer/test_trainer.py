@@ -13,10 +13,8 @@ import pytest
 import torch
 import torch.distributed as dist
 import torch.multiprocessing as mp
-from packaging.version import parse as parse_version
 from tokenizers.processors import TemplateProcessing
 from torch.utils.data import BatchSampler, ConcatDataset, DataLoader, SequentialSampler
-from transformers import __version__ as transformers_version
 from transformers.trainer_utils import EvalLoopOutput
 
 from sentence_transformers import SentenceTransformer, SentenceTransformerTrainer
@@ -1350,10 +1348,6 @@ def test_trainer_get_eval_dataloader_with_persistent_workers(
         assert trainer._eval_dataloaders == {}
 
 
-@pytest.mark.skipif(
-    parse_version(transformers_version) < parse_version("4.42.0"),
-    reason="transformers only recurses over dict eval datasets by name since v4.42.0",
-)
 @pytest.mark.parametrize("persistent_workers", [True, False])
 def test_trainer_evaluate_caches_eval_dataloaders_per_dataset(
     stsb_bert_tiny_model: SentenceTransformer,

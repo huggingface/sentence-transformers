@@ -10,8 +10,6 @@ from contextlib import nullcontext
 
 import pytest
 import torch
-from packaging.version import Version
-from transformers import __version__ as transformers_version
 from transformers.models.auto.modeling_auto import MODEL_FOR_SEQUENCE_CLASSIFICATION_MAPPING_NAMES
 
 try:
@@ -36,7 +34,6 @@ from .conftest import (
     FAULTY_CHECKPOINTS,
     REQUIRES_CUDA,
     TINY_MODEL_MAPPING,
-    TRANSFORMERS_V4_XFAIL_ARCHITECTURES,
     UNSUPPORTED_PAIR_TEMPLATES,
     XFAIL_ARCHITECTURES,
     create_modality_pair_samples,
@@ -60,7 +57,6 @@ def _get_seq_cls_archs() -> list[str]:
         if value is not None
         and key not in XFAIL_ARCHITECTURES
         and key not in XFAIL_SEQUENCE_CLASSIFICATION
-        and (key not in TRANSFORMERS_V4_XFAIL_ARCHITECTURES or Version(transformers_version) >= Version("5.0.0"))
         and key not in FAULTY_CHECKPOINTS
         and key in MODEL_FOR_SEQUENCE_CLASSIFICATION_MAPPING_NAMES
         and key in MODEL_KEYS  # Ensure we also have a base model
@@ -152,24 +148,7 @@ class TestSequenceClassificationArchitectures:
                     context = pytest.raises(ValueError)
 
                 with context:
-                    try:
-                        features = model.preprocess(inputs)
-                    except ValueError as exc:
-                        if (
-                            "Could not make a flat list of images from" in str(exc)
-                            and "image" in modality_desc
-                            and ("url" in modality_desc or "path" in modality_desc)
-                        ):
-                            pytest.skip(
-                                f"The {arch!r} architecture with an older transformers version doesn't support image URLs, skipping this modality format."
-                            )
-                        raise
-                    except KeyError as exc:
-                        if "'height'" in str(exc) and "image" in modality_desc:
-                            pytest.skip(
-                                f"The {arch!r} architecture with an older transformers version doesn't yet nicely extract the size of image inputs, skipping this modality format."
-                            )
-                        raise
+                    features = model.preprocess(inputs)
 
                     if arch in REQUIRES_CUDA:
                         features = batch_to_device(features, torch.device("cuda"))
