@@ -175,7 +175,7 @@ for sent, idx in sent2idx.items():
     res = es.search(index=index_name, body={"query": {"match": {"sent": sent}}}, size=top_k)
     progress.update(1)
     for hit in res["hits"]["hits"]:
-        if idx != int(hit["_id"]) and (idx, int(hit["_id"])) not in set(duplicates):
+        if idx != int(hit["_id"]) and (idx, int(hit["_id"])) not in duplicates:
             silver_data.append((sent, hit["_source"]["sent"]))
             duplicates.add((idx, int(hit["_id"])))
 
