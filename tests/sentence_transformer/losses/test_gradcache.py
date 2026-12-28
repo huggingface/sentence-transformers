@@ -13,7 +13,9 @@ from sentence_transformers import SentenceTransformer
 from sentence_transformers.base.losses.gradcache import CachedLossMixin, _create_minibatch, _minibatch_ranges
 from sentence_transformers.sentence_transformer.losses import (
     AdaptiveLayerLoss,
+    CachedCoSENTLoss,
     CachedMultipleNegativesRankingLoss,
+    CoSENTLoss,
     MultipleNegativesRankingLoss,
 )
 from tests.sentence_transformer.losses.utils import assert_trained, disable_dropout, gradients
@@ -560,3 +562,21 @@ class TestFlattenedMinibatchSlicing:
     def test_end_is_clamped_to_the_sequence_count(self) -> None:
         features = self._flattened([4, 6])
         assert _create_minibatch(features, 0, 99)["input_ids"].tolist() == [list(range(10))]
+
+
+def test_cached_cosent_compares_pairs_across_minibatches(stsb_bert_tiny_model: SentenceTransformer) -> None:
+    model = stsb_bert_tiny_model.to("cpu")
+    disable_dropout(model)
+    model.train()
+    # Ties within each mini-batch mean that only cross-mini-batch comparisons contribute.
+    labels = torch.tensor([0.5, 0.5, 0.5, 0.1, 0.1, 0.1, 0.9])
+    cached = CachedCoSENTLoss(model, scale=5.0, mini_batch_size=3)
+    plain = CoSENTLoss(model, scale=5.0)
+    columns = (COLUMN_A, COLUMN_B)
+    actual, grads = _loss_and_grads(model, cached, columns, labels)
+    expected, reference = _loss_and_grads(model, plain, columns, labels)
+    torch.testing.assert_close(actual, expected)
+    assert_trained(grads)
+    torch.testing.assert_close(grads, reference, rtol=1e-4, atol=1e-5)
+    with torch.no_grad():
+        torch.testing.assert_close(cached([model.preprocess(c) for c in columns], labels), expected)
