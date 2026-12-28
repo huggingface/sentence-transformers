@@ -1473,6 +1473,21 @@ PAIRWISE_SIMILARITY_FNS = [
     pairwise_angle_sim,
 ]
 
+EMPTY_1D_INPUTS = [
+    torch.tensor([]),
+    torch.empty((0,)),
+    [],
+    np.array([]),
+    np.empty((0,)),
+]
+EMPTY_2D = torch.empty((0, 4))
+ZERO_PAIR_CASES = (
+    [(EMPTY_2D, EMPTY_2D)]
+    + [(empty, empty) for empty in EMPTY_1D_INPUTS]
+    + [(empty, EMPTY_2D) for empty in EMPTY_1D_INPUTS]
+    + [(EMPTY_2D, empty) for empty in EMPTY_1D_INPUTS]
+)
+
 
 @pytest.mark.parametrize("similarity_fn", PAIRWISE_SIMILARITY_FNS)
 def test_dense_pairwise_length_mismatch_raises(similarity_fn) -> None:
@@ -1480,10 +1495,44 @@ def test_dense_pairwise_length_mismatch_raises(similarity_fn) -> None:
     left = torch.tensor([[1.0, 0.0], [0.0, 1.0]])
     right = torch.tensor([[1.0, 0.0]])
     for a, b in ((left, right), (right, left)):
-        with pytest.raises(ValueError, match="same number of items"):
+        with pytest.raises(ValueError, match="Both inputs must hold"):
             similarity_fn(a, b)
     with pytest.raises(ValueError, match="got 2 and 1"):
         similarity_fn(left, right)
+
+
+@pytest.mark.parametrize("similarity_fn", PAIRWISE_SIMILARITY_FNS)
+@pytest.mark.parametrize("empty", EMPTY_1D_INPUTS)
+def test_dense_pairwise_empty_1d_vs_one_row_raises(similarity_fn, empty) -> None:
+    """Empty 1D inputs are zero items, not one, so they mismatch a one-row batch."""
+    one_row = torch.tensor([[1.0, 0.0]])
+    with pytest.raises(ValueError, match="got 0 and 1"):
+        similarity_fn(empty, one_row)
+    with pytest.raises(ValueError, match="got 1 and 0"):
+        similarity_fn(one_row, empty)
+
+
+@pytest.mark.parametrize("similarity_fn", PAIRWISE_SIMILARITY_FNS)
+@pytest.mark.parametrize("left,right", ZERO_PAIR_CASES)
+def test_dense_pairwise_zero_pairs_return_empty_scores(similarity_fn, left, right) -> None:
+    """Zero items on both sides is zero pairs, including mixed empty 1D and empty 2D."""
+    scores = similarity_fn(left, right)
+    assert scores.shape == (0,)
+    assert scores.dtype == torch.float32
+
+
+@pytest.mark.parametrize("similarity_fn", PAIRWISE_SIMILARITY_FNS)
+def test_sparse_pairwise_empty_inputs(similarity_fn) -> None:
+    empty_1d = torch.zeros(0).to_sparse()
+    empty_2d = torch.zeros(0, 4).to_sparse()
+    one_row = torch.tensor([[1.0, 0.0]])
+    with pytest.raises(ValueError, match="got 0 and 1"):
+        similarity_fn(empty_1d, one_row)
+    with pytest.raises(ValueError, match="got 1 and 0"):
+        similarity_fn(one_row, empty_1d)
+    scores = similarity_fn(empty_2d, empty_2d)
+    assert scores.shape == (0,)
+    assert scores.dtype == torch.float32
 
 
 @pytest.mark.parametrize("similarity_fn", PAIRWISE_SIMILARITY_FNS)
@@ -1508,8 +1557,26 @@ def test_sentence_transformer_similarity_pairwise_length_mismatch_raises(
     model = stsb_bert_tiny_model
     left = model.encode(["hello", "world"], convert_to_tensor=True, show_progress_bar=False)
     right = model.encode(["hello"], convert_to_tensor=True, show_progress_bar=False)
+    for a, b in ((left, right), (right, left)):
+        with pytest.raises(ValueError, match="Both inputs must hold"):
+            model.similarity_pairwise(a, b)
     with pytest.raises(ValueError, match="got 2 and 1"):
         model.similarity_pairwise(left, right)
+
+
+def test_sentence_transformer_similarity_pairwise_empty_encode_returns_empty_scores(
+    stsb_bert_tiny_model: SentenceTransformer,
+) -> None:
+    model = stsb_bert_tiny_model
+    empty = model.encode([], convert_to_tensor=True, show_progress_bar=False)
+    assert model.similarity_pairwise(empty, empty).shape == (0,)
+
+    empty_np = model.encode([], show_progress_bar=False)
+    assert model.similarity_pairwise(empty_np, empty_np).shape == (0,)
+
+    sliced = model.encode(["hello"], convert_to_tensor=True, show_progress_bar=False)[:0]
+    for a, b in ((empty, sliced), (sliced, empty)):
+        assert model.similarity_pairwise(a, b).shape == (0,)
 
 
 def test_sparse_encoder_similarity_pairwise_length_mismatch_raises(
@@ -1522,10 +1589,38 @@ def test_sparse_encoder_similarity_pairwise_length_mismatch_raises(
     right_dense = model.encode(
         ["hello"], convert_to_tensor=True, convert_to_sparse_tensor=False, show_progress_bar=False
     )
+    for a, b in ((left_dense, right_dense), (right_dense, left_dense)):
+        with pytest.raises(ValueError, match="Both inputs must hold"):
+            model.similarity_pairwise(a, b)
     with pytest.raises(ValueError, match="got 2 and 1"):
         model.similarity_pairwise(left_dense, right_dense)
 
     left_sparse = model.encode(["hello", "world"], convert_to_tensor=True, show_progress_bar=False)
     right_sparse = model.encode(["hello"], convert_to_tensor=True, show_progress_bar=False)
+    for a, b in ((left_sparse, right_sparse), (right_sparse, left_sparse)):
+        with pytest.raises(ValueError, match="Both inputs must hold"):
+            model.similarity_pairwise(a, b)
     with pytest.raises(ValueError, match="got 2 and 1"):
         model.similarity_pairwise(left_sparse, right_sparse)
+
+
+def test_sparse_encoder_similarity_pairwise_empty_encode_returns_empty_scores(
+    splade_bert_tiny_model: SparseEncoder,
+) -> None:
+    model = splade_bert_tiny_model
+    empty_dense = model.encode([], convert_to_tensor=True, convert_to_sparse_tensor=False, show_progress_bar=False)
+    assert model.similarity_pairwise(empty_dense, empty_dense).shape == (0,)
+
+    empty_sparse = model.encode([], convert_to_tensor=True, show_progress_bar=False)
+    assert model.similarity_pairwise(empty_sparse, empty_sparse).shape == (0,)
+
+    sliced_dense = model.encode(
+        ["hello"], convert_to_tensor=True, convert_to_sparse_tensor=False, show_progress_bar=False
+    )[:0]
+    for a, b in ((empty_dense, sliced_dense), (sliced_dense, empty_dense)):
+        assert model.similarity_pairwise(a, b).shape == (0,)
+
+    one_sparse = model.encode(["hello"], convert_to_tensor=True, show_progress_bar=False)
+    empty_2d_sparse = torch.zeros(0, one_sparse.shape[-1], device=one_sparse.device).to_sparse()
+    for a, b in ((empty_sparse, empty_2d_sparse), (empty_2d_sparse, empty_sparse)):
+        assert model.similarity_pairwise(a, b).shape == (0,)
