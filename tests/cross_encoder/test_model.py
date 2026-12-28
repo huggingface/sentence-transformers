@@ -1313,7 +1313,7 @@ def test_causal_token_sorted_batches(tmp_path: Path, architecture: str) -> None:
     with pytest.raises(ValueError, match="ends in a padding token"):
         model.predict(pairs, batch_size=2, processing_kwargs={"text": {"padding_side": "right"}})
 
-    if architecture == "llama" and parse(torch.__version__) < Version("2.4"):
+    if architecture == "llama" and Version(torch.__version__) < Version("2.4"):
         pytest.skip("Llama rotary embeddings call torch.is_autocast_enabled(device_type), which requires torch>=2.4.")
     if architecture == "gpt2":
         # Left padding shifts GPT-2's absolute positions, so compare with the same batch composition.
