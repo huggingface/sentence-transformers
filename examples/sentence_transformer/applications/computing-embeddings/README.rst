@@ -173,7 +173,7 @@ To count the tokens actually processed after truncation, use ``output_value=None
 
 The attention mask excludes padding, and the special tokens mask also lets you exclude tokens such as ``[CLS]`` and ``[SEP]``. Offsets are half-open character intervals in the text received by the tokenizer, including any prepended prompt. Adjust the phrase's character interval accordingly when using a prompt.
 
-If you only need token counts, call ``model.preprocess(texts)`` and sum its ``attention_mask`` along the last dimension without running the model's forward pass. You can pass the same ``processing_kwargs`` and explicit ``prompt`` to ``preprocess`` to match your encoding settings.
+If you only need non-padding token counts, ``model.preprocess(texts)["attention_mask"].sum(dim=-1)`` returns the count for each text without running the model's forward pass. To match your encoding settings, pass the same ``processing_kwargs`` and explicitly pass the prompt string to ``preprocess``, including any prompt selected by ``prompt_name`` or ``model.default_prompt_name`` during encoding.
 
 Multi-Process / Multi-GPU Encoding
 ----------------------------------
