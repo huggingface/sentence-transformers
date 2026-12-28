@@ -65,7 +65,7 @@ SIGNALS = {
 }
 
 LABEL_GROUPS = (
-    ("c5def5", dict.fromkeys(SIZES, "Implementation size excluding tests, documentation and examples")),
+    ("c5def5", dict.fromkeys(SIZES, "Counts changed lines in library code when present, otherwise all changed lines")),
     ("fef2c0", {area: f"Changes related to {area}" for area in AREAS}),
     ("d4c5f9", TYPES),
     ("c2e0c6", ORIGINS),
@@ -133,8 +133,8 @@ def file_labels(files):
 
     sources = [file for file in files if file["filename"].startswith("sentence_transformers/")]
     changes = sum(changed_lines(file) for file in sources)
-    if changes:
-        labels.add(next(label for label, limit in SIZES.items() if changes <= limit))
+    size = changes or sum(file["additions"] + file["deletions"] for file in files)
+    labels.add(next(label for label, limit in SIZES.items() if size <= limit))
 
     components = Counter()
     encoders = set()
