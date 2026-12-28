@@ -4,7 +4,6 @@ import hashlib
 import logging
 import os
 import random
-from collections import defaultdict
 from typing import TYPE_CHECKING, Literal
 
 import numpy as np
@@ -764,12 +763,13 @@ def mine_hard_negatives(
         negative_scores = negative_scores[rows, cols]
 
         kept_rows = rows.tolist()
-        dataset_data = defaultdict(list)
-        dataset_data[anchor_column_name].extend(all_queries[idx] for idx in kept_rows)
-        dataset_data[positive_column_name].extend(positives[idx] for idx in kept_rows)
-        dataset_data["negative"].extend(corpus[idx] for idx in indices[rows, cols].tolist())
+        dataset_data = {
+            anchor_column_name: [all_queries[idx] for idx in kept_rows],
+            positive_column_name: [positives[idx] for idx in kept_rows],
+            "negative": [corpus[idx] for idx in indices[rows, cols].tolist()],
+        }
         if output_scores:
-            dataset_data["scores"].extend(torch.stack((positive_triplet_scores, negative_scores), dim=1).tolist())
+            dataset_data["scores"] = torch.stack((positive_triplet_scores, negative_scores), dim=1).tolist()
         difference_scores = positive_triplet_scores - negative_scores
         maximum_possible_samples = indices_to_keep.numel()
 
