@@ -640,8 +640,6 @@ def mine_hard_negatives(
                     convert_to_tensor=True,
                     pool=pool,
                 ).to(device)
-                # Under autocast the retrieval scores can be bfloat16. Rounding the reranker's
-                # float32 scores to that dtype can change which negatives pass the score filters.
                 scores = scores.to(torch.promote_types(scores.dtype, pred_scores.dtype))
                 scores[row_slice, :rescore_count] = pred_scores.reshape(-1, rescore_count)
             positive_scores = cross_encoder.predict(
