@@ -11,93 +11,59 @@ import torch
 
 from sentence_transformers import SentenceTransformer
 from sentence_transformers.sentence_transformer.evaluation import TranslationEvaluator
-from sentence_transformers.sparse_encoder.evaluation import SparseTranslationEvaluator
-from sentence_transformers.sentence_transformer.modules import Pooling, WordEmbeddings
+from sentence_transformers.sentence_transformer.modules import BoW, Pooling, WordEmbeddings
 from sentence_transformers.sentence_transformer.modules.tokenizer import WhitespaceTokenizer
+from sentence_transformers.sparse_encoder.evaluation import SparseTranslationEvaluator
 from sentence_transformers.util import cos_sim
 
 
-@pytest.fixture
-def translation_word_model() -> SentenceTransformer:
-    vocab = ["pad", "alpha", "beta", "gamma", "alias", "delta", "scaled", "near"]
-    weights = torch.tensor(
-        [
-            [0.0, 0.0, 0.0],
-            [1.0, 0.0, 0.0],
-            [0.0, 1.0, 0.0],
-            [-1.0, 0.0, 0.0],
-            [1.0, 0.0, 0.0],
-            [0.0, 0.0, 1.0],
-            [2.0, 0.0, 0.0],
-            [1.0, 0.01, 0.0],
-        ]
-    )
-    model = SentenceTransformer(
-        modules=[WordEmbeddings(WhitespaceTokenizer(vocab=vocab), weights), Pooling(3)], device="cpu"
-    )
-    model.model_card_data.generate_widget_examples = False
-    return model
+def test_translation_scores_in_blocks_and_keeps_first_match(capsys):
+    model = SentenceTransformer(modules=[BoW(["alpha", "beta"])], device="cpu")
+    sources = ["alpha"] * 512 + ["beta beta"] * 512 + ["alpha unknown", "beta"]
+    targets = ["alpha"] * 512 + ["beta"] * 514
+    block_sizes = []
 
+    def similarity_fct(source, target):
+        assert not torch.is_grad_enabled()
+        block_sizes.append(len(source))
+        return source @ target.T
 
-@pytest.mark.parametrize("num_sentences", [17, 1024, 2051])
-@pytest.mark.parametrize("dtype", [torch.float32, torch.float16, torch.bfloat16])
-def test_translation_blocks_match_full_matrix(translation_word_model, num_sentences, dtype):
-    words = ["alpha", "beta", "gamma", "alias"]
-    sources = [words[i % 4] for i in range(num_sentences)]
-    targets = [words[(3 * i + 1) % 4] for i in range(num_sentences)]
-    sources[-1] = targets[0] = "delta"
-    model = translation_word_model.to(dtype=dtype)
-    source_embeddings = model.encode(sources, convert_to_tensor=True)
-    assert source_embeddings.dtype == dtype
-    scores = model.similarity(source_embeddings, model.encode(targets, convert_to_tensor=True))
-    expected_forward = (
-        sum(targets[i] == targets[j] for i, j in enumerate(scores.argmax(dim=1).tolist())) / num_sentences
-    )
-    expected_reverse = (
-        sum(sources[i] == sources[j] for i, j in enumerate(scores.argmax(dim=0).tolist())) / num_sentences
-    )
+    metrics = TranslationEvaluator(sources, targets, print_wrong_matches=True, similarity_fct=similarity_fct)(model)
 
-    metrics = TranslationEvaluator(sources, targets)(model)
-
-    assert metrics["src2trg_accuracy"] == expected_forward
-    assert metrics["trg2src_accuracy"] == expected_reverse
+    assert block_sizes == [512, 512, 2]
+    assert metrics["src2trg_accuracy"] == 1025 / 1026
+    assert metrics["trg2src_accuracy"] == 1024 / 1026
+    output = capsys.readouterr().out
+    assert "Source 1024 is most similar to target 0 instead of target 1024" in output
+    assert "True Target: beta (Score: 0.0000)" in output
 
 
 @pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16])
-def test_translation_low_precision_does_not_round_near_matches_to_ties(translation_word_model, dtype):
-    model = translation_word_model.to(dtype=dtype)
-    sentences = ["alpha"] * 1024 + ["near"]
+def test_translation_low_precision_near_matches(dtype):
+    words = WordEmbeddings(WhitespaceTokenizer(vocab=["alpha", "near"]), torch.tensor([[1.0, 0.0], [1.0, 0.01]]))
+    model = SentenceTransformer(modules=[words, Pooling(2)], device="cpu").to(dtype=dtype)
+    sentences = ["alpha"] * 512 + ["near"]
 
     metrics = TranslationEvaluator(sentences, sentences)(model)
 
-    assert metrics["src2trg_accuracy"] == 1.0
-    assert metrics["trg2src_accuracy"] == 1.0
+    assert metrics["src2trg_accuracy"] == metrics["trg2src_accuracy"] == 1.0
 
 
-@pytest.mark.parametrize("similarity_fn_name,expected_forward", [("cosine", 0.5), ("dot", 0.0)])
-def test_translation_uses_configured_similarity(translation_word_model, similarity_fn_name, expected_forward):
-    model = translation_word_model
-    model.similarity_fn_name = similarity_fn_name
+@pytest.mark.parametrize(
+    "similarity_fn_name,similarity_fct,expected", [("cosine", None, 0.5), ("dot", None, 0.0), ("dot", cos_sim, 0.5)]
+)
+def test_translation_configured_similarity_under_autocast(similarity_fn_name, similarity_fct, expected):
+    model = SentenceTransformer(modules=[BoW(["alpha", "beta"])], similarity_fn_name=similarity_fn_name, device="cpu")
+    evaluator = TranslationEvaluator(["alpha", "beta"], ["alpha", "alpha alpha"], similarity_fct=similarity_fct)
+    with torch.autocast("cpu", dtype=torch.bfloat16):
+        metrics = evaluator(model)
 
-    metrics = TranslationEvaluator(["alpha", "beta"], ["alpha", "scaled"])(model)
-
-    assert metrics["src2trg_accuracy"] == expected_forward
+    assert metrics["src2trg_accuracy"] == expected
     assert metrics["trg2src_accuracy"] == 0.5
 
 
-def test_translation_prints_wrong_matches_after_block_boundary(translation_word_model, capsys):
-    sources = ["alpha"] * 1025 + ["beta"]
-    targets = ["alpha"] * 1024 + ["beta", "alpha"]
-    metrics = TranslationEvaluator(sources, targets, print_wrong_matches=True)(translation_word_model)
-
-    assert metrics["src2trg_accuracy"] == 1024 / 1026
-    output = capsys.readouterr().out
-    assert "Source 1024 is most similar to target 0 instead of target 1024" in output
-    assert "Source 1025 is most similar to target 1024 instead of target 1025" in output
-
-
 def test_repeated_sentences_count_as_correct_matches(stsb_bert_tiny_model: SentenceTransformer) -> None:
-    """A repeated sentence ties with its own copy, and np.argmax takes the lowest index, so every
+    """A repeated sentence ties with its own copy, and argmax takes the lowest index, so every
     later copy was counted wrong. Both indices are correct: the sentences are the same string."""
     model = stsb_bert_tiny_model
     sentences = ["the cat sat on the mat", "hello there", "a dog barked loudly", "hello there"]

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import logging
 from collections import defaultdict
+from collections.abc import Callable
 from typing import TYPE_CHECKING, Any
 
 import torch
@@ -27,9 +28,6 @@ class SparseTranslationEvaluator(TranslationEvaluator):
     Checks whether the most similar sentence has the same text as the expected translation.
     Computes accuracy in both directions.
 
-    Uses the model's configured ``similarity_fn_name`` (dot product by default for sparse encoders), rather than
-    always using cosine similarity. Similarities are scored in blocks without densifying the sparse embeddings.
-
     Args:
         source_sentences (List[str]): List of sentences in the source language.
         target_sentences (List[str]): List of sentences in the target language.
@@ -38,6 +36,9 @@ class SparseTranslationEvaluator(TranslationEvaluator):
         name (str): The name of the evaluator. Defaults to an empty string.
         print_wrong_matches (bool): Whether to print incorrect matches. Defaults to False.
         write_csv (bool): Whether to write the evaluation results to a CSV file. Defaults to True.
+        similarity_fct (Callable[[torch.Tensor, torch.Tensor], torch.Tensor], optional): Computes the similarity
+            matrix between a block of sparse source embeddings and all sparse target embeddings.
+            Defaults to ``model.similarity`` (dot product by default for sparse encoders).
         max_active_dims (Optional[int], optional): The maximum number of active dimensions to use.
             `None` uses the model's current `max_active_dims`. Defaults to None.
 
@@ -68,15 +69,15 @@ class SparseTranslationEvaluator(TranslationEvaluator):
             results = translation_evaluator(model)
             '''
             Evaluating translation matching Accuracy of the model on the news-commentary-en-nl dataset:
-            Accuracy src2trg: 41.40
-            Accuracy trg2src: 47.60
+            Accuracy src2trg: 42.30
+            Accuracy trg2src: 47.00
             Model Sparsity: Active Dimensions: 112.3, Sparsity Ratio: 0.9963
             '''
             # Print the results
             print(f"Primary metric: {translation_evaluator.primary_metric}")
             # => Primary metric: news-commentary-en-nl_mean_accuracy
             print(f"Primary metric value: {results[translation_evaluator.primary_metric]:.4f}")
-            # => Primary metric value: 0.4450
+            # => Primary metric value: 0.4465
 
     """
 
@@ -89,6 +90,7 @@ class SparseTranslationEvaluator(TranslationEvaluator):
         name: str = "",
         print_wrong_matches: bool = False,
         write_csv: bool = True,
+        similarity_fct: Callable[[torch.Tensor, torch.Tensor], torch.Tensor] | None = None,
         max_active_dims: int | None = None,
     ):
         self.max_active_dims = max_active_dims
@@ -101,6 +103,7 @@ class SparseTranslationEvaluator(TranslationEvaluator):
             name=name,
             print_wrong_matches=print_wrong_matches,
             write_csv=write_csv,
+            similarity_fct=similarity_fct,
         )
         self.csv_headers.extend(["active_dims", "sparsity_ratio"])
 

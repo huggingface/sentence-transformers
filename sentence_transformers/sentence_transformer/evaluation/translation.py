@@ -1,14 +1,15 @@
 from __future__ import annotations
 
 import logging
+from collections.abc import Callable
 from typing import TYPE_CHECKING
 
-import numpy as np
 import torch
 
 from sentence_transformers.base.evaluation.evaluator import BaseEvaluator
 
 if TYPE_CHECKING:
+    import numpy as np
     from torch import Tensor
 
     from sentence_transformers.sentence_transformer.model import SentenceTransformer
@@ -24,9 +25,6 @@ class TranslationEvaluator(BaseEvaluator):
     Checks whether the most similar sentence has the same text as the expected translation.
     Computes accuracy in both directions.
 
-    Similarities are computed with the model's configured ``similarity_fn_name`` rather than always using cosine
-    similarity. Scores are computed in blocks to avoid keeping the full source-by-target matrix in memory.
-
     Args:
         source_sentences (List[str]): List of sentences in the source language.
         target_sentences (List[str]): List of sentences in the target language.
@@ -35,6 +33,8 @@ class TranslationEvaluator(BaseEvaluator):
         name (str): The name of the evaluator. Defaults to an empty string.
         print_wrong_matches (bool): Whether to print incorrect matches. Defaults to False.
         write_csv (bool): Whether to write the evaluation results to a CSV file. Defaults to True.
+        similarity_fct (Callable[[torch.Tensor, torch.Tensor], torch.Tensor], optional): Computes the similarity
+            matrix between a block of source embeddings and all target embeddings. Defaults to ``model.similarity``.
         truncate_dim (int, optional): The dimension to truncate sentence embeddings to. If None, the model's
             current truncation dimension will be used. Defaults to None.
 
@@ -78,6 +78,7 @@ class TranslationEvaluator(BaseEvaluator):
         name: str = "",
         print_wrong_matches: bool = False,
         write_csv: bool = True,
+        similarity_fct: Callable[[torch.Tensor, torch.Tensor], torch.Tensor] | None = None,
         truncate_dim: int | None = None,
     ):
         super().__init__()
@@ -87,6 +88,7 @@ class TranslationEvaluator(BaseEvaluator):
         self.batch_size = batch_size
         self.show_progress_bar = show_progress_bar
         self.print_wrong_matches = print_wrong_matches
+        self.similarity_fct = similarity_fct
         self.truncate_dim = truncate_dim
 
         if len(self.source_sentences) != len(self.target_sentences):
@@ -105,46 +107,46 @@ class TranslationEvaluator(BaseEvaluator):
         self.write_csv = write_csv
         self.primary_metric = "mean_accuracy"
 
+    @torch.no_grad()
     def evaluate(
         self, model: SentenceTransformer, output_path: str | None = None, epoch: int = -1, steps: int = -1
     ) -> dict[str, float]:
-        embeddings1 = self.embed_inputs(model, self.source_sentences)
-        embeddings2 = torch.stack(self.embed_inputs(model, self.target_sentences))
+        source_embeddings = self.embed_inputs(model, self.source_sentences)
+        target_embeddings = torch.stack(self.embed_inputs(model, self.target_sentences))
+        similarity_fct = self.similarity_fct if self.similarity_fct is not None else model.similarity
 
         correct_src2trg = 0
         correct_trg2src = 0
         num_sentences = len(self.source_sentences)
-        best_source_scores = np.full(num_sentences, -np.inf)
-        best_source_indices = np.zeros(num_sentences, dtype=int)
+        block_size = 512
+        for start in range(0, num_sentences, block_size):
+            block = torch.stack(source_embeddings[start : start + block_size])
+            similarities = similarity_fct(block, target_embeddings)
+            scores, indices = similarities.max(dim=0)
+            if start == 0:
+                best_scores, best_indices = scores, indices
+            else:
+                # Keep the first maximum across blocks, including the first NaN.
+                better = (scores > best_scores) | (scores.isnan() & ~best_scores.isnan())
+                best_indices = torch.where(better, start + indices, best_indices)
+                best_scores = torch.maximum(best_scores, scores)
 
-        # Keep only one block of the quadratic similarity matrix in memory.
-        for start in range(0, num_sentences, 1024):
-            similarities = model.similarity(torch.stack(embeddings1[start : start + 1024]), embeddings2)
-            similarities = similarities.detach().cpu().numpy()
-            block_source_indices = np.argmax(similarities, axis=0)
-            block_source_scores = similarities[block_source_indices, np.arange(num_sentences)]
-            better = (block_source_scores > best_source_scores) | (
-                np.isnan(block_source_scores) & ~np.isnan(best_source_scores)
-            )
-            best_source_scores[better] = block_source_scores[better]
-            best_source_indices[better] = start + block_source_indices[better]
-
-            for row, max_idx in enumerate(np.argmax(similarities, axis=1)):
-                i = start + row
+            for i, max_idx in enumerate(similarities.argmax(dim=1).tolist(), start):
                 if self.target_sentences[i] == self.target_sentences[max_idx]:
                     correct_src2trg += 1
                 elif self.print_wrong_matches:
+                    row = similarities[i - start].tolist()
                     print("\nIncorrect  : Source", i, "is most similar to target", max_idx, "instead of target", i)
                     print("Source     :", self.source_sentences[i])
-                    print("Pred Target:", self.target_sentences[max_idx], f"(Score: {similarities[row][max_idx]:.4f})")
-                    print("True Target:", self.target_sentences[i], f"(Score: {similarities[row][i]:.4f})")
+                    print("Pred Target:", self.target_sentences[max_idx], f"(Score: {row[max_idx]:.4f})")
+                    print("True Target:", self.target_sentences[i], f"(Score: {row[i]:.4f})")
 
-                    results = enumerate(similarities[row])
-                    results = sorted(results, key=lambda x: x[1], reverse=True)
+                    results = sorted(enumerate(row), key=lambda x: x[1], reverse=True)
                     for idx, score in results[:5]:
                         print("\t", idx, f"(Score: {score:.4f})", self.target_sentences[idx])
+            del similarities
 
-        for i, max_idx in enumerate(best_source_indices):
+        for i, max_idx in enumerate(best_indices.tolist()):
             if self.source_sentences[i] == self.source_sentences[max_idx]:
                 correct_trg2src += 1
 
