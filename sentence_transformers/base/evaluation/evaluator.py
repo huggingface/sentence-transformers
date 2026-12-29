@@ -160,6 +160,11 @@ class BaseEvaluator:
             writer = csv.writer(f)
             if headers is None:
                 writer.writerow(self.csv_headers)
+            else:
+                # A valid CSV may omit its final line break. Check the last byte without reading the entire file.
+                f.buffer.seek(-1, os.SEEK_END)
+                if f.buffer.read(1) not in (b"\r", b"\n"):
+                    f.write(writer.dialect.lineterminator)
             writer.writerow(row)
 
 

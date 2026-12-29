@@ -314,7 +314,8 @@ def test_csv_headers_follow_output_file(
 
 
 @pytest.mark.parametrize("encoding", [None, "utf-8", "utf-8-sig"])
-def test_csv_append(tmp_path, encoding):
+@pytest.mark.parametrize("line_ending", [b"\r\n", b"\n", b"\r", b""])
+def test_csv_append(tmp_path, encoding, line_ending):
     evaluator = BaseEvaluator()
     evaluator.csv_file = "results.csv"
     evaluator.csv_headers = ["epoch", "steps", "score"]
@@ -326,6 +327,7 @@ def test_csv_append(tmp_path, encoding):
             csv.writer(f, quoting=csv.QUOTE_ALL).writerow(evaluator.csv_headers)
 
     evaluator._write_csv_row(tmp_path, [0, 10, 0.5])
+    csv_path.write_bytes(csv_path.read_bytes().removesuffix(b"\r\n") + line_ending)
     evaluator._write_csv_row(tmp_path, [1, 20, 0.75])
 
     with csv_path.open(newline="", encoding="utf-8-sig") as f:
