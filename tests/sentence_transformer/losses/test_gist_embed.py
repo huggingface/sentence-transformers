@@ -4,9 +4,13 @@ import math
 
 import pytest
 import torch
+from datasets import Dataset
 
 import sentence_transformers.sentence_transformer.losses.gist_embed as ge
+from sentence_transformers import SentenceTransformer, SentenceTransformerTrainer, SentenceTransformerTrainingArguments
 from sentence_transformers.sentence_transformer.losses import CachedGISTEmbedLoss, GISTEmbedLoss
+from sentence_transformers.sentence_transformer.modules import Router, StaticEmbedding
+from sentence_transformers.util import batch_to_device
 
 
 def _make_loss(margin: float) -> GISTEmbedLoss:
@@ -189,6 +193,73 @@ def test_relative_margin_negative_positive_score_suppresses_closer_negative():
     assert scores[0, 1].item() == float("-inf"), f"closer negative must be masked, got {scores[0, 1].item()}"
     # the true positive (CE target) must survive masking, and the loss stays finite.
     assert torch.isfinite(scores[0, 0]) and torch.isfinite(loss)
+
+
+def test_static_embedding_model_is_guided_by_the_input_texts(
+    static_embedding_model: SentenceTransformer, stsb_bert_tiny_model: SentenceTransformer
+) -> None:
+    """StaticEmbedding features are a flat token stream plus offsets. The guide must still see one text per
+    row, including for empty texts, whose offset equals that of the next text."""
+    columns = [
+        ["what is a cat", "", "how do planes fly", "capital of france"],
+        ["a cat is a small pet", "an empty query", "wings create lift", ""],
+    ]
+    model, guide = static_embedding_model, stsb_bert_tiny_model
+    loss_fn = GISTEmbedLoss(model, guide)
+    loss = loss_fn([batch_to_device(model.preprocess(column), model.device) for column in columns], labels=None)
+    loss.backward()
+
+    # The same loss, but with guide embeddings computed directly from the texts.
+    reference_fn = _make_loss(margin=0.0)
+    reference_fn.gather_across_devices = False
+    reference_fn.guide = lambda feature: {"sentence_embedding": feature["guide_embedding"]}
+    features = [
+        {
+            "sentence_embedding": model.encode(column, convert_to_tensor=True),
+            "guide_embedding": guide.encode(column, convert_to_tensor=True),
+        }
+        for column in columns
+    ]
+    reference = reference_fn(features, labels=None)
+
+    assert loss.item() == pytest.approx(reference.item(), rel=1e-4)
+    assert model[0].embedding.weight.grad.abs().sum() > 0
+
+
+def test_static_embedding_model_trains(
+    static_embedding_model: SentenceTransformer, stsb_bert_tiny_model: SentenceTransformer, tmp_path
+) -> None:
+    model = static_embedding_model
+    before = model[0].embedding.weight.detach().clone()
+    dataset = Dataset.from_dict(
+        {
+            "anchor": ["what is a cat", "how do planes fly", "capital of france", "who wrote hamlet"],
+            "positive": ["a cat is a small pet", "wings create lift", "paris", "william shakespeare"],
+        }
+    )
+    trainer = SentenceTransformerTrainer(
+        model=model,
+        args=SentenceTransformerTrainingArguments(
+            output_dir=str(tmp_path), max_steps=2, per_device_train_batch_size=4, report_to="none"
+        ),
+        train_dataset=dataset,
+        loss=GISTEmbedLoss(model, guide=stsb_bert_tiny_model),
+    )
+    trainer.train()
+
+    assert not torch.equal(before, model[0].embedding.weight.detach().to(before.device))
+
+
+@pytest.mark.parametrize("static_route", ["query", "document"])
+def test_rejects_static_embedding_behind_a_router(
+    static_embedding: StaticEmbedding, stsb_bert_tiny_model: SentenceTransformer, static_route: str
+) -> None:
+    """The model's tokenizer comes from only one of the routes, so it cannot decode the features of both."""
+    routes = {"query_modules": list(stsb_bert_tiny_model), "document_modules": list(stsb_bert_tiny_model)}
+    routes[f"{static_route}_modules"] = [static_embedding]
+    model = SentenceTransformer(modules=[Router.for_query_document(**routes)])
+    with pytest.raises(ValueError, match="not compatible with a Router that contains a StaticEmbedding"):
+        GISTEmbedLoss(model, guide=stsb_bert_tiny_model)
 
 
 @pytest.mark.parametrize("loss_class", [GISTEmbedLoss, CachedGISTEmbedLoss])
