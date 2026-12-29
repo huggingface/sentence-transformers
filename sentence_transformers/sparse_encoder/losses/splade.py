@@ -122,11 +122,11 @@ class SpladeLoss(nn.Module):
             self.query_regularizer = FlopsLoss(model, threshold=query_regularizer_threshold)
 
         if self.query_regularizer_weight is None and not use_document_regularizer_only:
-            logging.warning(
+            logger.warning(
                 "query_regularizer_weight is None. This means that the query regularization will not be applied. If you are in an inference free set up it's fine else you should have a query_regularizer_weight > 0."
             )
         if self.use_document_regularizer_only and self.query_regularizer_weight is not None:
-            logging.warning(
+            logger.warning(
                 "query_regularizer_weight should be None when use_document_regularizer_only is True. use_document_regularizer_only mean we consider all the input to be of the same type and so under the same regularization. query_regularizer_weight will be ignored."
             )
             self.query_regularizer_weight = None
