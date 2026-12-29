@@ -61,6 +61,7 @@ jobs:
         run: uv pip install model2vec
 
       - name: Run unit tests
+        timeout-minutes: 30
         env:
           OMP_NUM_THREADS: 1
           MKL_NUM_THREADS: 1

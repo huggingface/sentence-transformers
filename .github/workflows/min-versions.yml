@@ -39,6 +39,7 @@ jobs:
           enable-cache: false
 
       - name: Install with minimum versions
+        id: install
         # Runtime deps at lowest resolution & dev tools at normal resolution
         # av>=12 because av==9.2.0 (from transformers[video]) fails to compile with modern Cython
         # scipy>=1.7.2 because older scipy has no wheels for Python 3.10+ and fails to build from source
@@ -52,16 +53,18 @@ jobs:
       - name: Show installed versions
         run: uv pip list --system | grep -iE 'transformers|huggingface|torch|numpy|scikit|scipy|typing.ext|tqdm|accelerate'
 
-      # Distributed evaluation has stalled under xdist with torch 2.2.
-      - name: Run distributed evaluation tests
-        timeout-minutes: 5
-        run: python -m pytest -sv -o faulthandler_timeout=90 tests/base/test_distributed_evaluation.py
-
       - name: Run unit tests
+        timeout-minutes: 30
         env:
           OMP_NUM_THREADS: 1
           MKL_NUM_THREADS: 1
         run: python -m pytest -n 4 --dist=loadgroup --durations 20 -v --ignore=tests/base/test_distributed_evaluation.py tests/
+
+      # Distributed evaluation has stalled under xdist with torch 2.2.
+      - name: Run distributed evaluation tests
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        timeout-minutes: 5
+        run: python -m pytest -sv -o faulthandler_timeout=90 tests/base/test_distributed_evaluation.py
 
       - name: Check disk space
         if: always()
