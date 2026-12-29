@@ -108,8 +108,39 @@ def test_loss_model_alias_uses_wrapped_model(stsb_bert_tiny_model, tmp_path, los
         value.backward()
     assert torch.isfinite(value)
     assert calls == [True]
+    if isinstance(loss, (ContrastiveTensionLoss, ContrastiveTensionLossInBatchNegatives)):
+        assert loss.model1.transformers_model.training == model.transformers_model.training
     assert loss.model is getattr(loss, alias) is trainer.model_wrapped
     assert any(parameter.grad is not None for parameter in model.parameters())
+
+
+@pytest.mark.parametrize("loss_class", [ContrastiveTensionLoss, ContrastiveTensionLossInBatchNegatives])
+def test_contrastive_tension_encoder_modes(stsb_bert_tiny_model, tmp_path, loss_class):
+    model = stsb_bert_tiny_model.to("cpu")
+    loss = loss_class(model)
+    data = {"source": ["hello world", "hello"]}
+    if loss_class is ContrastiveTensionLoss:
+        data["target"] = ["hello world", "hello world"]
+    dataset = Dataset.from_dict(data)
+    trainer = SentenceTransformerTrainer(
+        model=model,
+        args=SentenceTransformerTrainingArguments(
+            output_dir=str(tmp_path), use_cpu=True, report_to=[], max_steps=1, save_strategy="no"
+        ),
+        loss=loss,
+        train_dataset=dataset,
+        eval_dataset=dataset,
+    )
+
+    modes = []
+
+    def record_modes(replica, _):
+        modes.append((model.transformers_model.training, replica.transformers_model.training))
+
+    with loss.model1.register_forward_pre_hook(record_modes):
+        trainer.train()
+        trainer.evaluate()
+    assert modes == [(True, True), (False, False)]
 
 
 @pytest.mark.parametrize(
