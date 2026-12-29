@@ -276,3 +276,21 @@ def test_odd_label_groups_do_not_permanently_exclude_samples() -> None:
         assert list(sampler) == batches
 
     assert seen == set(range(len(dataset)))
+
+
+def test_tensor_formatted_labels_match_plain_labels(imbalanced_dataset: Dataset) -> None:
+    """Tensors hash by identity, so without conversion every tensor-formatted label would be its own group."""
+
+    def get_batches(dataset: Dataset) -> list[list[int]]:
+        return list(
+            GroupByLabelBatchSampler(
+                dataset=dataset,
+                batch_size=8,
+                drop_last=False,
+                valid_label_columns=["label"],
+                generator=torch.Generator(),
+                seed=12,
+            )
+        )
+
+    assert get_batches(imbalanced_dataset.with_format("torch")) == get_batches(imbalanced_dataset)
