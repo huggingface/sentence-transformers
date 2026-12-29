@@ -14,6 +14,15 @@ from sentence_transformers.sentence_transformer.readers import InputExample
 from sentence_transformers.util import cos_sim, similarity_fct_name
 
 
+def _sync_encoder_mode(model: nn.Module, replica: nn.Module) -> None:
+    # The trainer may have wrapped the original encoder since the copy was made.
+    encoder = next((module for module in model.modules() if isinstance(module, type(replica))), model)
+    # A freshly loaded backbone can be in eval mode even when its parent is in train mode.
+    for source, target in zip(encoder.modules(), replica.modules()):
+        if target.training != source.training:
+            target.train(source.training)
+
+
 class ContrastiveTensionLoss(nn.Module):
     """
     This loss expects only single inputs, without any labels. Positive and negative pairs are automatically created via random sampling,
@@ -134,6 +143,7 @@ class ContrastiveTensionLoss(nn.Module):
 
     def forward(self, sentence_features: Iterable[dict[str, Tensor]], labels: Tensor | None = None) -> Tensor:
         sentence_features1, sentence_features2 = tuple(sentence_features)
+        _sync_encoder_mode(self.model, self.model1)
         reps_1 = self.model1(sentence_features1)["sentence_embedding"]  # (bsz, hdim)
         reps_2 = self.model(sentence_features2)["sentence_embedding"]
 
@@ -265,6 +275,7 @@ class ContrastiveTensionLossInBatchNegatives(nn.Module):
 
     def forward(self, sentence_features: Iterable[dict[str, Tensor]], labels: Tensor) -> Tensor:
         sentence_features = sentence_features[0]
+        _sync_encoder_mode(self.model, self.model1)
         embeddings_a = self.model1(dict(sentence_features))["sentence_embedding"]  # (bsz, hdim)
         embeddings_b = self.model(dict(sentence_features))["sentence_embedding"]
 
