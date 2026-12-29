@@ -340,3 +340,49 @@ def test_real_query_token_slice_with_query_expansion() -> None:
         assert token_slice.stop - token_slice.start == plain_content, attend
         query_embedding = model.encode_query([query])[0][token_slice]
         assert query_embedding.shape[0] == plain_content
+
+
+@pytest.mark.parametrize(
+    ("empty_ids", "query_ids", "expected"),
+    [
+        # ColPali-style prompt ending with a space merged into the single query token
+        # (`[<bos>, "Question", ":", "▁", <pad>*3]` vs `[<bos>, "Question", ":", "▁cat", <pad>*3]`).
+        ([2, 100, 101, 235248, 0, 0, 0], [2, 100, 101, 456, 0, 0, 0], slice(3, 4)),
+        # Same prompt with a multi-token query: length diff is one short, must keep last token.
+        ([2, 100, 101, 235248, 0, 0, 0], [2, 100, 101, 500, 501, 502, 0, 0, 0], slice(3, 6)),
+        # Chat-template style suffix (`<|im_end|>`, `\n`) with merged leading space.
+        ([1, 10, 235248, 99, 98], [1, 10, 456, 99, 98], slice(2, 3)),
+        # Empty query produces an empty slice without overlapping prefix and suffix.
+        ([2, 100, 101, 0, 0], [2, 100, 101, 0, 0], slice(5, 5)),
+        # Query repeating a trailing prompt token keeps the query token.
+        ([2, 100, 101], [2, 100, 101, 101], slice(3, 4)),
+    ],
+)
+def test_real_query_token_slice_handles_merged_prefix_and_suffix(
+    empty_ids: list[int], query_ids: list[int], expected: slice
+) -> None:
+    """When a trailing space in the prompt merges with the first query token, the length diff
+    under-counts by one and can drop a single-token query like ``"cat"`` completely."""
+    from sentence_transformers.base.modules import Transformer
+    from sentence_transformers.multi_vector_encoder.interpretability import real_query_token_slice
+
+    class _FakeTransformer(Transformer):
+        def __init__(self) -> None:
+            torch.nn.Module.__init__(self)
+            self.query_expansion = None
+
+        @property
+        def tokenizer(self):
+            return None
+
+        def preprocess(self, texts, prompt=None, task=None):
+            ids = empty_ids if texts == [""] else query_ids
+            return {"input_ids": torch.tensor([ids])}
+
+    class _FakeModel:
+        prompts: dict[str, str] = {}
+
+        def __iter__(self):
+            return iter([_FakeTransformer()])
+
+    assert real_query_token_slice(_FakeModel(), "cat") == expected
