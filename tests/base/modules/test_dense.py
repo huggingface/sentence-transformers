@@ -31,14 +31,16 @@ def test_dense_load_and_save_in_other_precisions(static_embedding: StaticEmbeddi
     loaded_embedding = loaded_model.encode(test_text, convert_to_tensor=True)
     assert torch.allclose(base_embedding, loaded_embedding, atol=1e-6)
 
-    fp64_model = deepcopy(base_model).to(torch.float64)
+    # MPS does not support float64.
+    fp64_device = "cpu" if base_model.device.type == "mps" else base_model.device
+    fp64_model = deepcopy(base_model).to(fp64_device).to(torch.float64)
     fp64_path = str(tmp_path / "fp64")
     fp64_model.save_pretrained(fp64_path)
-    loaded_fp64_model = SentenceTransformer(fp64_path)
+    loaded_fp64_model = SentenceTransformer(fp64_path, device=fp64_device)
     assert loaded_fp64_model[1].linear.weight.dtype == torch.float64
     assert loaded_fp64_model[1].linear.weight.shape == (256, 768)
     loaded_fp64_embedding = loaded_fp64_model.encode(test_text, convert_to_tensor=True)
-    assert torch.allclose(base_embedding, loaded_fp64_embedding.to(torch.float32), atol=1e-6)
+    assert torch.allclose(base_embedding.to(fp64_device), loaded_fp64_embedding.float(), atol=1e-6)
 
     fp16_model = deepcopy(base_model).to(torch.float16)
     fp16_path = str(tmp_path / "fp16")
