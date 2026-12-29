@@ -61,8 +61,8 @@ def main():
     # 2. Load the AllNLI dataset: https://huggingface.co/datasets/sentence-transformers/all-nli
     # We'll start with 10k training samples, but you can increase this to get a stronger model
     logging.info("Read AllNLI train dataset")
-    train_dataset = load_dataset("sentence-transformers/all-nli", "pair-score", split="train").select(range(10000))
-    eval_dataset = load_dataset("sentence-transformers/all-nli", "pair-score", split="dev").select(range(1000))
+    train_dataset = load_dataset("sentence-transformers/all-nli", "pair", split="train").select(range(10000))
+    eval_dataset = load_dataset("sentence-transformers/all-nli", "pair", split="dev").select(range(1000))
     logging.info(train_dataset)
     logging.info(eval_dataset)
 

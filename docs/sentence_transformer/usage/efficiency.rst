@@ -103,8 +103,8 @@ If you're using a GPU, then you can use the following options to speed up your i
 
    .. note::
 
-      Automatic input unpadding requires ``transformers >= 5.0.0`` and is enabled by default when flash attention
-      with variable-length support is installed and compatible with the model architecture. You can control this
+      Automatic input unpadding is enabled by default when flash attention with variable-length support
+      is installed and compatible with the model architecture. You can control this
       via :attr:`~sentence_transformers.base.modules.transformer.Transformer.unpad_inputs` on the underlying
       :class:`~sentence_transformers.base.modules.transformer.Transformer` module:
 

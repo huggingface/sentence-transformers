@@ -252,6 +252,66 @@ def test_model_init_recreates_loss(stsb_bert_tiny_model, tmp_path, loss_class, a
             assert optimizer_params == current_params
 
 
+def test_model_init_uses_current_preprocessing(stsb_bert_tiny_model, tmp_path):
+    anchors = ["how to learn python code", "how to write python code"]
+    dataset = Dataset.from_dict({"anchor": anchors, "positive": ["book", "python"]})
+    max_length = 12
+    inputs = {}
+    seeds = []
+
+    class CheckPreprocessing(TrainerCallback):
+        def on_init_end(self, args, state, control, model, processing_class, **kwargs):
+            assert processing_class is model.processor
+
+        def on_train_begin(self, args, state, control, model, processing_class, eval_dataloader, **kwargs):
+            assert processing_class is model.processor
+            assert eval_dataloader is None
+
+    def record_anchor(module, args):
+        # MultipleNegativesRankingLoss encodes the anchors before the positives.
+        inputs.setdefault(module.training, args[0]["input_ids"])
+
+    def model_init():
+        seeds.append(torch.initial_seed())
+        model = deepcopy(stsb_bert_tiny_model)
+        model.max_seq_length = max_length
+        model[0].register_forward_pre_hook(record_anchor)
+        return model
+
+    trainer = SentenceTransformerTrainer(
+        model_init=model_init,
+        callbacks=[CheckPreprocessing],
+        loss=MultipleNegativesRankingLoss,
+        train_dataset=dataset,
+        eval_dataset=dataset,
+        args=SentenceTransformerTrainingArguments(
+            output_dir=str(tmp_path),
+            seed=123,
+            use_cpu=True,
+            report_to=[],
+            max_steps=1,
+            per_device_train_batch_size=2,
+            per_device_eval_batch_size=2,
+            eval_strategy="steps",
+            eval_steps=1,
+            save_strategy="no",
+        ),
+    )
+    assert seeds == [123]
+    assert trainer.data_collator.preprocess_fn.__self__ is trainer.model
+    assert trainer.processing_class is trainer.model.processor
+
+    for max_length in (4, 5):
+        inputs.clear()
+        trainer.train()
+        expected = trainer.model.preprocess(anchors)["input_ids"]
+        for training in (True, False):
+            assert inputs[training].shape == expected.shape
+            assert sorted(inputs[training].tolist()) == sorted(expected.tolist())
+        assert trainer.processing_class is trainer.model.processor
+    assert seeds == [123, 123, 123]
+
+
 @pytest.mark.parametrize("as_dict", [False, True])
 @pytest.mark.parametrize("loss_class", [CosineSimilarityLoss, ContrastiveTensionLoss, DenoisingAutoEncoderLoss])
 def test_model_init_rejects_loss_instances(stsb_bert_tiny_model, tmp_path, as_dict, loss_class):

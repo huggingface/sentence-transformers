@@ -25,7 +25,7 @@ class SparseTranslationEvaluator(TranslationEvaluator):
     Given two sets of sentences in different languages, e.g. (en_1, en_2, en_3...) and (fr_1, fr_2, fr_3, ...),
     and assuming that fr_i is the translation of en_i.
     Checks whether the most similar sentence has the same text as the expected translation.
-    Computes accuracy in both directions.
+    Computes accuracy in both directions using the model's configured similarity function (dot product by default).
 
     Args:
         source_sentences (List[str]): List of sentences in the source language.
@@ -65,15 +65,15 @@ class SparseTranslationEvaluator(TranslationEvaluator):
             results = translation_evaluator(model)
             '''
             Evaluating translation matching Accuracy of the model on the news-commentary-en-nl dataset:
-            Accuracy src2trg: 41.40
-            Accuracy trg2src: 47.60
+            Accuracy src2trg: 42.30
+            Accuracy trg2src: 47.00
             Model Sparsity: Active Dimensions: 112.3, Sparsity Ratio: 0.9963
             '''
             # Print the results
             print(f"Primary metric: {translation_evaluator.primary_metric}")
             # => Primary metric: news-commentary-en-nl_mean_accuracy
             print(f"Primary metric value: {results[translation_evaluator.primary_metric]:.4f}")
-            # => Primary metric value: 0.4450
+            # => Primary metric value: 0.4465
 
     """
 

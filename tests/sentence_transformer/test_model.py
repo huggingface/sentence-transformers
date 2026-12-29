@@ -24,7 +24,6 @@ from packaging.version import Version, parse
 from tokenizers.processors import TemplateProcessing
 from torch import nn
 from transformers import BertModel
-from transformers import __version__ as transformers_version
 from transformers.utils import is_peft_available
 
 from sentence_transformers import SentenceTransformer, util
@@ -276,24 +275,10 @@ def test_push_to_hub(
     mock_upload_folder_kwargs.clear()
 
 
-@pytest.mark.parametrize("safe_serialization", [True, False, None])
-def test_safe_serialization(stsb_bert_tiny_model: SentenceTransformer, safe_serialization: bool) -> None:
-    model = stsb_bert_tiny_model
-    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as cache_folder:
-        if safe_serialization:
-            model.save(cache_folder, safe_serialization=safe_serialization)
-            model_files = list(Path(cache_folder).glob("**/model.safetensors"))
-            assert 1 == len(model_files)
-        elif safe_serialization is None:
-            model.save(cache_folder)
-            model_files = list(Path(cache_folder).glob("**/model.safetensors"))
-            assert 1 == len(model_files)
-        else:
-            # For transformers v5.0, safe_serialization is quietly ignored
-            if parse(transformers_version) < Version("5.0.0dev0"):
-                model.save(cache_folder, safe_serialization=safe_serialization)
-                model_files = list(Path(cache_folder).glob("**/pytorch_model.bin"))
-                assert 1 == len(model_files)
+@pytest.mark.parametrize("kwargs", [{}, {"safe_serialization": True}, {"safe_serialization": False}])
+def test_safe_serialization(stsb_bert_tiny_model: SentenceTransformer, tmp_path: Path, kwargs: dict) -> None:
+    stsb_bert_tiny_model.save(str(tmp_path), **kwargs)
+    assert len(list(tmp_path.rglob("model.safetensors"))) == 1
 
 
 def test_load_with_revision() -> None:

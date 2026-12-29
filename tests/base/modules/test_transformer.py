@@ -25,7 +25,6 @@ from transformers import (
     Qwen3Config,
     Qwen3VLConfig,
 )
-from transformers import __version__ as transformers_version
 from transformers.utils import is_peft_available, is_torchvision_available, is_vision_available
 
 from sentence_transformers.base.modules import Transformer
@@ -382,63 +381,27 @@ class TestUseCache:
         assert not hasattr(config.vision_config.sam_config, "use_cache")
 
 
-class TestWarnOnUnsupportedAttentionConfig:
-    """Warn when the config requests attention settings not supported by the installed transformers version."""
+@pytest.mark.parametrize(
+    "set_on, supports, expect_warn",
+    [("main", False, True), ("sub", False, True), ("main", True, False), (None, False, False)],
+)
+def test_warn_on_unsupported_attention_config(caplog, monkeypatch, set_on, supports, expect_warn):
+    monkeypatch.setattr(transformer_module, "_TRANSFORMERS_SUPPORTS_IS_CAUSAL_FALSE", supports)
+    config = PretrainedConfig()
+    if set_on == "main":
+        config.is_causal = False
+    elif set_on == "sub":
 
-    _BIDIR = ("use_bidirectional_attention", True, "_TRANSFORMERS_SUPPORTS_USE_BIDIRECTIONAL_ATTENTION", "4.56.2")
-    _CAUSAL = ("is_causal", False, "_TRANSFORMERS_SUPPORTS_IS_CAUSAL_FALSE", "5.2.0")
+        class CompositeConfig(PretrainedConfig):
+            sub_configs = {"text_config": PretrainedConfig}
 
-    @pytest.mark.parametrize(
-        ("param", "value", "support_flag", "min_version", "set_on", "supports", "expect_warn"),
-        [
-            # Warns when flag is set on the main config and version is unsupported
-            (*_BIDIR, "main", False, True),
-            (*_CAUSAL, "main", False, True),
-            # Warns when flag is set on a sub-config (e.g. multimodal text_config)
-            (*_BIDIR, "sub", False, True),
-            (*_CAUSAL, "sub", False, True),
-            # No warning when version supports the flag
-            (*_BIDIR, "main", True, False),
-            (*_CAUSAL, "main", True, False),
-            # No warning when flag is absent, even if version is unsupported
-            (*_BIDIR, None, False, False),
-            (*_CAUSAL, None, False, False),
-        ],
-    )
-    def test_warn_on_unsupported_attention_config(
-        self,
-        caplog,
-        monkeypatch,
-        param,
-        value,
-        support_flag,
-        min_version,
-        set_on,
-        supports,
-        expect_warn,
-    ):
-        monkeypatch.setattr(transformer_module, support_flag, supports)
-        config = PretrainedConfig()
-        if set_on == "main":
-            setattr(config, param, value)
-        elif set_on == "sub":
+        config = CompositeConfig(text_config=PretrainedConfig(is_causal=False))
 
-            class CompositeConfig(PretrainedConfig):
-                sub_configs = {"text_config": PretrainedConfig}
+    with caplog.at_level(logging.WARNING):
+        Transformer._warn_on_unsupported_attention_config(config)
 
-            sub = PretrainedConfig()
-            setattr(sub, param, value)
-            config = CompositeConfig(text_config=sub)
-
-        with caplog.at_level(logging.WARNING):
-            Transformer._warn_on_unsupported_attention_config(config)
-
-        matching = [
-            r
-            for r in caplog.records
-            if f"{param}={value}" in r.message and f"transformers>={min_version}" in r.message
-        ]
-        assert bool(matching) is expect_warn
+    assert ("is_causal=False" in caplog.text) is expect_warn
+    assert ("transformers>=5.2.0" in caplog.text) is expect_warn
 
 
 class TestTransformerMaxSeqLength:
@@ -749,9 +712,6 @@ class TestPreprocess:
         transformer.preprocess(["same length here"])
 
     @pytest.mark.skipif(
-        Version(transformers_version) < Version("5.0.0"), reason="any-to-any requires transformers v5+"
-    )
-    @pytest.mark.skipif(
         not (is_vision_available() and is_torchvision_available()),
         reason="Loading the Llava processor requires Pillow and torchvision",
     )
@@ -769,9 +729,6 @@ class TestPreprocess:
         assert "ends in a padding token" in message
         assert 'processor.tokenizer.padding_side = "left"' in message
 
-    @pytest.mark.skipif(
-        Version(transformers_version) < Version("5.0.0"), reason="any-to-any requires transformers v5+"
-    )
     @pytest.mark.skipif(
         not (is_vision_available() and is_torchvision_available()),
         reason="Loading the Llava processor requires Pillow and torchvision",
@@ -1841,15 +1798,11 @@ class TestModalityInference:
 
 class TestGetMethodOutputFields:
     def test_with_model_output_return_type(self):
-        """Should extract field names from a ModelOutput return type, and validate _infer_method_output_name."""
+        """Should extract field names from a ModelOutput return type."""
         model = AutoModel.from_pretrained(TINY_BERT)
         fields = Transformer._get_method_output_fields(model.forward)
         assert fields is not None
         assert "last_hidden_state" in fields
-
-        # _infer_method_output_name: valid name should be returned, invalid should return None
-        assert Transformer._infer_method_output_name("last_hidden_state", model.forward) == "last_hidden_state"
-        assert Transformer._infer_method_output_name("nonexistent_field", model.forward) is None
 
     def test_with_no_return_annotation(self):
         """Should return None when method has no return type annotation."""
@@ -1868,13 +1821,6 @@ class TestGetMethodOutputFields:
         monkeypatch.setattr(transformer_module, "get_type_hints", raise_boom)
         model = AutoModel.from_pretrained(TINY_BERT)
         assert Transformer._get_method_output_fields(model.forward) is None
-
-
-class TestGetProcessorAttributes:
-    def test_returns_none_for_tokenizer(self, bert_tiny_transformer):
-        """Tokenizer-only processors don't have get_attributes or attributes."""
-        result = bert_tiny_transformer._get_processor_attributes()
-        assert result is None or isinstance(result, (dict, list))
 
 
 class TestSerialization:
@@ -2199,14 +2145,6 @@ class TestEncoderOnlySaveLoadRoundtrip:
     def test_large_model_roundtrip(
         self, tmp_path: Path, model_name: str, expected_class_name: str, extra_kwargs: dict
     ):
-        if parse_version(transformers_version) < parse_version("5.0.0") and expected_class_name == "T5Gemma2Encoder":
-            pytest.skip("T5Gemma2Encoder requires transformers>=5.0.0")
-        if (
-            parse_version(transformers_version) < parse_version("4.54.1")
-            and expected_class_name == "T5GemmaEncoderModel"
-        ):
-            pytest.skip("T5GemmaEncoderModel requires transformers>=4.54.1")
-
         transformer = self._load_transformer(model_name, extra_kwargs)
         assert type(transformer.auto_model).__name__ == expected_class_name
 

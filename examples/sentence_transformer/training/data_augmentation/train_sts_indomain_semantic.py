@@ -126,7 +126,7 @@ ce_args = CrossEncoderTrainingArguments(
     output_dir=cross_encoder_path,
     num_train_epochs=num_epochs,
     per_device_train_batch_size=batch_size,
-    warmup_ratio=0.1,
+    warmup_steps=0.1,
     eval_strategy="epoch",
 )
 ce_trainer = CrossEncoderTrainer(
@@ -239,7 +239,7 @@ args = SentenceTransformerTrainingArguments(
     num_train_epochs=num_epochs,
     per_device_train_batch_size=batch_size,
     per_device_eval_batch_size=batch_size,
-    warmup_ratio=0.1,
+    warmup_steps=0.1,
     eval_strategy="steps",
     eval_steps=0.1,
     save_strategy="steps",

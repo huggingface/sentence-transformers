@@ -6,11 +6,8 @@ from typing import Any
 import numpy as np
 import pytest
 import torch
-import transformers
 
 from sentence_transformers import SentenceTransformer
-
-IS_TRANSFORMERS_V5 = int(transformers.__version__.split(".")[0]) >= 5
 
 QUERY = "Which planet is known as the Red Planet?"
 DOCUMENTS = [
@@ -25,15 +22,6 @@ DOCUMENTS = [
 
 _BF16_EAGER = {"model_kwargs": {"torch_dtype": torch.bfloat16, "attn_implementation": "eager"}}
 MODELS_TO_SIMILARITIES_BF16_SDPA: dict[str, tuple[list[float], dict[str, Any]]] = {
-    **(
-        {}
-        if IS_TRANSFORMERS_V5
-        else {
-            "Alibaba-NLP/gte-base-en-v1.5": ([0.52453, 0.78257, 0.52955, 0.63619], {"trust_remote_code": True}),
-            "Alibaba-NLP/gte-large-en-v1.5": ([0.63957, 0.87339, 0.67198, 0.77102], {"trust_remote_code": True}),
-            "Alibaba-NLP/gte-multilingual-base": ([0.63415, 0.92388, 0.78641, 0.74917], {"trust_remote_code": True}),
-        }
-    ),
     "BAAI/bge-base-en-v1.5": ([0.56749, 0.85499, 0.73467, 0.69584], {}),
     "BAAI/bge-large-en-v1.5": ([0.53033, 0.81206, 0.68978, 0.71022], {}),
     "BAAI/bge-large-zh-v1.5": ([0.4627, 0.7272, 0.68818, 0.67414], {}),
@@ -42,16 +30,6 @@ MODELS_TO_SIMILARITIES_BF16_SDPA: dict[str, tuple[list[float], dict[str, Any]]] 
     "LazarusNLP/all-indo-e5-small-v4": ([0.37112, 0.76753, 0.63996, 0.57649], {}),
     "MongoDB/mdbr-leaf-ir": ([0.39702, 0.62105, 0.54831, 0.50404], {}),
     "NeuML/pubmedbert-base-embeddings": ([0.53657, 0.70515, 0.59338, 0.61632], {}),
-    **(
-        {}
-        if IS_TRANSFORMERS_V5
-        else {
-            "NovaSearch/stella_en_400M_v5": (
-                [0.55885, 0.83595, 0.69729, 0.70293],
-                {"trust_remote_code": True, **_BF16_EAGER},
-            ),
-        }
-    ),
     "Qwen/Qwen3-Embedding-0.6B": ([0.4838, 0.69335, 0.58793, 0.6647], {}),
     "RikkaBotan/quantized-stable-static-embedding-fast-retrieval-mrl-en": (
         [0.20859, 0.67225, 0.55774, 0.63499],
@@ -67,16 +45,6 @@ MODELS_TO_SIMILARITIES_BF16_SDPA: dict[str, tuple[list[float], dict[str, Any]]] 
     "WhereIsAI/UAE-Large-V1": ([0.52088, 0.83056, 0.66972, 0.70268], {}),
     "codefuse-ai/F2LLM-v2-0.6B-Preview": ([0.20657, 0.55304, 0.38951, 0.50517], {}),
     "cointegrated/rubert-tiny2": ([0.709, 0.8222, 0.74461, 0.80378], {}),
-    **(
-        {}
-        if IS_TRANSFORMERS_V5
-        else {
-            "dangvantuan/vietnamese-document-embedding": (
-                [0.43283, 0.87257, 0.62018, 0.50188],
-                {"trust_remote_code": True},
-            ),
-        }
-    ),
     "google/embeddinggemma-300m": ([0.30141, 0.63614, 0.4938, 0.48726], {}),
     "ibm-granite/granite-embedding-english-r2": ([0.79434, 0.92277, 0.87005, 0.90737], {}),
     "ibm-granite/granite-embedding-small-english-r2": ([0.8029, 0.92558, 0.88945, 0.88777], {}),
@@ -88,32 +56,11 @@ MODELS_TO_SIMILARITIES_BF16_SDPA: dict[str, tuple[list[float], dict[str, Any]]] 
     "intfloat/multilingual-e5-large-instruct": ([0.7986, 0.89885, 0.85662, 0.8542], {}),
     "intfloat/multilingual-e5-small": ([0.81157, 0.90596, 0.87089, 0.85667], {}),
     "jhgan/ko-sroberta-multitask": ([0.37021, 0.5597, 0.47489, 0.60957], {}),
-    **(
-        {}
-        if IS_TRANSFORMERS_V5
-        else {
-            "jinaai/jina-clip-v2": ([0.40713, 0.7679, 0.67158, 0.65986], {"trust_remote_code": True, **_BF16_EAGER}),
-            "jinaai/jina-embeddings-v2-base-de": (
-                [0.3855, 0.76282, 0.68416, 0.6388],
-                {"trust_remote_code": True, **_BF16_EAGER},
-            ),
-            "jinaai/jina-embeddings-v2-small-en": (
-                [0.76057, 0.91291, 0.88755, 0.85267],
-                {"trust_remote_code": True, **_BF16_EAGER},
-            ),
-        }
+    "jinaai/jina-embeddings-v5-text-nano-retrieval": (
+        [0.50306, 0.79173, 0.61259, 0.57484],
+        {"trust_remote_code": True},
     ),
-    **(
-        {
-            "jinaai/jina-embeddings-v5-text-nano-retrieval": (
-                [0.50306, 0.79173, 0.61259, 0.57484],
-                {"trust_remote_code": True},
-            ),
-            "jinaai/jina-embeddings-v5-text-small-retrieval": ([0.486, 0.76114, 0.5914, 0.6188], {}),
-        }
-        if IS_TRANSFORMERS_V5
-        else {}
-    ),
+    "jinaai/jina-embeddings-v5-text-small-retrieval": ([0.486, 0.76114, 0.5914, 0.6188], {}),
     "krlvi/sentence-msmarco-bert-base-dot-v5-nlpl-code_search_net": ([0.45588, 0.82425, 0.73622, 0.69947], {}),
     "lightonai/modernbert-embed-large": ([0.7193, 0.88344, 0.79344, 0.84227], {}),
     "minishlab/potion-base-8M": ([0.44635, 0.69271, 0.69851, 0.61344], {}),
