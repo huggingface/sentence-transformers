@@ -1326,10 +1326,10 @@ def test_encode_moves_a_model_that_is_not_in_place(
 
 
 @pytest.fixture
-def dispatched_model(tmp_path_factory: pytest.TempPathFactory) -> SentenceTransformer:
+def dispatched_model(stsb_bert_tiny_path, tmp_path_factory: pytest.TempPathFactory) -> SentenceTransformer:
     """Offload the first module so parameter order cannot identify the execution device."""
     return SentenceTransformer(
-        "sentence-transformers-testing/stsb-bert-tiny-safetensors",
+        stsb_bert_tiny_path,
         model_kwargs={
             "device_map": {"embeddings": "disk", "encoder": "cpu", "pooler": "cpu"},
             "offload_folder": str(tmp_path_factory.mktemp("offload")),
@@ -1501,10 +1501,8 @@ def test_explicit_move_overrides_a_single_device_map(move_method: str) -> None:
         pytest.param((), {}, False, id="no_arguments"),
     ],
 )
-def test_to_overloads_respect_device_map(args: tuple, kwargs: dict, overrides_map: bool) -> None:
-    model = SentenceTransformer(
-        "sentence-transformers-testing/stsb-bert-tiny-safetensors", model_kwargs={"device_map": {"": "cpu"}}
-    )
+def test_to_overloads_respect_device_map(stsb_bert_tiny_path, args: tuple, kwargs: dict, overrides_map: bool) -> None:
+    model = SentenceTransformer(stsb_bert_tiny_path, model_kwargs={"device_map": {"": "cpu"}})
 
     model.to(*args, **kwargs)
 

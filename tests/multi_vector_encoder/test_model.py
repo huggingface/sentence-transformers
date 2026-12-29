@@ -22,11 +22,11 @@ from sentence_transformers.util import SimilarityFunction, maxsim, maxsim_pairwi
 from tests.utils import skip_bfloat16_cpu_crash, skip_fp16_cpu_layer_norm
 
 
-def test_loads_with_default_modules() -> None:
+def test_loads_with_default_modules(stsb_bert_tiny_path) -> None:
     # Four modules: Transformer + Dense projection (token-level) + MultiVectorMask + Normalize.
     # Fresh MVE constructions carry no query expansion: the classic ColBERT tricks are explicit
     # recipe choices. Legacy PyLate / Stanford saves keep their own expansion configs.
-    model = MultiVectorEncoder("sentence-transformers-testing/stsb-bert-tiny-safetensors")
+    model = MultiVectorEncoder(stsb_bert_tiny_path)
     assert len(model) == 4
     assert isinstance(model[0], Transformer)
     assert model[0].query_expansion is None
@@ -38,8 +38,8 @@ def test_loads_with_default_modules() -> None:
     assert model.get_embedding_dimension() == model[1].out_features
 
 
-def test_default_colbert_attributes() -> None:
-    model = MultiVectorEncoder("sentence-transformers-testing/stsb-bert-tiny-safetensors")
+def test_default_colbert_attributes(stsb_bert_tiny_path) -> None:
+    model = MultiVectorEncoder(stsb_bert_tiny_path)
     transformer = model[0]
     assert transformer.query_length is None
     assert transformer.document_length is None
@@ -60,9 +60,9 @@ def test_bare_checkpoint_gets_no_expansion() -> None:
     assert model[0].query_expansion is None
 
 
-def test_encode_query_pads_to_expansion_length() -> None:
+def test_encode_query_pads_to_expansion_length(stsb_bert_tiny_path) -> None:
     # Opt into query expansion at construction time. Queries pad to expansion["length"].
-    base = "sentence-transformers-testing/stsb-bert-tiny-safetensors"
+    base = stsb_bert_tiny_path
     model = MultiVectorEncoder(base)
     model[0].query_expansion = {"strategy": "fixed", "length": 16}
     emb = model.encode_query(["short query"])
@@ -71,11 +71,11 @@ def test_encode_query_pads_to_expansion_length() -> None:
     assert emb[0].shape[1] == model.get_embedding_dimension()
 
 
-def test_chat_template_receives_task_kwarg() -> None:
+def test_chat_template_receives_task_kwarg(stsb_bert_tiny_path) -> None:
     """Chat-template backbones own their query augmentation in the template (the colpali-engine
     suffix pattern): preprocess forwards ``task`` into ``apply_chat_template`` so the template can
     branch, appending suffix tokens only for query renders."""
-    model = MultiVectorEncoder("sentence-transformers-testing/stsb-bert-tiny-safetensors")
+    model = MultiVectorEncoder(stsb_bert_tiny_path)
     transformer = model[0]
     transformer.processor.chat_template = (
         "{% for message in messages %}"
@@ -91,12 +91,12 @@ def test_chat_template_receives_task_kwarg() -> None:
     assert query_ids.shape[0] == document_ids.shape[0] + 5
 
 
-def test_task_not_forwarded_to_templates_that_ignore_it() -> None:
+def test_task_not_forwarded_to_templates_that_ignore_it(stsb_bert_tiny_path) -> None:
     """transformers >= 5.4 treats apply_chat_template kwargs that are not template variables as
     processor kwargs and REPLACES the ones we pass (dropping padding / truncation), so ``task`` is
     only forwarded when the template declares it. A stock template must render identically for
     query and document tasks, and batched ragged inputs must still pad."""
-    model = MultiVectorEncoder("sentence-transformers-testing/stsb-bert-tiny-safetensors")
+    model = MultiVectorEncoder(stsb_bert_tiny_path)
     transformer = model[0]
     transformer.processor.chat_template = (
         "{% for message in messages %}{% for item in message['content'] %}{{ item['text'] }}{% endfor %}{% endfor %}"
@@ -118,49 +118,49 @@ def test_task_kwarg_does_not_break_stock_template_processor() -> None:
     assert features["input_ids"].shape[0] == 2
 
 
-def test_query_expansion_strategy_invalid_value_raises() -> None:
+def test_query_expansion_strategy_invalid_value_raises(stsb_bert_tiny_path) -> None:
     with pytest.raises(ValueError, match="strategy"):
         Transformer(
-            "sentence-transformers-testing/stsb-bert-tiny-safetensors",
+            stsb_bert_tiny_path,
             query_expansion={"strategy": "bogus"},
         )
 
 
-def test_query_expansion_unknown_key_raises() -> None:
+def test_query_expansion_unknown_key_raises(stsb_bert_tiny_path) -> None:
     with pytest.raises(ValueError, match="unknown keys"):
         Transformer(
-            "sentence-transformers-testing/stsb-bert-tiny-safetensors",
+            stsb_bert_tiny_path,
             query_expansion={"strategy": "fixed", "length": 32, "garbage_key": True},
         )
 
 
-def test_query_expansion_requires_length() -> None:
+def test_query_expansion_requires_length(stsb_bert_tiny_path) -> None:
     # Expansion needs an explicit pad target. Without it, silent 16× compute blowup
     # would follow (audit #1). Catch at construction with a helpful error.
     for attend in (False, True):
         with pytest.raises(ValueError, match="requires 'length'"):
             Transformer(
-                "sentence-transformers-testing/stsb-bert-tiny-safetensors",
+                stsb_bert_tiny_path,
                 query_expansion={"strategy": "fixed", "attend": attend},
             )
 
 
-def test_query_expansion_rejects_count_key() -> None:
+def test_query_expansion_rejects_count_key(stsb_bert_tiny_path) -> None:
     # The suffix-count knob belonged to the removed append_suffix strategy (chat templates own that
     # pattern now): a leftover 'count' is an unknown key, raised loudly rather than silently ignored.
     with pytest.raises(ValueError, match="unknown keys"):
         Transformer(
-            "sentence-transformers-testing/stsb-bert-tiny-safetensors",
+            stsb_bert_tiny_path,
             query_expansion={"strategy": "fixed", "length": 32, "count": 5},
         )
 
 
-def test_query_expansion_requires_mask_or_eos_token() -> None:
+def test_query_expansion_requires_mask_or_eos_token(stsb_bert_tiny_path) -> None:
     # ``token=None`` falls back to tokenizer.mask_token, then eos_token (PyLate's chain: [MASK]
     # for encoders, EOS for decoder-only models such as LFM2-ColBERT). If the tokenizer has
     # neither, the silent-no-op swap would send pads through the encoder. Caught at construction
     # with a helpful error.
-    transformer = Transformer("sentence-transformers-testing/stsb-bert-tiny-safetensors")
+    transformer = Transformer(stsb_bert_tiny_path)
     original_mask = transformer.tokenizer.mask_token
     original_mask_id = transformer.tokenizer.mask_token_id
     transformer.tokenizer.mask_token = None
@@ -178,12 +178,12 @@ def test_query_expansion_requires_mask_or_eos_token() -> None:
         transformer.tokenizer.mask_token_id = original_mask_id
 
 
-def test_query_expansion_token_not_in_vocab_raises() -> None:
+def test_query_expansion_token_not_in_vocab_raises(stsb_bert_tiny_path) -> None:
     # An explicit token that isn't in the tokenizer's vocabulary resolves to unk_token_id. The
     # swap would silently insert unk tokens at expansion positions. Catch at construction.
     with pytest.raises(ValueError, match="vocabulary"):
         Transformer(
-            "sentence-transformers-testing/stsb-bert-tiny-safetensors",
+            stsb_bert_tiny_path,
             query_expansion={"strategy": "fixed", "length": 32, "token": "<not_a_real_token>"},
         )
 
@@ -199,13 +199,13 @@ def test_resolve_retrieval_model_class_from_peft_config() -> None:
 
 
 @pytest.mark.skip("Released peft reloads injected-adapter saves with reset weights, fixed on peft main")
-def test_peft_adapter_save_load_round_trip(tmp_path) -> None:
+def test_peft_adapter_save_load_round_trip(stsb_bert_tiny_path, tmp_path) -> None:
     # transformers 5.x with released peft reloads injected-adapter saves with freshly initialized
     # adapter weights, silently resetting LoRA to identity. Round trips twice to cover both save
     # formats. Un-skip when a peft release carries the upstream fix.
     peft = pytest.importorskip("peft")
 
-    model = MultiVectorEncoder("sentence-transformers-testing/stsb-bert-tiny-safetensors")
+    model = MultiVectorEncoder(stsb_bert_tiny_path)
     model.add_adapter(
         peft.LoraConfig(
             task_type=peft.TaskType.FEATURE_EXTRACTION,
@@ -231,23 +231,23 @@ def test_peft_adapter_save_load_round_trip(tmp_path) -> None:
     assert np.allclose(expected, np.asarray(reloaded_twice.encode_query("peft round trip")), atol=1e-6)
 
 
-def test_gradient_checkpointing_skips_unsupporting_wrapper() -> None:
+def test_gradient_checkpointing_skips_unsupporting_wrapper(stsb_bert_tiny_path) -> None:
     # transformers wrappers that don't declare gradient checkpointing support (e.g.
     # ColQwen2ForRetrieval in transformers 5.13) must be skipped with a warning instead of the
     # ValueError from PreTrainedModel.gradient_checkpointing_enable crashing training.
-    model = MultiVectorEncoder("sentence-transformers-testing/stsb-bert-tiny-safetensors")
+    model = MultiVectorEncoder(stsb_bert_tiny_path)
     model.transformers_model.supports_gradient_checkpointing = False
     model.gradient_checkpointing_enable()
 
 
-def test_prefix_added_token_repaired_to_single_piece() -> None:
+def test_prefix_added_token_repaired_to_single_piece(stsb_bert_tiny_path) -> None:
     # PyLate checkpoints (e.g. mxbai-edge-colbert) store "[Q] " as an added token with
     # normalized=True, which never matches input text on a lowercasing tokenizer: text-prepended
     # prompts shatter into pieces and diverge from the training-time token insertion. Registration
     # must repair the token to match as a single piece, without growing the vocabulary.
     from transformers import AddedToken
 
-    model = MultiVectorEncoder("sentence-transformers-testing/stsb-bert-tiny-safetensors")
+    model = MultiVectorEncoder(stsb_bert_tiny_path)
     tokenizer = model[0].tokenizer
     tokenizer.add_tokens([AddedToken("[Q] ", normalized=True, special=False)])
     size_before = len(tokenizer)
@@ -258,11 +258,11 @@ def test_prefix_added_token_repaired_to_single_piece() -> None:
     assert len(tokenizer) == size_before
 
 
-def test_query_expansion_setter_validates_post_init() -> None:
+def test_query_expansion_setter_validates_post_init(stsb_bert_tiny_path) -> None:
     # Mid-life mutation must go through the same validation as __init__, not skip it. Without the
     # property setter, model[0].query_expansion = {...} would store an unvalidated dict and break
     # downstream at the next encode_query.
-    model = MultiVectorEncoder("sentence-transformers-testing/stsb-bert-tiny-safetensors")
+    model = MultiVectorEncoder(stsb_bert_tiny_path)
     with pytest.raises(ValueError, match="strategy"):
         model[0].query_expansion = {"strategy": "bogus"}
     with pytest.raises(ValueError, match="unknown keys"):
@@ -321,13 +321,13 @@ def test_encode_forwards_module_kwargs(method, output_value) -> None:
         torch.testing.assert_close(actual, original * 3.0)
 
 
-def test_encode_document_skiplist_removes_punctuation() -> None:
+def test_encode_document_skiplist_removes_punctuation(stsb_bert_tiny_path) -> None:
     # The bare-HF default is now an empty skiplist, so opt punctuation back in to exercise the
     # masking logic: the (token-count) embedding of a heavily-punctuated doc should match its
     # punctuation-free twin once punctuation tokens are masked out.
     import string
 
-    base = "sentence-transformers-testing/stsb-bert-tiny-safetensors"
+    base = stsb_bert_tiny_path
     model = MultiVectorEncoder(base)
     mask_module = model[2]
     assert isinstance(mask_module, MultiVectorMask)
@@ -342,12 +342,12 @@ def test_encode_document_skiplist_removes_punctuation() -> None:
     assert with_punc[0].shape[0] == no_punc[0].shape[0]
 
 
-def test_mask_keep_only_token_ids_restricts_document_mask() -> None:
+def test_mask_keep_only_token_ids_restricts_document_mask(stsb_bert_tiny_path) -> None:
     """``keep_only_token_ids`` (P1.2 / colpali-engine ``mask_non_image_embeddings``) restricts the
     document attention_mask to the allowlisted IDs only. The rest of the doc tokens drop out of
     MaxSim scoring. Combined with the skiplist, both filters apply.
     """
-    base = "sentence-transformers-testing/stsb-bert-tiny-safetensors"
+    base = stsb_bert_tiny_path
     model = MultiVectorEncoder(base)
     mask_module = model[2]
     assert isinstance(mask_module, MultiVectorMask)
@@ -469,7 +469,7 @@ def test_encode_document_default_skiplist_keeps_punctuation(mve_bert_tiny_model:
     assert with_punc[0].shape[0] > no_punc[0].shape[0]
 
 
-def test_stanford_metadata_seeds_skiplist_from_mask_punctuation(monkeypatch, tmp_path) -> None:
+def test_stanford_metadata_seeds_skiplist_from_mask_punctuation(stsb_bert_tiny_path, monkeypatch, tmp_path) -> None:
     """A Stanford-NLP load seeds the skiplist from the ``mask_punctuation`` flag in ``artifact.metadata``.
     ColBERTConfig declares ``mask_punctuation: bool = DefaultVal(True)``, so a missing key means the
     checkpoint was trained with punctuation masked and only an explicit ``False`` turns it off. The slow
@@ -481,7 +481,7 @@ def test_stanford_metadata_seeds_skiplist_from_mask_punctuation(monkeypatch, tmp
     from sentence_transformers.base.modules.dense import Dense
     from sentence_transformers.multi_vector_encoder.model import _LegacyStash
 
-    fresh = MultiVectorEncoder("sentence-transformers-testing/stsb-bert-tiny-safetensors")
+    fresh = MultiVectorEncoder(stsb_bert_tiny_path)
     meta_file = tmp_path / "artifact.metadata"
     monkeypatch.setattr(Dense, "load_file_path", lambda *args, **kwargs: str(meta_file))
 
@@ -528,7 +528,7 @@ def test_stanford_metadata_seeds_skiplist_from_mask_punctuation(monkeypatch, tmp
         ({"query_length": None}, {"strategy": "fixed", "attend": False, "length": 32}),
     ],
 )
-def test_parse_model_config_translates_pylate_expansion(model_config, expected_qe) -> None:
+def test_parse_model_config_translates_pylate_expansion(stsb_bert_tiny_path, model_config, expected_qe) -> None:
     """``_parse_model_config`` translates legacy PyLate-shape expansion fields
     (``do_query_expansion`` + ``attend_to_expansion_tokens``, with the Stanford spelling
     ``attend_to_mask_tokens`` as fallback) into the ``query_expansion`` dict, preserves an explicit
@@ -537,7 +537,7 @@ def test_parse_model_config_translates_pylate_expansion(model_config, expected_q
     """
     from sentence_transformers.multi_vector_encoder.model import _LegacyStash
 
-    fresh = MultiVectorEncoder("sentence-transformers-testing/stsb-bert-tiny-safetensors")
+    fresh = MultiVectorEncoder(stsb_bert_tiny_path)
     fresh._legacy = _LegacyStash()
     fresh._parse_model_config(model_config)
     knobs = fresh._legacy.transformer_config
@@ -592,13 +592,15 @@ _PYLATE_PREFIX_AND_PROMPTS = {
         (_PYLATE_PREFIX_AND_PROMPTS, {"query": "", "document": ""}, ("", "")),
     ],
 )
-def test_parse_model_config_composes_pylate_prefix_with_prompts(model_config, user_prompts, expected) -> None:
+def test_parse_model_config_composes_pylate_prefix_with_prompts(
+    stsb_bert_tiny_path, model_config, user_prompts, expected
+) -> None:
     """A PyLate save can carry both ``query_prefix`` and ``prompts``. PyLate applies both, so the prefix
     composes onto the front of the saved prompt rather than being dropped when a prompt exists. Composing
     onto the saved prompt rather than ``self.prompts`` keeps the base class rule that a caller wins."""
     from sentence_transformers.multi_vector_encoder.model import _LegacyStash
 
-    fresh = MultiVectorEncoder("sentence-transformers-testing/stsb-bert-tiny-safetensors")
+    fresh = MultiVectorEncoder(stsb_bert_tiny_path)
     fresh._legacy = _LegacyStash()
     fresh.prompts = {**MultiVectorEncoder._default_prompts, **user_prompts}
     fresh._parse_model_config(model_config)
@@ -812,7 +814,7 @@ def test_save_and_load_round_trip(mve_bert_tiny_model: MultiVectorEncoder) -> No
     assert torch.allclose(q_orig[0], q_new[0], atol=1e-5)
 
 
-def test_convert_dense_sentence_transformer_resets_similarity_to_maxsim(tmp_path) -> None:
+def test_convert_dense_sentence_transformer_resets_similarity_to_maxsim(stsb_bert_tiny_path, tmp_path) -> None:
     """A dense SentenceTransformer is converted to a MultiVectorEncoder on load. Its saved
     ``similarity_fn_name`` ("cosine" / "dot" can't score ragged per-token embeddings) must be reset to
     MaxSim by ``_load_converted_modules`` rather than raising in the strict setter during config parsing.
@@ -821,7 +823,7 @@ def test_convert_dense_sentence_transformer_resets_similarity_to_maxsim(tmp_path
 
     from sentence_transformers import SentenceTransformer
 
-    SentenceTransformer("sentence-transformers-testing/stsb-bert-tiny-safetensors").save_pretrained(str(tmp_path))
+    SentenceTransformer(stsb_bert_tiny_path).save_pretrained(str(tmp_path))
     config_path = tmp_path / "config_sentence_transformers.json"
     config = json.loads(config_path.read_text())
     config["similarity_fn_name"] = "cosine"  # the dense default that previously raised on conversion
@@ -837,14 +839,14 @@ def test_convert_dense_sentence_transformer_resets_similarity_to_maxsim(tmp_path
     assert model[0].query_expansion is None
 
 
-def test_convert_dense_st_with_dense_head_redirects_to_token_level(tmp_path, caplog) -> None:
+def test_convert_dense_st_with_dense_head_redirects_to_token_level(stsb_bert_tiny_path, tmp_path, caplog) -> None:
     """Converting a dense SentenceTransformer WITH a Dense head (LaBSE-shape) redirects the head to
     token level: the conversion drops the Pooling, so sentence-level wiring would KeyError at encode
     time. The learned projection weights are preserved."""
     from sentence_transformers import SentenceTransformer
     from sentence_transformers.sentence_transformer.modules import Pooling
 
-    transformer = Transformer("sentence-transformers-testing/stsb-bert-tiny-safetensors")
+    transformer = Transformer(stsb_bert_tiny_path)
     hidden = transformer.get_embedding_dimension()
     dense = Dense(in_features=hidden, out_features=64, bias=False, activation_function=torch.nn.Identity())
     SentenceTransformer(modules=[transformer, Pooling(hidden, "mean"), dense]).save_pretrained(str(tmp_path))
@@ -860,13 +862,13 @@ def test_convert_dense_st_with_dense_head_redirects_to_token_level(tmp_path, cap
     assert embeddings[0].shape[1] == 64
 
 
-def test_io_nameless_dense_config_defaults_to_token_level(tmp_path) -> None:
+def test_io_nameless_dense_config_defaults_to_token_level(stsb_bert_tiny_path, tmp_path) -> None:
     """Dense configs that predate module IO names (PyLate / pre-v5.4 ST saves) load token-level via
     ``_get_module_init_defaults``, keyed on the saved config actually lacking the key rather than on
     checkpoint provenance markers."""
     import json
 
-    model = MultiVectorEncoder("sentence-transformers-testing/stsb-bert-tiny-safetensors")
+    model = MultiVectorEncoder(stsb_bert_tiny_path)
     model.save_pretrained(str(tmp_path))
     dense_config_path = next(tmp_path.glob("*Dense/config.json"))
     config = json.loads(dense_config_path.read_text())
@@ -880,13 +882,13 @@ def test_io_nameless_dense_config_defaults_to_token_level(tmp_path) -> None:
     assert dense.module_output_name == "token_embeddings"
 
 
-def test_pinned_sentence_level_dense_survives_load(tmp_path) -> None:
+def test_pinned_sentence_level_dense_survives_load(stsb_bert_tiny_path, tmp_path) -> None:
     """A Dense that explicitly pins sentence-level IO names in its saved config is left untouched:
     the token-level default only fills configs that omitted the key, so an intentional
     sentence-level Dense in a saved hybrid pipeline survives its own round-trip."""
     import json
 
-    model = MultiVectorEncoder("sentence-transformers-testing/stsb-bert-tiny-safetensors")
+    model = MultiVectorEncoder(stsb_bert_tiny_path)
     model.save_pretrained(str(tmp_path))
     dense_config_path = next(tmp_path.glob("*Dense/config.json"))
     config = json.loads(dense_config_path.read_text())
@@ -964,7 +966,7 @@ def test_conversion_ignores_prompts_from_sparse_save(tmp_path) -> None:
     assert model.similarity_fn_name == "maxsim"
 
 
-def test_pylate_marked_conversion_defaults_punctuation_skiplist(tmp_path) -> None:
+def test_pylate_marked_conversion_defaults_punctuation_skiplist(stsb_bert_tiny_path, tmp_path) -> None:
     """A PyLate-marked SentenceTransformer-format save without an explicit ``skiplist_words`` gets
     PyLate's punctuation default on conversion, matching the PyLate-v3 load path. Un-marked dense
     saves keep the empty default."""
@@ -973,7 +975,7 @@ def test_pylate_marked_conversion_defaults_punctuation_skiplist(tmp_path) -> Non
 
     from sentence_transformers import SentenceTransformer
 
-    SentenceTransformer("sentence-transformers-testing/stsb-bert-tiny-safetensors").save_pretrained(str(tmp_path))
+    SentenceTransformer(stsb_bert_tiny_path).save_pretrained(str(tmp_path))
     config_path = tmp_path / "config_sentence_transformers.json"
     config = json.loads(config_path.read_text())
     config["query_prefix"] = "[Q] "
@@ -1168,12 +1170,12 @@ def test_similarity_fn_name_setter_rejects_unsupported(mve_bert_tiny_model: Mult
         model.similarity_fn_name = "cosine"
 
 
-def test_parse_model_config_reads_back_supported_similarity() -> None:
+def test_parse_model_config_reads_back_supported_similarity(stsb_bert_tiny_path) -> None:
     """A saved ``similarity_fn_name`` is read back on load when supported. Legacy dense names
     (cosine / dot) are ignored so the model falls through to the MaxSim default instead of raising."""
     from sentence_transformers.multi_vector_encoder.model import _LegacyStash
 
-    fresh = MultiVectorEncoder("sentence-transformers-testing/stsb-bert-tiny-safetensors")
+    fresh = MultiVectorEncoder(stsb_bert_tiny_path)
     fresh._legacy = _LegacyStash()
     fresh._similarity_fn_name = None
     fresh._parse_model_config({"similarity_fn_name": "maxsim"})
@@ -1185,11 +1187,11 @@ def test_parse_model_config_reads_back_supported_similarity() -> None:
 
 
 @pytest.mark.parametrize("attend", [False, True])
-def test_query_expansion_records_per_position_mask(attend: bool) -> None:
+def test_query_expansion_records_per_position_mask(stsb_bert_tiny_path, attend: bool) -> None:
     """Preprocess records WHICH positions hold expansion tokens as a ``(B, T)`` mask (not a
     per-batch bool), and the scoring mask force-includes exactly those positions on top of the
     real tokens."""
-    model = MultiVectorEncoder("sentence-transformers-testing/stsb-bert-tiny-safetensors")
+    model = MultiVectorEncoder(stsb_bert_tiny_path)
     transformer = model[0]
     # Clear the fresh-construction default so n_real measures the query's natural width.
     transformer.query_expansion = None
@@ -1225,10 +1227,10 @@ def test_multi_vector_mask_respects_partial_expansion_positions() -> None:
     assert out["attention_mask"].tolist() == [[True, True, True, False]]
 
 
-def test_query_expansion_without_mask_module_warns(caplog) -> None:
+def test_query_expansion_without_mask_module_warns(stsb_bert_tiny_path, caplog) -> None:
     """Only MultiVectorMask puts the expansion tokens in the scoring mask: constructing a pipeline
     with query_expansion but no MultiVectorMask warns instead of silently dropping them."""
-    base = "sentence-transformers-testing/stsb-bert-tiny-safetensors"
+    base = stsb_bert_tiny_path
 
     def make_modules() -> list[torch.nn.Module]:
         transformer = Transformer(base, query_expansion={"strategy": "fixed", "length": 16})
@@ -1253,9 +1255,9 @@ def test_query_expansion_without_mask_module_warns(caplog) -> None:
     assert not any("no MultiVectorMask" in record.message for record in caplog.records)
 
 
-def test_user_constructed_model_with_prefix_prompts_round_trips() -> None:
+def test_user_constructed_model_with_prefix_prompts_round_trips(stsb_bert_tiny_path) -> None:
     # A model built from explicit modules + text prefix prompts must save/reload byte-identically.
-    base = "sentence-transformers-testing/stsb-bert-tiny-safetensors"
+    base = stsb_bert_tiny_path
     transformer = Transformer(
         base,
         query_length=16,
@@ -1294,11 +1296,11 @@ def test_user_constructed_model_with_prefix_prompts_round_trips() -> None:
     assert torch.allclose(d_before[0], d_after[0], atol=1e-5)
 
 
-def test_native_save_keeps_plain_transformer_unchanged() -> None:
+def test_native_save_keeps_plain_transformer_unchanged(stsb_bert_tiny_path) -> None:
     # A native MultiVectorEncoder may deliberately use a plain Transformer (no query expansion).
     # Reloading must NOT silently flip the expansion knobs on (only legacy/converted checkpoints
     # get that remap), so a custom pipeline round-trips exactly as built.
-    base = "sentence-transformers-testing/stsb-bert-tiny-safetensors"
+    base = stsb_bert_tiny_path
     transformer = Transformer(base)
     hidden = transformer.get_embedding_dimension()
     model = MultiVectorEncoder(
@@ -1325,7 +1327,7 @@ def test_native_save_keeps_plain_transformer_unchanged() -> None:
     assert reloaded[0].query_expansion is None
 
 
-def test_pylate_shape_save_round_trips_to_new_query_expansion(tmp_path) -> None:
+def test_pylate_shape_save_round_trips_to_new_query_expansion(stsb_bert_tiny_path, tmp_path) -> None:
     """Save a natively-constructed MVE, rewrite ``config_sentence_transformers.json`` from the new
     ``query_expansion`` dict shape into the legacy PyLate shape (``query_length`` +
     ``do_query_expansion``), reload, and confirm ``_parse_model_config`` translates it back into
@@ -1333,7 +1335,7 @@ def test_pylate_shape_save_round_trips_to_new_query_expansion(tmp_path) -> None:
     """
     import json
 
-    base = "sentence-transformers-testing/stsb-bert-tiny-safetensors"
+    base = stsb_bert_tiny_path
 
     native = MultiVectorEncoder(base)
     native[0].query_expansion = {"strategy": "fixed", "attend": True, "length": 24}
@@ -1372,11 +1374,11 @@ def test_hierarchical_pooling_helper_reduces_token_count() -> None:
     assert torch.allclose(pooled[0], emb[0])
 
 
-def test_encode_pooling_compounds_and_notes_when_module_present(caplog) -> None:
+def test_encode_pooling_compounds_and_notes_when_module_present(stsb_bert_tiny_path, caplog) -> None:
     """When a pooling is already in the pipeline AND encode() is called with a per-call ``token_pooling=``,
     the per-call pooling compounds on top (a supported way to pool further than the built-in default),
     and a one-time note is logged for discoverability."""
-    base = "sentence-transformers-testing/stsb-bert-tiny-safetensors"
+    base = stsb_bert_tiny_path
     text = "a fairly long document with plenty of distinct tokens to cluster together here"
 
     pooled_model = MultiVectorEncoder(base)
@@ -1391,10 +1393,10 @@ def test_encode_pooling_compounds_and_notes_when_module_present(caplog) -> None:
     assert any("compounding" in record.message for record in caplog.records)
 
 
-def test_encode_pooling_note_skipped_for_unpooled_tasks(caplog) -> None:
+def test_encode_pooling_note_skipped_for_unpooled_tasks(stsb_bert_tiny_path, caplog) -> None:
     """A per-call pooling whose ``tasks`` gate skips this call must not log the compounding note,
     nor burn the warning_once for a later call that genuinely compounds."""
-    pooled_model = MultiVectorEncoder("sentence-transformers-testing/stsb-bert-tiny-safetensors")
+    pooled_model = MultiVectorEncoder(stsb_bert_tiny_path)
     pooled_model.append(HierarchicalTokenPooling(pool_factor=2))
 
     with caplog.at_level("WARNING"):
@@ -1844,21 +1846,21 @@ def test_multimodal_smoke_image_document_through_mve() -> None:
         torch.cuda.empty_cache()
 
 
-def test_pad_expansion_query_length_conflict_raises() -> None:
+def test_pad_expansion_query_length_conflict_raises(stsb_bert_tiny_path) -> None:
     """With strategy='fixed', queries tokenize directly to the expansion length, so a smaller
     query_length content cap is inexpressible and fails loud when the expansion is assigned."""
-    model = MultiVectorEncoder("sentence-transformers-testing/stsb-bert-tiny-safetensors")
+    model = MultiVectorEncoder(stsb_bert_tiny_path)
     transformer = model[0]
     transformer.query_length = 8
     with pytest.raises(ValueError, match="query_length=8"):
         transformer.query_expansion = {"strategy": "fixed", "length": 16}
 
 
-def test_max_length_override_loses_to_expansion_wins_elsewhere() -> None:
+def test_max_length_override_loses_to_expansion_wins_elsewhere(stsb_bert_tiny_path) -> None:
     """The trainer's max_length cap (forwarded by the data collator) must lose to the expansion
     width: expansion queries always tokenize to exactly the expansion length. Elsewhere the
     override applies, winning over the module's own task lengths."""
-    model = MultiVectorEncoder("sentence-transformers-testing/stsb-bert-tiny-safetensors")
+    model = MultiVectorEncoder(stsb_bert_tiny_path)
     transformer = model[0]
     transformer.query_expansion = {"strategy": "fixed", "length": 16}
     features = transformer.preprocess(["short query"], task="query", max_length=8)
@@ -1868,10 +1870,10 @@ def test_max_length_override_loses_to_expansion_wins_elsewhere() -> None:
     assert document_features["input_ids"].shape[1] == 8
 
 
-def test_prompt_length_ignores_query_expansion() -> None:
+def test_prompt_length_ignores_query_expansion(stsb_bert_tiny_path) -> None:
     """The prompt length feeds prompt-aware pooling and must report the prompt's own token count,
     not the expansion-padded width."""
-    model = MultiVectorEncoder("sentence-transformers-testing/stsb-bert-tiny-safetensors")
+    model = MultiVectorEncoder(stsb_bert_tiny_path)
     transformer = model[0]
     prompt = "search query: "
     transformer.query_expansion = {"strategy": "fixed", "length": 32}
@@ -1882,10 +1884,10 @@ def test_prompt_length_ignores_query_expansion() -> None:
     assert with_expansion < 32
 
 
-def test_query_expansion_with_message_backbone_raises() -> None:
+def test_query_expansion_with_message_backbone_raises(stsb_bert_tiny_path) -> None:
     """Expansion on a chat-template (message) backbone would render queries through the template and
     truncate to the expansion length, collapsing different queries to the same preamble."""
-    model = MultiVectorEncoder("sentence-transformers-testing/stsb-bert-tiny-safetensors")
+    model = MultiVectorEncoder(stsb_bert_tiny_path)
     transformer = model[0]
     transformer.query_expansion = {"strategy": "fixed", "length": 16}
     transformer.modality_config = {**transformer.modality_config, "message": {"method": "forward"}}
@@ -1893,10 +1895,10 @@ def test_query_expansion_with_message_backbone_raises() -> None:
         transformer.preprocess(["hello"], task="query")
 
 
-def test_skiplist_words_set_at_init_and_resolved_on_demand() -> None:
+def test_skiplist_words_set_at_init_and_resolved_on_demand(stsb_bert_tiny_path) -> None:
     """The skiplist is set at construction. Changing it on a built model requires the documented
     resolve_with_tokenizer call, which then takes effect."""
-    model = MultiVectorEncoder("sentence-transformers-testing/stsb-bert-tiny-safetensors")
+    model = MultiVectorEncoder(stsb_bert_tiny_path)
     mask = next(module for module in model if isinstance(module, MultiVectorMask))
     document = "hello ! world !"
     tokens_before = model.encode_document([document])[0].shape[0]
