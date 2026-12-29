@@ -24,7 +24,6 @@ from packaging.version import Version, parse
 from tokenizers.processors import TemplateProcessing
 from torch import nn
 from transformers import BertModel
-from transformers import __version__ as transformers_version
 from transformers.utils import is_peft_available
 
 from sentence_transformers import SentenceTransformer, util
@@ -276,24 +275,10 @@ def test_push_to_hub(
     mock_upload_folder_kwargs.clear()
 
 
-@pytest.mark.parametrize("safe_serialization", [True, False, None])
-def test_safe_serialization(stsb_bert_tiny_model: SentenceTransformer, safe_serialization: bool) -> None:
-    model = stsb_bert_tiny_model
-    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as cache_folder:
-        if safe_serialization:
-            model.save(cache_folder, safe_serialization=safe_serialization)
-            model_files = list(Path(cache_folder).glob("**/model.safetensors"))
-            assert 1 == len(model_files)
-        elif safe_serialization is None:
-            model.save(cache_folder)
-            model_files = list(Path(cache_folder).glob("**/model.safetensors"))
-            assert 1 == len(model_files)
-        else:
-            # For transformers v5.0, safe_serialization is quietly ignored
-            if parse(transformers_version) < Version("5.0.0dev0"):
-                model.save(cache_folder, safe_serialization=safe_serialization)
-                model_files = list(Path(cache_folder).glob("**/pytorch_model.bin"))
-                assert 1 == len(model_files)
+@pytest.mark.parametrize("kwargs", [{}, {"safe_serialization": True}, {"safe_serialization": False}])
+def test_safe_serialization(stsb_bert_tiny_model: SentenceTransformer, tmp_path: Path, kwargs: dict) -> None:
+    stsb_bert_tiny_model.save(str(tmp_path), **kwargs)
+    assert len(list(tmp_path.rglob("model.safetensors"))) == 1
 
 
 def test_load_with_revision() -> None:
@@ -634,6 +619,7 @@ def test_encode_quantization(
 @pytest.mark.parametrize("normalize_embeddings", [True, False])
 @pytest.mark.parametrize("output_value", ["sentence_embedding", None])
 def test_encode_truncate(
+    stsb_bert_tiny_path,
     stsb_bert_tiny_model: SentenceTransformer,
     sentences: str | list[str],
     convert_to_tensor: bool,
@@ -702,7 +688,7 @@ def test_encode_truncate(
 
     # Test init w/ a set truncate_dim
     truncate_dim = int(original_output_dim / 4)
-    model = SentenceTransformer("sentence-transformers-testing/stsb-bert-tiny-safetensors", truncate_dim=truncate_dim)
+    model = SentenceTransformer(stsb_bert_tiny_path, truncate_dim=truncate_dim)
     test(model, expected_dim=truncate_dim)
 
     # Test setting the attribute after init to a greater dimension
@@ -1410,12 +1396,11 @@ def test_router_transformers_model_property(
 )
 def test_default_pooling_mode(model_name: str, expected_pooling_mode: str, caplog) -> None:
     """CausalLM models should default to last-token pooling, while encoder models default to mean pooling."""
-    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp_dir:
-        model = SentenceTransformer(model_name, cache_folder=tmp_dir)
-        pooling_module = model[1]
-        assert isinstance(pooling_module, Pooling)
-        assert pooling_module.pooling_mode == expected_pooling_mode
-        assert f"Defaulting to {expected_pooling_mode} pooling" in caplog.text
+    model = SentenceTransformer(model_name)
+    pooling_module = model[1]
+    assert isinstance(pooling_module, Pooling)
+    assert pooling_module.pooling_mode == expected_pooling_mode
+    assert f"Defaulting to {expected_pooling_mode} pooling" in caplog.text
 
 
 def test_default_pooling_mode_causal_lm_with_is_causal_false(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -1428,11 +1413,10 @@ def test_default_pooling_mode_causal_lm_with_is_causal_false(monkeypatch: pytest
 
     monkeypatch.setattr(Transformer, "__init__", patched_init)
 
-    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp_dir:
-        model = SentenceTransformer("hf-internal-testing/tiny-random-LlamaForCausalLM", cache_folder=tmp_dir)
-        pooling_module = model[1]
-        assert isinstance(pooling_module, Pooling)
-        assert pooling_module.pooling_mode == "mean"
+    model = SentenceTransformer("hf-internal-testing/tiny-random-LlamaForCausalLM")
+    pooling_module = model[1]
+    assert isinstance(pooling_module, Pooling)
+    assert pooling_module.pooling_mode == "mean"
 
 
 def test_similarity_fn_name_rejects_multi_vector_names(stsb_bert_tiny_model: SentenceTransformer) -> None:

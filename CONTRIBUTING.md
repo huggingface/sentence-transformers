@@ -4,9 +4,18 @@ Contributions are welcome, including bug reports, fixes, documentation, examples
 
 ## Contribution guidelines
 
-AI assistance is welcome. These expectations apply to all contributors, whether or not they use AI tools.
+AI assistance is welcome. Review time is limited, so we prioritize problems that you or other users have encountered in practice.
 
-1. **Explain what prompted your contribution.** Start your issue or PR with a sentence or two about what led you to open it. If you ran into a bug, describe what you were trying to do when it happened. For a feature, describe the task you want to accomplish and where the current API falls short. If you're following up on someone else's report, link to it. If the idea came from reading the code or looking for potential improvements, say so and describe the workflow it affects.
+**We discourage asking AI agents to scan the repository for potential problems and submit PRs for their findings.** Exceptions include
+
+* Fixes for serious bugs you can reproduce in a supported workflow, such as silently incorrect results or a training crash.
+* Performance improvements that simplify the implementation and measurably speed up a realistic workload.
+
+If you're looking for ways to contribute, prioritize issues that a maintainer has recently confirmed. Before tackling an older issue, read the latest discussion and check that the problem still exists on `main`.
+
+The following guidelines apply to all contributors.
+
+1. **Explain what prompted your contribution.** Start your issue or PR with a sentence or two about what you were doing when you first noticed the problem. If the idea came from reading the code or looking for potential improvements, say so and describe the workflow it affects. For a feature, describe what you want to accomplish and where the current API falls short. If you're following up on someone else's report, link to it.
 
 2. **Reproduce bugs through a standard interface.** For bug reports and fixes, include a minimal, runnable example that reproduces the problem through a standard Sentence Transformers interface. Failures that occur only when bypassing that interface or supplying inputs outside its supported use are out of scope.
 
@@ -28,13 +37,11 @@ AI assistance is welcome. These expectations apply to all contributors, whether 
 
 9. **Allow maintainer edits.** When opening a PR from a fork, leave **Allow edits from maintainers** enabled when available. Maintainers may push changes directly to your PR branch to prepare it for merge. If you need to keep the setting disabled, mention it in the PR description. [GitHub's instructions for enabling maintainer edits](https://docs.github.com/en/pull-requests/how-tos/work-with-forks/allowing-changes-to-a-pull-request-branch-created-from-a-fork)
 
-Maintainer review time is limited. By default, you can have up to two non-draft PRs open at a time. If you've had at least three PRs merged into Sentence Transformers, you're automatically exempt. If you need more than two PRs reviewed in parallel, you can [request an exemption](https://github.com/huggingface/sentence-transformers/issues/4488#need-an-exemption).
+By default, you can have up to two non-draft PRs open at a time. If you've had at least three PRs merged into Sentence Transformers, you're automatically exempt. If you need more than two PRs reviewed in parallel, you can [request an exemption](https://github.com/huggingface/sentence-transformers/issues/4488#need-an-exemption).
 
 We weigh the practical benefit of a contribution against its implementation complexity and long-term maintenance cost. A change that we'd happily accept in a few lines may be out of scope if it requires substantial additional logic. We may close a PR even when we agree with the underlying idea.
 
-We may also close submissions that are unverified, duplicative, out of scope, or disproportionately costly to review. Repeated low-effort submissions may result in restrictions on further contributions.
-
-You may use your own PR description format as long as it explains what prompted the change, what it does, and how you verified it.
+Given the volume of contributions, we may close submissions without a detailed review if they are speculative, unverified, duplicative, out of scope, or disproportionately costly to review. Repeated low-effort submissions may result in restrictions on further contributions.
 
 ## Documentation
 

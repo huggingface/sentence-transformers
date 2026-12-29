@@ -7,6 +7,7 @@ import os
 import tempfile
 from contextlib import contextmanager
 from copy import deepcopy
+from functools import partial
 from unittest.mock import Mock, PropertyMock, patch
 
 import numpy as np
@@ -823,11 +824,16 @@ class TestSetMultimodalPredictExample:
         assert not isinstance(model.model_card_data.usage_examples[0], dict)
 
     @pytest.mark.parametrize("generate_widget_examples", [True, False])
-    def test_image_only_model(self, stsb_bert_tiny_model: SentenceTransformer, generate_widget_examples: bool) -> None:
-        model = stsb_bert_tiny_model
+    @pytest.mark.parametrize("with_dataset_name", [False, True])
+    def test_image_only_model(
+        self, word_embeddings_model: SentenceTransformer, generate_widget_examples: bool, with_dataset_name: bool
+    ) -> None:
+        model = word_embeddings_model
         data = model.model_card_data
         data.generate_widget_examples = generate_widget_examples
-        dd = self._make_image_dataset()
+        dd = self._make_image_dataset(n=10).shuffle(seed=12)
+        if with_dataset_name:
+            dd.set_transform(partial(SentenceTransformerTrainer.add_dataset_name_transform, dataset_name="train"))
 
         with patch.object(type(model), "modalities", new_callable=PropertyMock, return_value=["image"]):
             data.set_widget_examples(dd)
@@ -969,6 +975,18 @@ class TestComputeDatasetMetricsNonText:
             # 3 example rows, 1 image column, all distinct = 3 images saved
             for i in range(3):
                 assert os.path.isfile(os.path.join(tmpdir, "assets", f"example_image_{i}.jpg"))
+
+
+def test_model_card_with_numpy_formatted_text(word_embeddings_model, tmp_path) -> None:
+    model = word_embeddings_model
+    model.model_card_data.generate_widget_examples = True
+    dataset = Dataset.from_dict({"anchor": ["hello", "hello world"] * 5, "positive": ["world"] * 10})
+    args = SentenceTransformerTrainingArguments(output_dir=tmp_path, report_to="none", use_cpu=True)
+    SentenceTransformerTrainer(model=model, args=args, train_dataset=dataset.with_format("numpy"))
+
+    card = ModelCard(generate_model_card(model))
+    assert card.data.widget
+    assert "mean: 1.5 tokens" in card.text
 
 
 @pytest.mark.parametrize("dataset_type", ["train", "eval"])

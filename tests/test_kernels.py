@@ -516,7 +516,7 @@ def test_ward_default_provider_is_opt_in(loader, options):
 
 @pytest.mark.parametrize("path", ["pipeline", "router", "default", "encode", "raw"])
 @pytest.mark.parametrize("selection", ["inherit", "disabled", "defaults", "custom"])
-def test_ward_model_inheritance_and_pooler_overrides(loader, path, selection):
+def test_ward_model_inheritance_and_pooler_overrides(stsb_bert_tiny_path, loader, path, selection):
     preferences = KernelConfig({"STWardClustering": "test/model:SingletonWard"}, inherit_mapping=False)
     options = {
         "inherit": {},
@@ -530,12 +530,12 @@ def test_ward_model_inheritance_and_pooler_overrides(loader, path, selection):
     pooler = HierarchicalTokenPooling(2, **options)
     modules = None
     if path in {"pipeline", "router"}:
-        backbone = MultiVectorEncoder("sentence-transformers-testing/stsb-bert-tiny-safetensors", device="cpu")
+        backbone = MultiVectorEncoder(stsb_bert_tiny_path, device="cpu")
         modules = [*backbone, pooler]
         if path == "router":
             modules = [Router({"document": modules}, default_route="document")]
     model = MultiVectorEncoder(
-        None if modules else "sentence-transformers-testing/stsb-bert-tiny-safetensors",
+        None if modules else stsb_bert_tiny_path,
         modules=modules,
         device="cpu",
         kernel_config=preferences,
