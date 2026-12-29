@@ -1,15 +1,19 @@
 from __future__ import annotations
 
+import hashlib
+import json
 import logging
 import os
 import tempfile
 from copy import deepcopy
+from functools import cache
 from types import SimpleNamespace
 from unittest.mock import Mock
 
 import numpy as np
 import pytest
 import torch
+from filelock import FileLock
 from huggingface_hub.utils import validate_repo_id
 from tokenizers import Tokenizer
 from transformers import PreTrainedTokenizerFast
@@ -71,8 +75,8 @@ def mock_hub_info():
 
 
 @pytest.fixture(scope="session", autouse=True)
-def cache_hub_revision_resolution():
-    """Avoid repeatedly resolving the same Hub revision throughout the integration suite."""
+def cache_hub_revision_resolution(pytestconfig: pytest.Config, tmp_path_factory: pytest.TempPathFactory):
+    """Resolve each Hub revision once per test run, including across local xdist workers."""
     from sentence_transformers.util import file_io
 
     resolve_revision = file_io._hub_resolve_revision
@@ -80,7 +84,34 @@ def cache_hub_revision_resolution():
         yield
         return
 
-    resolved_revisions = {}
+    from huggingface_hub import ResolvedRevision
+
+    shared_dir = None
+    if hasattr(pytestconfig, "workerinput"):
+        shared_dir = tmp_path_factory.getbasetemp().parent / "hub-revisions"
+        shared_dir.mkdir(exist_ok=True)
+
+    @cache
+    def resolve_once(repo_id, repo_type, revision, token):
+        if shared_dir is None:
+            return resolve_revision(repo_id, repo_type=repo_type, revision=revision, token=token)
+
+        key = json.dumps((repo_id, repo_type, revision, token)).encode()
+        path = shared_dir / hashlib.sha256(key).hexdigest()
+        if not path.exists():
+            with FileLock(path.with_suffix(".lock")):
+                if not path.exists():
+                    result = resolve_revision(repo_id, repo_type=repo_type, revision=revision, token=token)
+                    tmp = path.with_suffix(".tmp")
+                    tmp.write_text(result.resolved)
+                    tmp.replace(path)
+                    return result
+        sha = path.read_text()
+        try:
+            return ResolvedRevision(sha, initial=revision, repo_id=repo_id, repo_type=repo_type)
+        except TypeError:
+            # Older Hub versions do not track the repo on ResolvedRevision.
+            return ResolvedRevision(sha, initial=revision)
 
     def cached_resolve_revision(
         repo_id,
@@ -101,17 +132,7 @@ def cache_hub_revision_resolution():
                 token=token,
             )
 
-        key = (repo_id, repo_type, revision, token)
-        if key not in resolved_revisions:
-            resolved_revisions[key] = resolve_revision(
-                repo_id,
-                repo_type=repo_type,
-                revision=revision,
-                cache_dir=cache_dir,
-                local_files_only=False,
-                token=token,
-            )
-        return resolved_revisions[key]
+        return resolve_once(repo_id, repo_type, revision, token)
 
     file_io._hub_resolve_revision = cached_resolve_revision
     try:

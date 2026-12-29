@@ -18,6 +18,8 @@ from transformers import PreTrainedTokenizerFast
 from sentence_transformers import SentenceTransformer
 from sentence_transformers.sentence_transformer.modules.static_embedding import StaticEmbedding
 
+pytestmark = pytest.mark.xdist_group("model2vec")
+
 
 def test_initialization_with_embedding_weights(tokenizer: Tokenizer, embedding_weights) -> None:
     model = StaticEmbedding(tokenizer, embedding_weights=embedding_weights)
