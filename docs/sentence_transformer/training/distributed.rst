@@ -55,6 +55,30 @@ In short, **DDP is generally recommended**. You can use DDP by running your norm
 
    An explicit ``device`` or ``pool`` keeps its usual behavior. Calls whose inputs or arguments cannot be serialized between processes run on process zero. Predictions are gathered through CPU memory, so the speedup depends on inference cost and communication overhead. This does not add evaluator support for FSDP or DeepSpeed.
 
+Mixing datasets with different numbers of inputs
+------------------------------------------------
+
+When using DDP with :class:`~sentence_transformers.sentence_transformer.losses.MultipleNegativesRankingLoss` or
+:class:`~sentence_transformers.sentence_transformer.losses.CachedMultipleNegativesRankingLoss` and
+``gather_across_devices=True``, all ranks must receive the same number of inputs per example at each step.
+For example, a batch of (anchor, positive) pairs on one rank and a batch of (anchor, positive, negative)
+triplets on another rank can cause training to hang because the ranks issue different numbers of gather operations.
+
+For mixed datasets, set ``accelerator_config={"split_batches": True}`` so that all ranks receive
+parts of the same batch. Set ``per_device_train_batch_size`` to the desired batch size per rank
+multiplied by the number of ranks. For example, use a batch size of 16 to give each of two ranks
+eight examples:
+
+.. code-block:: python
+
+   from sentence_transformers import SentenceTransformerTrainingArguments
+
+   args = SentenceTransformerTrainingArguments(
+       output_dir="output",
+       accelerator_config={"split_batches": True},
+       per_device_train_batch_size=16,
+   )
+
 Comparison
 ----------
 
