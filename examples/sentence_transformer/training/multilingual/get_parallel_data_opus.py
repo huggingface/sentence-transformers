@@ -18,7 +18,7 @@ For example:
 mkdir parallel-sentences
 opus_read -d JW300 -s en -t de --write parallel-sentences/JW300-en-de.tsv.gz -wm moses -dl opus -p raw
 
-This downloads the JW300 Corpus (http://opus.nlpl.eu/JW300.php) for English (en) and German (de) and write the output to
+This downloads the JW300 Corpus (also mirrored at https://huggingface.co/datasets/sentence-transformers/parallel-sentences-jw300) for English (en) and German (de) and write the output to
 parallel-sentences/JW300-en-de.tsv.gz
 
 
