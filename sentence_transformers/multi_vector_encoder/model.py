@@ -129,9 +129,18 @@ class MultiVectorEncoder(BaseModel):
         truncate_dim (int, optional): Maximum number of dimensions to keep per token vector. Must be positive.
             Truncated vectors are L2-normalized. A per-call value overrides this default. If None, uses
             the saved setting or the model's full embedding dimension.
+        query_length (int, optional): Per-task text max length applied when encoding queries. If provided,
+            overrides the backbone :class:`~sentence_transformers.base.modules.Transformer`'s
+            ``query_length`` after loading. Must be at least ``query_expansion["length"]`` when query
+            expansion is enabled. Defaults to None (keeps the loaded setting).
+        document_length (int, optional): Per-task text max length applied when encoding documents. If
+            provided, overrides the backbone :class:`~sentence_transformers.base.modules.Transformer`'s
+            ``document_length`` after loading. Defaults to None (keeps the loaded setting).
 
     Note:
-        Length / expansion / masking knobs (``query_length``, ``document_length``, ``query_expansion``,
+        ``query_length`` and ``document_length`` live on the backbone
+        :class:`~sentence_transformers.base.modules.Transformer` and are also proxied as properties on
+        :class:`MultiVectorEncoder`. Expansion and masking knobs (``query_expansion``,
         ``skiplist_words``, …) live on the underlying modules
         (:class:`~sentence_transformers.base.modules.Transformer` and
         :class:`~sentence_transformers.multi_vector_encoder.modules.MultiVectorMask`). Saved checkpoints
@@ -203,6 +212,8 @@ class MultiVectorEncoder(BaseModel):
         similarity_fn_name: str | SimilarityFunction | None = None,
         token_pooling: BaseTokenPooling | None = None,
         truncate_dim: int | None = None,
+        query_length: int | None = None,
+        document_length: int | None = None,
     ) -> None:
         if isinstance(model_name_or_path, Path):
             model_name_or_path = str(model_name_or_path)
@@ -247,6 +258,10 @@ class MultiVectorEncoder(BaseModel):
         )
         self.model_card_data: MultiVectorEncoderModelCardData
         self.kernel_config = deepcopy(kernel_config)
+        if query_length is not None:
+            self.query_length = query_length
+        if document_length is not None:
+            self.document_length = document_length
 
         for module in [*self.modules(), self.token_pooling]:
             if isinstance(module, HierarchicalTokenPooling):
@@ -1694,6 +1709,45 @@ class MultiVectorEncoder(BaseModel):
     @truncate_dim.setter
     def truncate_dim(self, value: int | None) -> None:
         self._truncate_dim = _validate_truncate_dim(value)
+
+    def _get_transformer(self) -> Transformer | None:
+        return next((module for module in self._modules.values() if isinstance(module, Transformer)), None)
+
+    @property
+    def query_length(self) -> int | None:
+        """Per-task text max length for queries, proxied to the backbone :class:`Transformer`."""
+        transformer = self._get_transformer()
+        return getattr(transformer, "query_length", None)
+
+    @query_length.setter
+    def query_length(self, value: int | None) -> None:
+        transformer = self._get_transformer()
+        if transformer is None:
+            raise AttributeError(f"Cannot set 'query_length' on {type(self).__name__}: no Transformer module found.")
+        expansion = transformer.query_expansion
+        if expansion is not None and value is not None and value < expansion["length"]:
+            raise ValueError(
+                f"query_length={value} is smaller than query_expansion['length']={expansion['length']}. "
+                "The expansion length is the query width floor, so a smaller query_length cap is "
+                "contradictory. Drop query_length, raise it to at least the expansion length, or lower "
+                "the expansion length."
+            )
+        transformer.query_length = value
+
+    @property
+    def document_length(self) -> int | None:
+        """Per-task text max length for documents, proxied to the backbone :class:`Transformer`."""
+        transformer = self._get_transformer()
+        return getattr(transformer, "document_length", None)
+
+    @document_length.setter
+    def document_length(self, value: int | None) -> None:
+        transformer = self._get_transformer()
+        if transformer is None:
+            raise AttributeError(
+                f"Cannot set 'document_length' on {type(self).__name__}: no Transformer module found."
+            )
+        transformer.document_length = value
 
     def get_embedding_dimension(self) -> int | None:
         """The dimensionality of each token vector returned by :meth:`encode`."""
