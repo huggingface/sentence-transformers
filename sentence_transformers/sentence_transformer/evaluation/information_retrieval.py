@@ -28,6 +28,9 @@ class InformationRetrievalEvaluator(BaseEvaluator):
     Given a set of queries and a large corpus set. It will retrieve for each query the top-k most similar document. It measures
     Mean Reciprocal Rank (MRR), Recall@k, and Normalized Discounted Cumulative Gain (NDCG)
 
+    The primary metric is NDCG at the largest requested cutoff. Provide at least one cutoff in
+    ``ndcg_at_k``. To skip any other metric, pass an empty list for its cutoffs.
+
     Args:
         queries (Dict[str, SingleInput]): A dictionary mapping query IDs to queries.
         corpus (Dict[str, SingleInput]): A dictionary mapping document IDs to documents.
@@ -309,13 +312,9 @@ class InformationRetrievalEvaluator(BaseEvaluator):
         if corpus_model is None:
             corpus_model = model
 
-        max_k = max(
-            max(self.mrr_at_k),
-            max(self.ndcg_at_k),
-            max(self.accuracy_at_k),
-            max(self.precision_recall_at_k),
-            max(self.map_at_k),
-        )
+        if not self.ndcg_at_k:
+            raise ValueError("ndcg_at_k must contain at least one cutoff for the primary metric.")
+        max_k = max(self.mrr_at_k + self.ndcg_at_k + self.accuracy_at_k + self.precision_recall_at_k + self.map_at_k)
 
         # Compute embedding for the queries
         query_embeddings = self.embed_inputs(
