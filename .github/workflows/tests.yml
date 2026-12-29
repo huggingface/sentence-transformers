@@ -34,10 +34,13 @@ jobs:
             tests: tests/base tests/sparse_encoder
           - os: macos-15
             suite: sentence_transformer
-            tests: tests/sentence_transformer
+            tests: tests/sentence_transformer --ignore=tests/sentence_transformer/losses
+          - os: macos-15
+            suite: cross_encoder and sentence_transformer losses
+            tests: tests/cross_encoder tests/sentence_transformer/losses
           - os: macos-15
             suite: other
-            tests: tests/ --ignore=tests/base --ignore=tests/sparse_encoder --ignore=tests/sentence_transformer
+            tests: tests/ --ignore=tests/base --ignore=tests/sparse_encoder --ignore=tests/sentence_transformer --ignore=tests/cross_encoder
       fail-fast: false
     runs-on: ${{ matrix.target.os }}
     steps:
