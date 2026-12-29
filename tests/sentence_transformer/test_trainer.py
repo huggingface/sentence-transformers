@@ -98,6 +98,8 @@ def _train_triplet_ddp(rank, init_method, output_dir, loss_class, model):
         trainer.train()
         assert not torch.equal(initial_weights, next(model.parameters()))
     finally:
+        # Release the callback's references to the DDP model before Gloo shuts down.
+        trainer = loss = None
         dist.destroy_process_group()
 
 
