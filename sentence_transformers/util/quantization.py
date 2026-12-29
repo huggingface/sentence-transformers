@@ -430,6 +430,8 @@ def _get_quantization_ranges(
             count = sum(map(len, embeddings))
         else:
             count = 1 if embeddings.ndim == 1 else len(embeddings)
+        if count == 0:
+            raise ValueError(f"Cannot compute {precision} quantization ranges from empty embeddings.")
         if count == 1:
             raise ValueError(
                 f"Cannot compute {precision} quantization ranges from a single embedding. "
