@@ -14,6 +14,8 @@ from sentence_transformers.sentence_transformer.modules import Pooling, WordEmbe
 from sentence_transformers.sentence_transformer.modules.tokenizer import WhitespaceTokenizer
 from sentence_transformers.util.distributed import distributed_evaluation
 
+pytestmark = pytest.mark.xdist_group("distributed_evaluation")
+
 
 class RecordingWordEmbeddings(WordEmbeddings):
     def __init__(self):
