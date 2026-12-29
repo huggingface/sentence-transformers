@@ -173,25 +173,18 @@ def test_cached_ce_mnrl_prompt_reaches_the_backward_pass(reranker_bert_tiny_mode
     model.model.train()
 
     loss_fn = CachedMultipleNegativesRankingLoss(model, mini_batch_size=2)
-    forward_logits: list[torch.Tensor] = []
-    backward_logits: list[torch.Tensor] = []
-    sink = forward_logits
-    predict_minibatch = loss_fn.predict_minibatch
-
-    def spy(**kwargs):
-        logits, random_state = predict_minibatch(**kwargs)
-        sink.append(logits.detach().clone())
-        return logits, random_state
-
-    loss_fn.predict_minibatch = spy
+    forward_ids: list[torch.Tensor] = []
+    backward_ids: list[torch.Tensor] = []
+    sink = forward_ids
 
     torch.manual_seed(12)
-    loss = loss_fn([QUERIES, ANSWERS], None, prompt="Rerank this passage: ")
-    sink = backward_logits
-    loss.backward()
+    with model.register_forward_pre_hook(lambda _, args: sink.append(args[0]["input_ids"].clone())):
+        loss = loss_fn([QUERIES, ANSWERS], None, prompt="Rerank this passage: ")
+        sink = backward_ids
+        loss.backward()
 
-    assert len(forward_logits) == len(backward_logits) > 0
-    for index, (forward, backward) in enumerate(zip(forward_logits, backward_logits)):
+    assert len(forward_ids) == len(backward_ids) > 0
+    for index, (forward, backward) in enumerate(zip(forward_ids, backward_ids)):
         assert torch.equal(forward, backward), f"mini-batch {index} was re-predicted with different inputs"
     assert any(param.grad is not None and param.grad.abs().sum() > 0 for param in model.model.parameters())
 

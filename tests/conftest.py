@@ -16,6 +16,7 @@ import torch
 from filelock import FileLock
 from huggingface_hub import snapshot_download
 from huggingface_hub.utils import validate_repo_id
+from packaging.version import Version
 from tokenizers import Tokenizer
 from transformers import PreTrainedTokenizerFast
 
@@ -268,6 +269,9 @@ def splade_bert_tiny_model(_splade_bert_tiny_model: SparseEncoder) -> SparseEnco
 def _mve_bert_tiny_model() -> MultiVectorEncoder:
     model_id = "multi-vector-encoder-testing/bert-tiny-multi-vector"
     model = MultiVectorEncoder(model_id)
+    if model.device.type == "mps" and Version(torch.__version__) < Version("2.15"):
+        # Older MPS SDPA kernels do not support attention dropout.
+        model.transformers_model.set_attn_implementation("eager")
     model.model_card_data.generate_widget_examples = False  # Disable widget examples generation for testing
     return model
 
