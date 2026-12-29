@@ -34,16 +34,6 @@ if is_datasets_available():
     from datasets import DatasetDict, load_dataset
 
 
-@pytest.fixture(scope="session", autouse=os.environ.get("RUNNER_OS") == "macOS")
-def macos_ci_device():
-    # Keep general tests on CPU while allowing tests that explicitly request MPS.
-    with pytest.MonkeyPatch.context() as monkeypatch:
-        monkeypatch.setattr("sentence_transformers.base.model.get_device_name", lambda: "cpu")
-        monkeypatch.setenv("ACCELERATE_USE_CPU", "true")
-        monkeypatch.setattr("transformers.training_args.is_torch_mps_available", lambda: False)
-        yield
-
-
 def _clear_warning_once_cache() -> None:
     # Nothing to clear when warning_once is not the lru_cache-wrapped transformers version, as then
     # it does not suppress repeats in the first place.
