@@ -68,14 +68,12 @@ class SparseStaticEmbedding(InputModule):
         sentence_embedding = features.get("sentence_embedding", None)
         batch_size = input_ids.shape[0]
 
-        # Create binary mask where 1 indicates token presence, shape: (batch_size, num_dimensions)
-        token_presence = torch.zeros(batch_size, self.num_dimensions, device=input_ids.device, dtype=torch.int64)
-
-        # Only consider tokens where attention_mask is 1 by using the attention_mask as scatter values
-        token_presence.scatter_(1, input_ids, attention_mask)
-
-        # Multiply by weights to get final embeddings
-        embeddings = token_presence * self.weight
+        # Merged training columns can pad with a real token ID. Send padding to a spare column
+        # so it cannot overwrite an unmasked occurrence of the same token.
+        token_ids = input_ids.masked_fill(attention_mask == 0, self.num_dimensions)
+        token_presence = torch.zeros(batch_size, self.num_dimensions + 1, device=input_ids.device, dtype=torch.bool)
+        token_presence.scatter_(1, token_ids, True)
+        embeddings = token_presence[:, :-1] * self.weight
 
         # If we already have a sentence embedding, we can multiply it with the calculated embeddings
         if sentence_embedding is not None:
