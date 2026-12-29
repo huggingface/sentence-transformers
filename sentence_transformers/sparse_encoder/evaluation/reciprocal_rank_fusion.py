@@ -15,6 +15,10 @@ from sentence_transformers.util.metrics import _binary_ndcg, _reciprocal_rank
 logger = logging.getLogger(__name__)
 
 
+def _positive_set(positive: str | list[str]) -> set[str]:
+    return {positive} if isinstance(positive, str) else set(positive)
+
+
 class ReciprocalRankFusionEvaluator(BaseEvaluator):
     """
     Evaluates dense and sparse rankings and their Reciprocal Rank Fusion (RRF) using MRR@k, NDCG@k, Recall@k, and MAP.
@@ -32,6 +36,8 @@ class ReciprocalRankFusionEvaluator(BaseEvaluator):
             - 'positive': A list of relevant documents
             - 'documents': A ranked list of retrieved documents
         sparse_samples (list): A list of dictionaries for sparse retriever results with the same format
+            as ``dense_samples``. If provided, the positive documents must match those of the corresponding
+            dense sample, regardless of order.
         at_k (int): Only consider the top k documents for MRR, NDCG, and Recall. MAP uses the full retrieved
             ranking. Defaults to 10.
         rrf_k (int): Constant in the RRF formula. Defaults to 60.
@@ -72,7 +78,7 @@ class ReciprocalRankFusionEvaluator(BaseEvaluator):
                 f"Dense samples ({len(dense_samples)}) and sparse samples ({len(sparse_samples)}) must have the same length"
             )
 
-        # Validate that both lists have query_id field
+        # Both rankings are scored against the same relevance judgments.
         for i, (dense_sample, sparse_sample) in enumerate(zip(dense_samples, sparse_samples)):
             if "query_id" not in dense_sample or "query_id" not in sparse_sample:
                 raise ValueError(f"Sample at index {i} missing 'query_id' field")
@@ -81,6 +87,10 @@ class ReciprocalRankFusionEvaluator(BaseEvaluator):
                 raise ValueError(
                     f"Query ID mismatch at index {i}: {dense_sample['query_id']} != {sparse_sample['query_id']}"
                 )
+
+            labels = sparse_sample.get("positive")
+            if labels is not None and _positive_set(dense_sample["positive"]) != _positive_set(labels):
+                raise ValueError(f"Positive documents differ for query ID {dense_sample['query_id']}")
 
         self.at_k = at_k
         self.rrf_k = rrf_k

@@ -21,6 +21,29 @@ def _make_samples():
     return dense_samples, sparse_samples
 
 
+def test_mismatched_positives_raise():
+    dense, sparse = _make_samples()
+    sparse[1]["positive"] = ["e2"]
+    with pytest.raises(ValueError, match="Positive documents differ for query ID q2"):
+        ReciprocalRankFusionEvaluator(dense, sparse)
+
+
+def test_equivalent_positives_are_accepted():
+    dense, sparse = _make_samples()
+    dense[0]["positive"] = ["d1", "d2"]
+    sparse[0]["positive"] = ["d2", "d1"]
+    sparse[1]["positive"] = "e1"
+    scores = ReciprocalRankFusionEvaluator(dense, sparse, at_k=1)()
+    assert scores["sparse_recall@1"] == pytest.approx(0.75)
+
+
+def test_missing_sparse_positives_use_dense_labels():
+    dense, sparse = _make_samples()
+    del sparse[1]["positive"]
+    scores = ReciprocalRankFusionEvaluator(dense, sparse, at_k=1)()
+    assert scores["sparse_recall@1"] == pytest.approx(0.5)
+
+
 def test_primary_metric_is_prefixed_and_present_with_name():
     """With a name, the returned metric keys are prefixed with it, so
     primary_metric must be updated to the prefixed key; otherwise the documented
