@@ -495,6 +495,41 @@ def test_semantic_search_faiss_rescores_non_byte_aligned_embeddings() -> None:
 
 
 @skip_without_usearch
+def test_semantic_search_usearch_int8_shortlist() -> None:
+    """The int8 search must account for the corpus scales before it drops candidates."""
+    ranges = np.array([[-128, -512], [127, 508]], dtype=np.float32)
+    corpus = np.array([[9, 0], [8, 0], [0, 12], [-9, 0], [-8, 0], [0, -12]], dtype=np.float32)
+    queries = np.array([[1, 1], [-2, -2], [0, 0]], dtype=np.float32)
+    codes = quantize_embeddings(corpus, precision="int8", ranges=ranges)
+
+    # The second dimension has a step of 4, so 12 is stored as 3. Scoring raw codes
+    # loses the best document before the default two candidates are rescored.
+    results, _, index = semantic_search_usearch(
+        queries, corpus_embeddings=codes, corpus_precision="int8", ranges=ranges, top_k=1, output_index=True
+    )
+    assert results[0] == [{"corpus_id": 2, "score": 12.0}]
+    assert results[1] == [{"corpus_id": 5, "score": 24.0}]
+    assert results[2][0]["score"] == 0.0
+
+    reused, _ = semantic_search_usearch(
+        queries[:1], corpus_index=index, corpus_precision="int8", calibration_embeddings=ranges, top_k=1
+    )
+    assert reused == results[:1]
+
+
+@skip_without_usearch
+def test_semantic_search_usearch_int8_constant_feature() -> None:
+    # A term absent from the entire corpus must not drown out the varying feature.
+    corpus = np.array([[0, 0], [0.25, 0], [0.5, 0], [0.75, 0]], dtype=np.float32)
+    queries = np.array([[1, 1], [-1, 1]], dtype=np.float32)
+    codes = quantize_embeddings(corpus, "int8", calibration_embeddings=corpus)
+    results, _ = semantic_search_usearch(
+        queries, corpus_embeddings=codes, corpus_precision="int8", calibration_embeddings=corpus, top_k=1
+    )
+    assert [hits[0]["corpus_id"] for hits in results] == [3, 0]
+
+
+@skip_without_usearch
 def test_semantic_search_usearch_signed_binary_rescoring_preserves_ranking() -> None:
     """The -128 offset on ``binary`` corpus bytes must be undone, or the ranking can flip."""
     query = np.array([[10.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0]], dtype=np.float32)
