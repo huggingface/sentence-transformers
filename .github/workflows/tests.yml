@@ -22,13 +22,27 @@ jobs:
   test_sampling:
     permissions:
       contents: read
-    name: Run unit tests
+    name: Run unit tests (${{ matrix.python-version }}, ${{ matrix.target.os }})${{ matrix.target.suite && format(' / {0}', matrix.target.suite) || '' }}
     strategy:
       matrix:
         python-version: ["3.10", "3.11", "3.12", "3.13", "3.14"]
-        os: [ubuntu-latest, windows-latest]
+        target:
+          - os: ubuntu-latest
+          - os: windows-latest
+          - os: macos-15
+            suite: base and sparse_encoder
+            tests: tests/base tests/sparse_encoder
+          - os: macos-15
+            suite: sentence_transformer
+            tests: tests/sentence_transformer --ignore=tests/sentence_transformer/losses
+          - os: macos-15
+            suite: cross_encoder and sentence_transformer losses
+            tests: tests/cross_encoder tests/sentence_transformer/losses
+          - os: macos-15
+            suite: other
+            tests: tests/ --ignore=tests/base --ignore=tests/sparse_encoder --ignore=tests/sentence_transformer --ignore=tests/cross_encoder
       fail-fast: false
-    runs-on: ${{ matrix.os }}
+    runs-on: ${{ matrix.target.os }}
     steps:
       - name: Checkout code
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
@@ -65,8 +79,11 @@ jobs:
         env:
           OMP_NUM_THREADS: 1
           MKL_NUM_THREADS: 1
-        run: python -m pytest -n 4 --dist=loadgroup --durations 20 -v tests/
+          # Avoid slow hostname resolution when Gloo starts on macOS.
+          GLOO_SOCKET_IFNAME: ${{ runner.os == 'macOS' && 'lo0' || '' }}
+        # macOS runners have 7 GB of RAM, and distributed tests spawn additional processes.
+        run: python -m pytest -n ${{ runner.os == 'macOS' && 2 || 4 }} --dist=loadgroup --durations 20 -v ${{ matrix.target.tests || 'tests/' }}
 
       - name: Check disk space
-        if: always() && runner.os == 'Linux'
+        if: always() && runner.os != 'Windows'
         run: df -h /

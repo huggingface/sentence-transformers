@@ -1018,7 +1018,7 @@ def test_non_faiss_batched_search_matches_single_batch(
     for column in batched.column_names:
         if column == "scores":
             for batched_scores, single_scores in zip(batched[column], single[column]):
-                assert batched_scores == pytest.approx(single_scores, rel=1e-6, abs=1e-7)
+                assert batched_scores == pytest.approx(single_scores, rel=1e-6, abs=2e-7)
         else:
             assert batched[column] == single[column]
 

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import sys
 import warnings
 
 import numpy as np
@@ -168,12 +169,15 @@ def test_hf_tokenizer_preprocess_returns_token_id_lists(stsb_bert_tiny_model: Se
     "encoder", [lambda: LSTM(2, 2), lambda: CNN(2, out_channels=2, kernel_sizes=[1, 3])], ids=["lstm", "cnn"]
 )
 @pytest.mark.parametrize("batch_size", [1, 2])
-def test_word_embeddings_encode_empty_tokens_batch_invariance(encoder, batch_size):
+def test_word_embeddings_encode_empty_tokens_batch_invariance(encoder, batch_size, monkeypatch):
     words = WordEmbeddings(
         tokenizer=WhitespaceTokenizer(vocab=["PADDING_TOKEN", "hello", "world"]),
         embedding_weights=torch.tensor([[0.0, 0.0], [1.0, 0.0], [0.0, 1.0]]),
     )
     encoder = encoder()
+    if sys.platform == "darwin" and isinstance(encoder, LSTM) and batch_size == 1:
+        # https://github.com/pytorch/pytorch/issues/210121
+        monkeypatch.setattr(torch.backends.mkldnn, "enabled", False)
     model = SentenceTransformer(modules=[words, encoder, Pooling(encoder.get_embedding_dimension())], device="cpu")
     texts = ["hello world", "", "unknownword", "the"]
     expected = model.encode(texts, batch_size=len(texts), convert_to_tensor=True)
