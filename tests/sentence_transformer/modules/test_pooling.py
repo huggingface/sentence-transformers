@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import warnings
+from copy import deepcopy
 from pathlib import Path
 from typing import Any, cast
 
@@ -96,6 +97,44 @@ def test_pooling_prompt_exclusion_is_idempotent(stsb_bert_tiny_model: SentenceTr
 
     assert torch.equal(features["attention_mask"], first_mask)
     assert torch.allclose(first, second, atol=1e-6)
+
+
+def test_pooling_prompt_exclusion_refreshes_after_max_seq_length_change(
+    stsb_bert_tiny_model: SentenceTransformer,
+) -> None:
+    """``prompt_length`` is cached from the tokenizer's truncation length. Lowering
+    ``max_seq_length`` after a prompted encode must remeasure the prompt: a stale length can
+    cover the whole truncated sequence, so ``include_prompt=False`` mean pooling returns zeros."""
+    model = stsb_bert_tiny_model
+    model.set_pooling_include_prompt(False)
+    prompt = "Represent the Wikipedia document for retrieval: "
+    documents = [
+        "The cat sat on the mat.",
+        "A recipe for tomato soup.",
+    ]
+
+    warmed = model.encode(documents, prompt=prompt, convert_to_tensor=True, show_progress_bar=False)
+    cached_prompt_length = model.preprocess(documents[:1], prompt=prompt)["prompt_length"]
+    assert cached_prompt_length > 2
+    assert torch.isfinite(warmed).all()
+    assert torch.all(warmed.norm(dim=1) > 0)
+
+    shortened_max_length = cached_prompt_length - 2
+    model.max_seq_length = shortened_max_length
+    features = model.preprocess(documents[:1], prompt=prompt)
+    attended = int(features["attention_mask"].sum())
+    assert attended == shortened_max_length
+    assert features["prompt_length"] < attended
+
+    shortened = model.encode(documents, prompt=prompt, convert_to_tensor=True, show_progress_bar=False)
+    assert torch.isfinite(shortened).all()
+    assert torch.all(shortened.norm(dim=1) > 0)
+
+    fresh = deepcopy(stsb_bert_tiny_model)
+    fresh.set_pooling_include_prompt(False)
+    fresh.max_seq_length = shortened_max_length
+    expected = fresh.encode(documents, prompt=prompt, convert_to_tensor=True, show_progress_bar=False)
+    torch.testing.assert_close(shortened, expected)
 
 
 @pytest.mark.parametrize("pooling_mode", Pooling.POOLING_MODES)

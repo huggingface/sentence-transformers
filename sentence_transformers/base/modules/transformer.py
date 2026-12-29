@@ -2129,7 +2129,10 @@ class Transformer(InputModule):
         # the lone prompt to the expansion length and report that width instead of the prompt's own size.
         # Task is also excluded from the cache key so the same prompt is measured once across tasks.
         kwargs = {key: value for key, value in kwargs.items() if key != "task"}
-        cache_key = (prompt, *sorted(kwargs.items()))
+        # Truncation follows the tokenizer max length, which callers can change after the first
+        # measurement (for example via ``model.max_seq_length = ...``). Keep that length in the key
+        # so a later encode does not reuse a prompt measured under a different limit.
+        cache_key = (prompt, self.max_seq_length, *sorted(kwargs.items()))
         if cache_key in self._prompt_length_mapping:
             return self._prompt_length_mapping[cache_key]
 

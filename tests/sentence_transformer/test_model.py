@@ -486,7 +486,8 @@ def test_prompt_length_calculation(
 
     # The task is not part of the cache key: prompts are measured under plain tokenization
     # (with the task kept, query expansion would pad the lone prompt to the expansion length).
-    assert model[0]._prompt_length_mapping == {("Prompt: ",): only_prompt_length}
+    # The tokenizer max length is part of the key so a later max_seq_length change remeasures.
+    assert model[0]._prompt_length_mapping == {("Prompt: ", model.max_seq_length): only_prompt_length}
 
 
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA must be available to test float16 support.")
