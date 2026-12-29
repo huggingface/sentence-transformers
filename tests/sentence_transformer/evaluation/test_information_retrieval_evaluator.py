@@ -246,6 +246,29 @@ def test_ndcg_with_different_numbers_of_relevant_documents(mock_model):
     assert scores["cosine_ndcg@2"] == pytest.approx((1 / math.log2(3) + 1) / 3)
 
 
+def test_metrics_reuse_hits_beyond_the_ndcg_cutoff(mock_model):
+    evaluator = InformationRetrievalEvaluator(
+        queries={"q1": "car", "q2": "car"},
+        corpus={key: "car" for key in "abcde"},
+        relevant_docs={"q1": {"b", "d"}, "q2": {"e"}},
+        accuracy_at_k=[1, 2],
+        precision_recall_at_k=[2, 4],
+        mrr_at_k=[2, 1],
+        ndcg_at_k=[1],
+        map_at_k=[4, 2],
+    )
+    scores = evaluator(mock_model)
+
+    # All scores tie, so the first query has hits at 2 and 4, the second none in the top four.
+    assert scores["cosine_accuracy@1"] == 0
+    assert scores["cosine_accuracy@2"] == 0.5
+    assert scores["cosine_precision@4"] == 0.25
+    assert scores["cosine_recall@2"] == 0.25
+    assert scores["cosine_mrr@2"] == 0.25
+    assert scores["cosine_map@2"] == 0.125
+    assert scores["cosine_map@4"] == 0.25
+
+
 def test_repeated_cutoffs_preserve_scores_and_headers(test_data, mock_model):
     baseline = InformationRetrievalEvaluator(*test_data, accuracy_at_k=[3, 1], mrr_at_k=[1])
     repeated = InformationRetrievalEvaluator(*test_data, accuracy_at_k=[3, 1, 3], mrr_at_k=[1, 1])

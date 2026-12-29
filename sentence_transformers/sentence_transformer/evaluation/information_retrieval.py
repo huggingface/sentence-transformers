@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+from bisect import bisect_right
 from collections.abc import Callable, Sequence
 from typing import TYPE_CHECKING
 
@@ -442,7 +443,6 @@ class InformationRetrievalEvaluator(BaseEvaluator):
         ndcg = {k: [] for k in self.ndcg_at_k}
         AveP_at_k = {k: [] for k in self.map_at_k}
 
-        max_ndcg_k = max(self.ndcg_at_k, default=0)
         ideal_dcg = {}
 
         # Compute scores on results
@@ -453,32 +453,25 @@ class InformationRetrievalEvaluator(BaseEvaluator):
             top_hits = sorted(queries_result_list[query_itr], key=lambda x: (-x["score"], x["corpus_id"]))
             query_relevant_docs = self.relevant_docs[query_id]
 
-            # Accuracy@k - We count the result correct, if at least one relevant doc is across the top-k documents
+            # All metrics use the same ranking. Keep the one-based ranks of relevant hits
+            # so we can reuse them at every cutoff, including cutoffs beyond NDCG@k.
+            predicted_relevance = [hit["corpus_id"] in query_relevant_docs for hit in top_hits]
+            relevant_ranks = [rank for rank, relevant in enumerate(predicted_relevance, start=1) if relevant]
+
             for k_val in self.accuracy_at_k:
-                for hit in top_hits[0:k_val]:
-                    if hit["corpus_id"] in query_relevant_docs:
-                        num_hits_at_k[k_val] += 1
-                        break
+                if relevant_ranks and relevant_ranks[0] <= k_val:
+                    num_hits_at_k[k_val] += 1
 
-            # Precision and Recall@k
             for k_val in self.precision_recall_at_k:
-                num_correct = 0
-                for hit in top_hits[0:k_val]:
-                    if hit["corpus_id"] in query_relevant_docs:
-                        num_correct += 1
-
+                num_correct = bisect_right(relevant_ranks, k_val)
                 precisions_at_k[k_val].append(num_correct / k_val)
                 recall_at_k[k_val].append(num_correct / len(query_relevant_docs))
 
-            # MRR@k
             for k_val in self.mrr_at_k:
-                for rank, hit in enumerate(top_hits[0:k_val]):
-                    if hit["corpus_id"] in query_relevant_docs:
-                        MRR[k_val] += 1.0 / (rank + 1)
-                        break
+                if relevant_ranks and relevant_ranks[0] <= k_val:
+                    MRR[k_val] += 1.0 / relevant_ranks[0]
 
             # NDCG@k
-            predicted_relevance = [hit["corpus_id"] in query_relevant_docs for hit in top_hits[:max_ndcg_k]]
             for k_val in self.ndcg_at_k:
                 num_ideal_hits = min(len(query_relevant_docs), k_val)
                 if num_ideal_hits not in ideal_dcg:
@@ -488,13 +481,11 @@ class InformationRetrievalEvaluator(BaseEvaluator):
 
             # MAP@k
             for k_val in self.map_at_k:
-                num_correct = 0
                 sum_precisions = 0
-
-                for rank, hit in enumerate(top_hits[0:k_val]):
-                    if hit["corpus_id"] in query_relevant_docs:
-                        num_correct += 1
-                        sum_precisions += num_correct / (rank + 1)
+                for num_correct, rank in enumerate(relevant_ranks, start=1):
+                    if rank > k_val:
+                        break
+                    sum_precisions += num_correct / rank
                 avg_precision = sum_precisions / min(k_val, len(query_relevant_docs))
                 AveP_at_k[k_val].append(avg_precision)
 
