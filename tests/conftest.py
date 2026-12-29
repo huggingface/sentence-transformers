@@ -14,6 +14,7 @@ import numpy as np
 import pytest
 import torch
 from filelock import FileLock
+from huggingface_hub import snapshot_download
 from huggingface_hub.utils import validate_repo_id
 from tokenizers import Tokenizer
 from transformers import PreTrainedTokenizerFast
@@ -163,7 +164,10 @@ def inference_device(request: pytest.FixtureRequest) -> str:
 @pytest.fixture(scope="session")
 def _stsb_bert_tiny_model() -> SentenceTransformer:
     model_id = "sentence-transformers-testing/stsb-bert-tiny-safetensors"
-    model = SentenceTransformer(model_id)
+    # DenoisingAutoEncoderLoss reloads the tokenizer and decoder from the encoder's path.
+    snapshot_path = snapshot_download(model_id, ignore_patterns="*.bin")
+    model = SentenceTransformer(snapshot_path)
+    model.model_card_data.set_base_model(model_id, revision=os.path.basename(snapshot_path))
     model.model_card_data.generate_widget_examples = False  # Disable widget examples generation for testing
     return model
 
