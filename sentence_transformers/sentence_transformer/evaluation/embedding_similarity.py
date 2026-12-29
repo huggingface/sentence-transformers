@@ -36,7 +36,7 @@ class EmbeddingSimilarityEvaluator(BaseEvaluator):
         batch_size (int, optional): The batch size for processing the sentences. Defaults to 16.
         main_similarity (Optional[Union[str, SimilarityFunction]], optional): The similarity function to use for the
             primary metric. Always evaluated when set, even if omitted from ``similarity_fn_names``. Defaults to None
-            (select the highest Spearman correlation among the evaluated similarities).
+            (select the highest defined Spearman correlation, or NaN if all are undefined).
         similarity_fn_names (List[str], optional): List of similarity function names to evaluate. If omitted or empty,
             use ``main_similarity`` when set, otherwise ``model.similarity_fn_name``. Defaults to None.
         name (str, optional): The name of the evaluator. Defaults to "".
@@ -206,8 +206,10 @@ class EmbeddingSimilarityEvaluator(BaseEvaluator):
             )
 
         if len(self.similarity_fn_names) > 1:
-            metrics["pearson_max"] = max(metrics[f"pearson_{fn_name}"] for fn_name in self.similarity_fn_names)
-            metrics["spearman_max"] = max(metrics[f"spearman_{fn_name}"] for fn_name in self.similarity_fn_names)
+            metrics["pearson_max"] = np.fmax.reduce([metrics[f"pearson_{name}"] for name in self.similarity_fn_names])
+            metrics["spearman_max"] = np.fmax.reduce(
+                [metrics[f"spearman_{name}"] for name in self.similarity_fn_names]
+            )
 
         if self.main_similarity:
             self.primary_metric = f"spearman_{self.main_similarity.value}"
