@@ -350,7 +350,7 @@ class BinaryClassificationEvaluator(BaseEvaluator):
         threshold = 0
         nextract = 0
         ncorrect = 0
-        total_num_duplicates = sum(labels)
+        total_num_duplicates = np.count_nonzero(labels == 1)
 
         for i, (score, label) in enumerate(rows):
             nextract += 1
