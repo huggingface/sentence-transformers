@@ -41,7 +41,8 @@ jobs:
       - name: Install uv
         uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951  # v10.4.2
         with:
-          enable-cache: ${{ runner.os == 'Windows' }}
+          # Keep source builds like kenlm on Linux. Restoring prebuilt wheels is faster on Windows.
+          prune-cache: ${{ runner.os == 'Linux' }}
           # Keep the environment on the same drive as the uv cache on Windows.
           activate-environment: true
 
