@@ -188,6 +188,10 @@ class MarginMSELoss(nn.Module):
 
         # Compute similarity scores for positive passage
         scores_pos = self.similarity_fct(embeddings_query, embeddings_pos)
+        target_dtype = (
+            torch.promote_types(scores_pos.dtype, torch.float32) if scores_pos.is_floating_point() else torch.float32
+        )
+        labels = labels.detach().to(target_dtype)
 
         if labels.shape == (batch_size, len(embeddings_negs) + 1):
             # If labels are given as a single score for positive and multiple negatives,
@@ -207,7 +211,6 @@ class MarginMSELoss(nn.Module):
             )
 
         # Handle both single and multiple negative cases
-        labels = labels.detach()
         if len(embeddings_negs) == 1:
             scores_neg = self.similarity_fct(embeddings_query, embeddings_negs[0])
             margin_pred = (scores_pos - scores_neg).unsqueeze(1)
