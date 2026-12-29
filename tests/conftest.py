@@ -156,7 +156,8 @@ def pytest_collection_modifyitems(items: list[pytest.Item]) -> None:
 def inference_device(request: pytest.FixtureRequest) -> str:
     """Run each dependent test once per listed device, skipping unavailable accelerators."""
     device = request.param
-    if device != "cpu" and not (hasattr(torch, device) and getattr(torch, device).is_available()):
+    backend = torch.backends.mps if device == "mps" else getattr(torch, device, None)
+    if device != "cpu" and (backend is None or not backend.is_available()):
         pytest.skip(f"{device} is not available")
     return device
 
@@ -269,7 +270,7 @@ def splade_bert_tiny_model(_splade_bert_tiny_model: SparseEncoder) -> SparseEnco
 def _mve_bert_tiny_model() -> MultiVectorEncoder:
     model_id = "multi-vector-encoder-testing/bert-tiny-multi-vector"
     model = MultiVectorEncoder(model_id)
-    if model.device.type == "mps" and Version(torch.__version__) < Version("2.15"):
+    if model.device.type == "mps" and Version(torch.__version__) < Version("2.16"):
         # Older MPS SDPA kernels do not support attention dropout.
         model.transformers_model.set_attn_implementation("eager")
     model.model_card_data.generate_widget_examples = False  # Disable widget examples generation for testing
