@@ -65,8 +65,9 @@ jobs:
         env:
           OMP_NUM_THREADS: 1
           MKL_NUM_THREADS: 1
-        run: python -m pytest -n 4 --dist=loadgroup --durations 20 -v tests/
+        # macOS runners have 7 GB of RAM, and distributed tests spawn additional processes.
+        run: python -m pytest -n ${{ runner.os == 'macOS' && 2 || 4 }} --dist=loadgroup --durations 20 -v tests/
 
       - name: Check disk space
-        if: always() && runner.os == 'Linux'
+        if: always() && runner.os != 'Windows'
         run: df -h /
