@@ -104,7 +104,11 @@ class MultiVectorRerankingEvaluator(RerankingEvaluator):
                 return model.similarity(queries, document_embeddings)
 
             self.similarity_fct = one_to_many
-        return super().evaluate(model, *args, **kwargs)
+        try:
+            return super().evaluate(model, *args, **kwargs)
+        finally:
+            # The local scorer captures the model and cannot be pickled between evaluations.
+            self.similarity_fct = self._user_similarity_fct
 
     def embed_inputs(
         self,

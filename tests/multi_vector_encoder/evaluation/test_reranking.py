@@ -1,5 +1,9 @@
 from __future__ import annotations
 
+import pickle
+
+import pytest
+
 from sentence_transformers import MultiVectorEncoder
 from sentence_transformers.multi_vector_encoder.evaluation import (
     MultiVectorRerankingEvaluator,
@@ -22,6 +26,19 @@ def test_reranking_evaluator(mve_bert_tiny_model: MultiVectorEncoder) -> None:
     results = evaluator(model)
     assert "rerank_smoke_ndcg@10" in results
     assert evaluator.primary_metric == "rerank_smoke_ndcg@10"
+
+
+@pytest.mark.parametrize("batched", [True, False])
+def test_reranking_evaluator_is_picklable_after_scoring(
+    mve_bert_tiny_model: MultiVectorEncoder, batched: bool
+) -> None:
+    evaluator = MultiVectorRerankingEvaluator(
+        samples=[{"query": "France", "positive": ["Paris"], "negative": ["Berlin"]}],
+        use_batched_encoding=batched,
+    )
+    metrics = evaluator(mve_bert_tiny_model)
+    restored = pickle.loads(pickle.dumps(evaluator))
+    assert restored(mve_bert_tiny_model) == metrics
 
 
 def test_reranking_evaluator_token_pooling_and_truncate_dim(mve_bert_tiny_model: MultiVectorEncoder) -> None:
