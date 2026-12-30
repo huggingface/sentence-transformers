@@ -6,7 +6,6 @@ import logging
 import pickle
 import re
 import sys
-import tempfile
 from collections.abc import Callable
 from copy import deepcopy
 from pathlib import Path
@@ -17,7 +16,7 @@ import pytest
 import torch
 import torch.nn.functional as F
 from huggingface_hub import CommitInfo, HfApi, RepoUrl
-from packaging.version import Version, parse
+from packaging.version import Version
 from PIL import Image
 from pytest import FixtureRequest
 from tokenizers import Tokenizer
@@ -33,7 +32,6 @@ from transformers import (
     LlamaForCausalLM,
     PreTrainedTokenizerFast,
 )
-from transformers import __version__ as transformers_version
 
 from sentence_transformers import CrossEncoder
 from sentence_transformers.base.modules import Dense
@@ -417,24 +415,10 @@ def test_predict_output_types(
         assert isinstance(embeddings, list)
 
 
-@pytest.mark.parametrize("safe_serialization", [True, False, None])
-def test_safe_serialization(reranker_bert_tiny_model: CrossEncoder, safe_serialization: bool) -> None:
-    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as cache_folder:
-        model = reranker_bert_tiny_model
-        if safe_serialization:
-            model.save_pretrained(cache_folder, safe_serialization=safe_serialization)
-            model_files = list(Path(cache_folder).glob("**/model.safetensors"))
-            assert 1 == len(model_files)
-        elif safe_serialization is None:
-            model.save_pretrained(cache_folder)
-            model_files = list(Path(cache_folder).glob("**/model.safetensors"))
-            assert 1 == len(model_files)
-        else:
-            # For transformers v5.0, safe_serialization is quietly ignored
-            if parse(transformers_version) < Version("5.0.0dev0"):
-                model.save_pretrained(cache_folder, safe_serialization=safe_serialization)
-                model_files = list(Path(cache_folder).glob("**/pytorch_model.bin"))
-                assert 1 == len(model_files)
+@pytest.mark.parametrize("kwargs", [{}, {"safe_serialization": True}, {"safe_serialization": False}])
+def test_safe_serialization(reranker_bert_tiny_model: CrossEncoder, tmp_path: Path, kwargs: dict) -> None:
+    reranker_bert_tiny_model.save_pretrained(str(tmp_path), **kwargs)
+    assert len(list(tmp_path.rglob("model.safetensors"))) == 1
 
 
 def test_bfloat16() -> None:

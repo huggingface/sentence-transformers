@@ -9,20 +9,17 @@ from typing import Any
 import numpy as np
 import pytest
 import torch
-from packaging.version import Version
 from safetensors.torch import save_file
 from tokenizers import Tokenizer
 from tokenizers.models import WordLevel
 from tokenizers.pre_tokenizers import Whitespace
 from transformers import PreTrainedTokenizerFast
-from transformers import __version__ as transformers_version
 
 from sentence_transformers import SentenceTransformer
 from sentence_transformers.sentence_transformer.modules.static_embedding import StaticEmbedding
 
-skip_if_transformers_5_or_higher = pytest.mark.skipif(
-    Version(transformers_version) >= Version("5.0.0rc0"), reason="Transformers version is v5.0.0rc0 or higher."
-)
+# xdist schedules larger groups early, before other tests can exhaust the Hub rate limit.
+pytestmark = pytest.mark.xdist_group("model2vec")
 
 
 def test_initialization_with_embedding_weights(tokenizer: Tokenizer, embedding_weights) -> None:
@@ -72,9 +69,8 @@ def test_save_and_load(tmp_path: Path, static_embedding: StaticEmbedding) -> Non
     assert loaded_model.embedding.weight.shape == static_embedding.embedding.weight.shape
 
 
-@skip_if_transformers_5_or_higher()  # Model2vec distillation is not yet compatible with transformers v5+
 def test_from_distillation() -> None:
-    pytest.importorskip("model2vec", exc_type=ImportError)
+    pytest.importorskip("model2vec.distill", exc_type=ImportError)
     model = StaticEmbedding.from_distillation("sentence-transformers-testing/stsb-bert-tiny-safetensors", pca_dims=32)
     # The shape has been 29528 for <0.5.0, 29525 for 0.5.0, and 29524 for >=0.6.0, so let's make a safer test
     # that checks the first dimension is close to 29525 and the second dimension is 32.

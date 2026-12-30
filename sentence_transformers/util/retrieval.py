@@ -10,7 +10,7 @@ from typing import TYPE_CHECKING
 import numpy as np
 import torch
 from torch import Tensor
-from tqdm.autonotebook import tqdm
+from tqdm.autonotebook import trange
 
 from .similarity import cos_sim, dot_score
 from .tensor import _convert_to_batch_tensor, _convert_to_tensor, normalize_embeddings
@@ -42,7 +42,7 @@ def paraphrase_mining(
     Args:
         model (SentenceTransformer): SentenceTransformer model for embedding computation
         sentences (List[str]): A list of strings (texts or sentences)
-        show_progress_bar (bool, optional): Plotting of a progress bar. Defaults to False.
+        show_progress_bar (bool, optional): Show progress during encoding and pairwise comparison. Defaults to False.
         batch_size (int, optional): Number of texts that are encoded simultaneously by the model. Defaults to 32.
         query_chunk_size (int, optional): Search for most similar pairs for #query_chunk_size at the same time. Decrease, to lower memory footprint (increases run-time). Defaults to 5000.
         corpus_chunk_size (int, optional): Compare a sentence simultaneously against #corpus_chunk_size other sentences. Decrease, to lower memory footprint (increases run-time). Defaults to 100000.
@@ -85,6 +85,7 @@ def paraphrase_mining(
         max_pairs=max_pairs,
         top_k=top_k,
         score_function=score_function,
+        show_progress_bar=show_progress_bar,
     )
 
 
@@ -95,6 +96,7 @@ def paraphrase_mining_embeddings(
     max_pairs: int = 500000,
     top_k: int = 100,
     score_function: Callable[[Tensor, Tensor], Tensor] = cos_sim,
+    show_progress_bar: bool = False,
 ) -> list[list[float | int]]:
     """
     Given a list of sentences / texts, this function performs paraphrase mining. It compares all sentences against all
@@ -108,6 +110,7 @@ def paraphrase_mining_embeddings(
         top_k (int): For each sentence, we retrieve up to top_k other sentences
         score_function (Callable[[Tensor, Tensor], Tensor]): Function for computing scores. Assumed to be symmetric,
             since only one direction's score is kept for each pair. By default, cosine similarity.
+        show_progress_bar (bool, optional): Show progress over query chunks. Defaults to False.
 
     Returns:
         List[List[Union[float, int]]]: Returns a list of triplets with the format [score, id1, id2]
@@ -118,7 +121,9 @@ def paraphrase_mining_embeddings(
     queued_pairs = set()  # The (i, j) of every pair currently in `pairs`
     min_score = float("-inf")
 
-    for query_start_idx in range(0, len(embeddings), query_chunk_size):
+    for query_start_idx in trange(
+        0, len(embeddings), query_chunk_size, desc="Mining paraphrases", disable=not show_progress_bar
+    ):
         query_embeddings = embeddings[query_start_idx : query_start_idx + query_chunk_size]
 
         # Keep each query's top_k across all corpus chunks, so the candidates don't depend on corpus_chunk_size
@@ -307,9 +312,7 @@ def community_detection(
 
     extracted_communities = []
 
-    for start_idx in tqdm(
-        range(0, len(embeddings), batch_size), desc="Finding clusters", disable=not show_progress_bar
-    ):
+    for start_idx in trange(0, len(embeddings), batch_size, desc="Finding clusters", disable=not show_progress_bar):
         # Compute cosine similarity scores
         cos_scores = embeddings[start_idx : start_idx + batch_size] @ embeddings.T
 
