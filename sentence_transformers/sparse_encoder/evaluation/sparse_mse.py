@@ -1,8 +1,9 @@
 from __future__ import annotations
 
 import logging
-from collections import defaultdict
 from typing import TYPE_CHECKING, Any
+
+import torch
 
 from sentence_transformers.sentence_transformer.evaluation import MSEEvaluator
 
@@ -19,7 +20,7 @@ class SparseMSEEvaluator(MSEEvaluator):
     """
     This evaluator extends :class:`~sentence_transformers.sentence_transformer.evaluation.MSEEvaluator` but is specifically designed for sparse encoder models.
 
-    Note that this evaluator doesn't take benefit of the sparse tensor torch representation yet, so memory issues may occur.
+    Teacher and student embeddings are stored as sparse COO tensors to reduce memory usage.
 
     Computes the mean squared error (x100) between the computed sentence embedding
     and some target sentence embedding.
@@ -91,7 +92,6 @@ class SparseMSEEvaluator(MSEEvaluator):
         max_active_dims: int | None = None,
     ):
         self.max_active_dims = max_active_dims
-        self.sparsity_stats = defaultdict(list)
         super().__init__(
             source_sentences=source_sentences,
             target_sentences=target_sentences,
@@ -102,28 +102,23 @@ class SparseMSEEvaluator(MSEEvaluator):
             write_csv=write_csv,
         )
         self.csv_headers.extend(["active_dims", "sparsity_ratio"])
-        logger.warning(
-            "The SparseMSEEvaluator is not handling the mse compute with sparse tensors yet. Memory issues may occur."
-        )
 
-    def evaluate(
-        self,
-        model: SparseEncoder,
-        output_path: str | None = None,
-        epoch: int = -1,
-        steps: int = -1,
-    ) -> dict[str, float]:
-        self.sparsity_stats = defaultdict(list)
-        metrics = super().evaluate(model=model, output_path=output_path, epoch=epoch, steps=steps)
-        for key, value in self.sparsity_stats.items():
-            self.sparsity_stats[key] = sum(value) / len(value)
-
-        metrics.update(self.sparsity_stats)
+    def _compute_metrics(self, model: SparseEncoder, target_embeddings: Tensor) -> dict[str, float]:
+        metrics = super()._compute_metrics(model, target_embeddings)
+        sparsity_stats = model.sparsity(target_embeddings)
+        metrics.update(sparsity_stats)
         logger.info(
-            f"Model Sparsity: Active Dimensions: {self.sparsity_stats['active_dims']:.1f}, Sparsity Ratio: {self.sparsity_stats['sparsity_ratio']:.4f}"
+            f"Model Sparsity: Active Dimensions: {sparsity_stats['active_dims']:.1f}, Sparsity Ratio: {sparsity_stats['sparsity_ratio']:.4f}"
         )
-
         return metrics
+
+    def _compute_mse(self, target_embeddings: Tensor) -> Tensor:
+        dtype = torch.promote_types(self.source_embeddings.dtype, target_embeddings.dtype)
+        # CPU COO subtraction does not support float16, and a low-precision sum can overflow.
+        compute_dtype = torch.promote_types(dtype, torch.float32)
+        diff = (self.source_embeddings.to(compute_dtype) - target_embeddings.to(compute_dtype)).coalesce()
+        squared = diff.values().to(dtype).square()
+        return (squared.sum(dtype=compute_dtype) / diff.numel()).to(dtype)
 
     def embed_inputs(
         self,
@@ -131,19 +126,15 @@ class SparseMSEEvaluator(MSEEvaluator):
         sentences: str | list[str] | np.ndarray,
         **kwargs,
     ) -> Tensor:
-        embeddings = model.encode(
+        return model.encode(
             sentences,
             batch_size=self.batch_size,
             show_progress_bar=self.show_progress_bar,
-            convert_to_sparse_tensor=False,
+            convert_to_sparse_tensor=True,
             save_to_cpu=True,
             max_active_dims=self.max_active_dims,
             **kwargs,
-        )
-        stat = model.sparsity(embeddings)
-        for key, value in stat.items():
-            self.sparsity_stats[key].append(value)
-        return embeddings
+        ).coalesce()
 
     def get_config_dict(self) -> dict[str, Any]:
         config_dict = super().get_config_dict()
