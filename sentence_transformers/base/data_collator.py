@@ -147,6 +147,10 @@ class BaseDataCollator:
             if task is not None:
                 batch[f"{column_name}_task"] = task
 
+        if "dataset_name" in batch:
+            # Accelerate reads the batch size of streaming datasets from the first value, which must be a tensor
+            batch["dataset_name"] = batch.pop("dataset_name")
+
         return batch
 
     def maybe_warn_about_column_order(self, column_names: list[str]) -> None:
