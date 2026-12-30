@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from dataclasses import dataclass, field
+from itertools import permutations
 from typing import Any
 
 import torch
@@ -107,9 +108,6 @@ class BaseDataCollator:
             column_names.remove("dataset_name")
             batch["dataset_name"] = features[0]["dataset_name"]
 
-        if tuple(column_names) not in self._warned_columns:
-            self.maybe_warn_about_column_order(column_names)
-
         # Extract the label column if it exists
         for label_column in self.valid_label_columns:
             if label_column in column_names:
@@ -117,6 +115,9 @@ class BaseDataCollator:
                 batch["label"] = torch.stack(labels) if isinstance(labels[0], torch.Tensor) else torch.tensor(labels)
                 column_names.remove(label_column)
                 break
+
+        if tuple(column_names) not in self._warned_columns:
+            self.maybe_warn_about_column_order(column_names)
 
         router_mapping = self._resolve_router_mapping(batch)
         prompts = self._resolve_prompts(batch)
@@ -149,7 +150,7 @@ class BaseDataCollator:
         return batch
 
     def maybe_warn_about_column_order(self, column_names: list[str]) -> None:
-        """Warn the user if the columns are likely not in the expected order."""
+        """Warn about unexpected column order or overlapping column names."""
         # A mapping from common column names to the expected index in the dataset
         column_name_to_expected_idx = {
             "anchor": 0,
@@ -183,6 +184,15 @@ class BaseDataCollator:
                     f"dataset = dataset.select_columns({proposed_fix_columns})"
                 )
                 # We only need to warn once per list of column names to prevent spamming the user
+                break
+
+        for column, other in permutations(column_names, 2):
+            if other.startswith(f"{column}_"):
+                logger.warning_once(
+                    f"Column {column!r} also receives features from {other!r} because their names overlap. "
+                    "This can prevent batching columns together. Rename the columns to avoid overlapping prefixes, "
+                    "e.g. 'negative_1' and 'negative_2'."
+                )
                 break
 
         self._warned_columns.add(tuple(column_names))

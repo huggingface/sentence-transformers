@@ -30,27 +30,6 @@ jobs:
       fail-fast: false
     runs-on: ${{ matrix.os }}
     steps:
-      - name: Remove unnecessary files
-        run: |
-          df -h /
-          # Remove software and language runtimes we're not using
-          sudo rm -rf \
-            "$AGENT_TOOLSDIRECTORY" \
-            /opt/google/chrome \
-            /opt/microsoft/msedge \
-            /opt/microsoft/powershell \
-            /opt/pipx \
-            /usr/lib/mono \
-            /usr/local/julia* \
-            /usr/local/lib/android \
-            /usr/local/lib/node_modules \
-            /usr/local/share/chromium \
-            /usr/local/share/powershell \
-            /usr/share/dotnet \
-            /usr/share/swift
-          df -h /
-        if: runner.os == 'Linux'
-
       - name: Checkout code
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
 
@@ -61,22 +40,33 @@ jobs:
 
       - name: Install uv
         uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951  # v10.4.2
+        with:
+          enable-cache: ${{ runner.os == 'Windows' }}
+          # Keep the environment on the same drive as the uv cache on Windows.
+          activate-environment: true
 
       # pyctcdecode pins numpy<2, but pyarrow>=26 requires numpy>=2 at runtime.
-      # Python 3.13 and 3.14 also need exclusions for kenlm and the librosa dependency chain.
-      - name: Create excludes file for incompatible audio dependencies
+      # The tests don't use KenLM decoding, and building it from source is slow.
+      - name: Exclude unused or incompatible audio dependencies
         shell: bash
         run: |
-          echo "pyctcdecode" > excludes.txt
+          echo -e "kenlm\npyctcdecode" > excludes.txt
           if [[ "${{ matrix.python-version }}" == "3.13" || "${{ matrix.python-version }}" == "3.14" ]]; then
-            echo -e "kenlm\nlibrosa\nnumba\nllvmlite" >> excludes.txt
+            echo -e "librosa\nnumba\nllvmlite" >> excludes.txt
           fi
       - name: Install dependencies
-        run: uv pip install '.[train,merge]' --group test --excludes excludes.txt --system
+        run: uv pip install '.[train,merge]' --group test --excludes excludes.txt ${{ runner.os == 'Linux' && '--torch-backend=cpu' || '' }}
 
       - name: Install model2vec
-        run: uv pip install model2vec --system
+        run: uv pip install model2vec
 
       - name: Run unit tests
-        run: |
-          python -m pytest --durations 20 -sv tests/
+        timeout-minutes: 30
+        env:
+          OMP_NUM_THREADS: 1
+          MKL_NUM_THREADS: 1
+        run: python -m pytest -n 4 --dist=loadgroup --durations 20 -v tests/
+
+      - name: Check disk space
+        if: always() && runner.os == 'Linux'
+        run: df -h /

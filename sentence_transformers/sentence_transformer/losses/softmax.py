@@ -5,8 +5,6 @@ from collections.abc import Callable, Iterable
 from typing import Any
 
 import torch
-import transformers
-from packaging import version
 from torch import Tensor, nn
 
 from sentence_transformers.base.losses.merged_forward import embed_columns
@@ -119,13 +117,6 @@ class SoftmaxLoss(nn.Module):
         logger.info(f"Softmax loss: {num_vectors_concatenated} vectors concatenated")
         self.classifier = nn.Linear(num_vectors_concatenated * embedding_dimension, num_labels, device=model.device)
         self.loss_fct = loss_fct
-
-        if version.parse(transformers.__version__) < version.parse("4.43.0"):
-            logger.warning(
-                "SoftmaxLoss requires transformers >= 4.43.0 to work correctly. "
-                "Otherwise, the classifier layer that maps embeddings to the labels cannot be updated. "
-                "Consider updating transformers with `pip install transformers>=4.43.0`."
-            )
 
     def forward(
         self, sentence_features: Iterable[dict[str, Tensor]], labels: Tensor

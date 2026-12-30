@@ -12,6 +12,7 @@ from unittest.mock import MagicMock
 import numpy as np
 import pytest
 import torch
+from huggingface_hub import snapshot_download
 from packaging.version import Version
 from packaging.version import parse as parse_version
 from tokenizers.normalizers import NFC, Lowercase, Sequence
@@ -25,7 +26,6 @@ from transformers import (
     Qwen3Config,
     Qwen3VLConfig,
 )
-from transformers import __version__ as transformers_version
 from transformers.utils import is_peft_available, is_torchvision_available, is_vision_available
 
 from sentence_transformers.base.modules import Transformer
@@ -48,13 +48,23 @@ TINY_ALTCLIP = "hf-internal-testing/tiny-random-AltCLIPModel"
 RAGGED_BATCH = ["hi", "a considerably longer sentence than the other one"]
 
 
+@pytest.fixture(scope="module")
+def tiny_llama_path() -> str:
+    return snapshot_download(TINY_LLAMA, allow_patterns=["*.json", "*.model", "*.txt", "*.safetensors", "*.jinja"])
+
+
+@pytest.fixture(scope="module")
+def tiny_llava_path() -> str:
+    return snapshot_download(TINY_LLAVA, allow_patterns=["*.json", "*.model", "*.txt", "*.safetensors", "*.jinja"])
+
+
 @pytest.fixture()
 def bert_tiny_transformer(stsb_bert_tiny_model) -> Transformer:
     """A lightweight BERT Transformer for reuse across tests."""
     return stsb_bert_tiny_model[0]
 
 
-def test_infer_flatten_position_offset(bert_tiny_transformer):
+def test_infer_flatten_position_offset(tiny_llama_path, bert_tiny_transformer):
     """RoBERTa-family embeddings compute positions starting at padding_idx + 1, so flattened
     inputs need their collator-produced 0-based position_ids shifted. The submodule scan keys on
     an int padding_idx next to a learned position_embeddings table: BERT-style embeddings store
@@ -71,7 +81,7 @@ def test_infer_flatten_position_offset(bert_tiny_transformer):
     assert xlmr.embeddings.padding_idx == 1
     assert offset_of(xlmr) == 2
 
-    assert offset_of(AutoModel.from_config(AutoConfig.from_pretrained(TINY_LLAMA))) == 0
+    assert offset_of(AutoModel.from_config(AutoConfig.from_pretrained(tiny_llama_path))) == 0
     assert offset_of(AutoModel.from_config(AutoConfig.from_pretrained(TINY_ALTCLIP))) == 2
 
 
@@ -117,23 +127,23 @@ class TestSetTemporaryClassAttrs:
 
 class TestTransformerInit:
     @pytest.mark.parametrize("use_cache", [None, False, True])
-    def test_use_cache_default_and_override(self, use_cache):
+    def test_use_cache_default_and_override(self, stsb_bert_tiny_path, use_cache):
         config_kwargs = {} if use_cache is None else {"use_cache": use_cache}
-        transformer = Transformer(TINY_BERT, config_kwargs=config_kwargs)
+        transformer = Transformer(stsb_bert_tiny_path, config_kwargs=config_kwargs)
         assert transformer.config.use_cache is (use_cache is True)
 
-    def test_invalid_transformer_task(self):
+    def test_invalid_transformer_task(self, stsb_bert_tiny_path):
         with pytest.raises(ValueError, match="Unsupported transformer_task"):
-            Transformer(TINY_BERT, transformer_task="nonexistent-task")
+            Transformer(stsb_bert_tiny_path, transformer_task="nonexistent-task")
 
-    def test_sequence_classification_default_num_labels(self):
+    def test_sequence_classification_default_num_labels(self, stsb_bert_tiny_path):
         """When loading a non-SeqCls model with task='sequence-classification', num_labels defaults to 1."""
-        transformer = Transformer(TINY_BERT, transformer_task="sequence-classification")
+        transformer = Transformer(stsb_bert_tiny_path, transformer_task="sequence-classification")
         assert transformer.config.num_labels == 1
 
-    def test_do_lower_case(self):
+    def test_do_lower_case(self, stsb_bert_tiny_path):
         """do_lower_case should add exactly one Lowercase normalizer and actually lowercase tokens."""
-        transformer = Transformer(TINY_BERT, do_lower_case=True)
+        transformer = Transformer(stsb_bert_tiny_path, do_lower_case=True)
         assert transformer.do_lower_case is True
 
         # Normalizer should be a Sequence containing exactly one Lowercase
@@ -148,7 +158,7 @@ class TestTransformerInit:
         features_upper = transformer.preprocess(["HELLO WORLD"])
         assert torch.equal(features_lower["input_ids"], features_upper["input_ids"])
 
-    def test_do_lower_case_noop_when_lowercase_already_present(self, monkeypatch):
+    def test_do_lower_case_noop_when_lowercase_already_present(self, stsb_bert_tiny_path, monkeypatch):
         """If the normalizer already has Lowercase, do_lower_case should not add another."""
         # Pre-set the normalizer to already contain Lowercase before __init__ applies it
         original_from_pretrained = AutoProcessor.from_pretrained
@@ -159,12 +169,12 @@ class TestTransformerInit:
             return processor
 
         monkeypatch.setattr(AutoProcessor, "from_pretrained", patched_from_pretrained)
-        transformer = Transformer(TINY_BERT, do_lower_case=True)
+        transformer = Transformer(stsb_bert_tiny_path, do_lower_case=True)
         normalizer = transformer.tokenizer.backend_tokenizer.normalizer
         assert isinstance(normalizer, Sequence)
         assert sum(1 for n in normalizer if isinstance(n, Lowercase)) == 1
 
-    def test_do_lower_case_prepends_to_existing_sequence(self, monkeypatch):
+    def test_do_lower_case_prepends_to_existing_sequence(self, stsb_bert_tiny_path, monkeypatch):
         """When normalizer is a Sequence without Lowercase, Lowercase should be prepended."""
         original_from_pretrained = AutoProcessor.from_pretrained
 
@@ -174,14 +184,14 @@ class TestTransformerInit:
             return processor
 
         monkeypatch.setattr(AutoProcessor, "from_pretrained", patched_from_pretrained)
-        transformer = Transformer(TINY_BERT, do_lower_case=True)
+        transformer = Transformer(stsb_bert_tiny_path, do_lower_case=True)
         normalizer = transformer.tokenizer.backend_tokenizer.normalizer
         assert isinstance(normalizer, Sequence)
         normalizer_list = list(normalizer)
         assert isinstance(normalizer_list[0], Lowercase)
         assert any(isinstance(n, NFC) for n in normalizer_list)
 
-    def test_do_lower_case_wraps_single_normalizer(self, monkeypatch):
+    def test_do_lower_case_wraps_single_normalizer(self, stsb_bert_tiny_path, monkeypatch):
         """When normalizer is a single non-Sequence normalizer, it should be wrapped with Lowercase."""
         original_from_pretrained = AutoProcessor.from_pretrained
 
@@ -191,14 +201,14 @@ class TestTransformerInit:
             return processor
 
         monkeypatch.setattr(AutoProcessor, "from_pretrained", patched_from_pretrained)
-        transformer = Transformer(TINY_BERT, do_lower_case=True)
+        transformer = Transformer(stsb_bert_tiny_path, do_lower_case=True)
         normalizer = transformer.tokenizer.backend_tokenizer.normalizer
         assert isinstance(normalizer, Sequence)
         normalizer_list = list(normalizer)
         assert isinstance(normalizer_list[0], Lowercase)
         assert isinstance(normalizer_list[1], NFC)
 
-    def test_do_lower_case_with_none_normalizer(self, monkeypatch):
+    def test_do_lower_case_with_none_normalizer(self, stsb_bert_tiny_path, monkeypatch):
         """When normalizer is None, do_lower_case should create a Sequence with just Lowercase."""
         original_from_pretrained = AutoProcessor.from_pretrained
 
@@ -208,17 +218,17 @@ class TestTransformerInit:
             return processor
 
         monkeypatch.setattr(AutoProcessor, "from_pretrained", patched_from_pretrained)
-        transformer = Transformer(TINY_BERT, do_lower_case=True)
+        transformer = Transformer(stsb_bert_tiny_path, do_lower_case=True)
         normalizer = transformer.tokenizer.backend_tokenizer.normalizer
         assert isinstance(normalizer, Sequence)
         normalizer_list = list(normalizer)
         assert len(normalizer_list) == 1
         assert isinstance(normalizer_list[0], Lowercase)
 
-    def test_do_lower_case_false_does_not_modify_normalizer(self):
+    def test_do_lower_case_false_does_not_modify_normalizer(self, stsb_bert_tiny_path):
         """do_lower_case=False should not modify the tokenizer normalizer."""
-        transformer_default = Transformer(TINY_BERT, do_lower_case=False)
-        transformer_none = Transformer(TINY_BERT)
+        transformer_default = Transformer(stsb_bert_tiny_path, do_lower_case=False)
+        transformer_none = Transformer(stsb_bert_tiny_path)
         norm_default = transformer_default.tokenizer.backend_tokenizer.normalizer
         norm_none = transformer_none.tokenizer.backend_tokenizer.normalizer
         if norm_default is None:
@@ -226,8 +236,8 @@ class TestTransformerInit:
         else:
             assert str(norm_default) == str(norm_none)
 
-    def test_do_lower_case_survives_save_load(self, tmp_path):
-        transformer = Transformer(TINY_BERT, do_lower_case=True, processor_kwargs={"do_lower_case": False})
+    def test_do_lower_case_survives_save_load(self, stsb_bert_tiny_path, tmp_path):
+        transformer = Transformer(stsb_bert_tiny_path, do_lower_case=True, processor_kwargs={"do_lower_case": False})
         tokens_before = transformer.tokenizer.tokenize("Hello WORLD")
         assert tokens_before == ["hello", "world"]
 
@@ -236,35 +246,39 @@ class TestTransformerInit:
         assert reloaded.tokenizer.tokenize("Hello WORLD") == tokens_before
         assert reloaded.do_lower_case is True
 
-    def test_processing_kwargs_default_empty(self):
+    def test_processing_kwargs_default_empty(self, stsb_bert_tiny_path):
         """processing_kwargs should default to an empty dict when not provided."""
-        transformer = Transformer(TINY_BERT)
+        transformer = Transformer(stsb_bert_tiny_path)
         assert transformer.processing_kwargs == {}
 
-    def test_processing_kwargs_stored(self):
+    def test_processing_kwargs_stored(self, stsb_bert_tiny_path):
         """processing_kwargs passed to __init__ should be stored on the instance."""
         kwargs = {"text": {"truncation": "only_first"}, "chat_template": {"add_generation_prompt": True}}
-        transformer = Transformer(TINY_BERT, processing_kwargs=kwargs)
+        transformer = Transformer(stsb_bert_tiny_path, processing_kwargs=kwargs)
         assert transformer.processing_kwargs == kwargs
 
-    def test_processing_kwargs_unknown_keys_warning(self, caplog):
+    def test_processing_kwargs_unknown_keys_warning(self, stsb_bert_tiny_path, caplog):
         """Unknown top-level keys in processing_kwargs should emit a warning."""
         with caplog.at_level(logging.WARNING):
-            Transformer(TINY_BERT, processing_kwargs={"padding_side": {"value": "left"}, "text": {"truncation": True}})
+            Transformer(
+                stsb_bert_tiny_path,
+                processing_kwargs={"padding_side": {"value": "left"}, "text": {"truncation": True}},
+            )
         assert any("Unknown keys" in record.message and "padding_side" in record.message for record in caplog.records)
 
-    def test_processing_kwargs_valid_keys_no_warning(self, caplog):
+    def test_processing_kwargs_valid_keys_no_warning(self, stsb_bert_tiny_path, caplog):
         """Valid processing_kwargs keys should not emit a warning."""
         with caplog.at_level(logging.WARNING):
             Transformer(
-                TINY_BERT, processing_kwargs={"common": {"return_tensors": "pt"}, "text": {"truncation": True}}
+                stsb_bert_tiny_path,
+                processing_kwargs={"common": {"return_tensors": "pt"}, "text": {"truncation": True}},
             )
         assert not any("Unknown keys" in record.message for record in caplog.records)
 
-    def test_tokenizer_name_or_path_warning(self, caplog):
+    def test_tokenizer_name_or_path_warning(self, stsb_bert_tiny_path, caplog):
         """tokenizer_name_or_path should emit a deprecation warning."""
         with caplog.at_level(logging.WARNING):
-            transformer = Transformer(TINY_BERT, tokenizer_name_or_path=TINY_BERT)
+            transformer = Transformer(stsb_bert_tiny_path, tokenizer_name_or_path=stsb_bert_tiny_path)
         assert any(
             "tokenizer_name_or_path" in record.message and "deprecated" in record.message for record in caplog.records
         )
@@ -382,63 +396,27 @@ class TestUseCache:
         assert not hasattr(config.vision_config.sam_config, "use_cache")
 
 
-class TestWarnOnUnsupportedAttentionConfig:
-    """Warn when the config requests attention settings not supported by the installed transformers version."""
+@pytest.mark.parametrize(
+    "set_on, supports, expect_warn",
+    [("main", False, True), ("sub", False, True), ("main", True, False), (None, False, False)],
+)
+def test_warn_on_unsupported_attention_config(caplog, monkeypatch, set_on, supports, expect_warn):
+    monkeypatch.setattr(transformer_module, "_TRANSFORMERS_SUPPORTS_IS_CAUSAL_FALSE", supports)
+    config = PretrainedConfig()
+    if set_on == "main":
+        config.is_causal = False
+    elif set_on == "sub":
 
-    _BIDIR = ("use_bidirectional_attention", True, "_TRANSFORMERS_SUPPORTS_USE_BIDIRECTIONAL_ATTENTION", "4.56.2")
-    _CAUSAL = ("is_causal", False, "_TRANSFORMERS_SUPPORTS_IS_CAUSAL_FALSE", "5.2.0")
+        class CompositeConfig(PretrainedConfig):
+            sub_configs = {"text_config": PretrainedConfig}
 
-    @pytest.mark.parametrize(
-        ("param", "value", "support_flag", "min_version", "set_on", "supports", "expect_warn"),
-        [
-            # Warns when flag is set on the main config and version is unsupported
-            (*_BIDIR, "main", False, True),
-            (*_CAUSAL, "main", False, True),
-            # Warns when flag is set on a sub-config (e.g. multimodal text_config)
-            (*_BIDIR, "sub", False, True),
-            (*_CAUSAL, "sub", False, True),
-            # No warning when version supports the flag
-            (*_BIDIR, "main", True, False),
-            (*_CAUSAL, "main", True, False),
-            # No warning when flag is absent, even if version is unsupported
-            (*_BIDIR, None, False, False),
-            (*_CAUSAL, None, False, False),
-        ],
-    )
-    def test_warn_on_unsupported_attention_config(
-        self,
-        caplog,
-        monkeypatch,
-        param,
-        value,
-        support_flag,
-        min_version,
-        set_on,
-        supports,
-        expect_warn,
-    ):
-        monkeypatch.setattr(transformer_module, support_flag, supports)
-        config = PretrainedConfig()
-        if set_on == "main":
-            setattr(config, param, value)
-        elif set_on == "sub":
+        config = CompositeConfig(text_config=PretrainedConfig(is_causal=False))
 
-            class CompositeConfig(PretrainedConfig):
-                sub_configs = {"text_config": PretrainedConfig}
+    with caplog.at_level(logging.WARNING):
+        Transformer._warn_on_unsupported_attention_config(config)
 
-            sub = PretrainedConfig()
-            setattr(sub, param, value)
-            config = CompositeConfig(text_config=sub)
-
-        with caplog.at_level(logging.WARNING):
-            Transformer._warn_on_unsupported_attention_config(config)
-
-        matching = [
-            r
-            for r in caplog.records
-            if f"{param}={value}" in r.message and f"transformers>={min_version}" in r.message
-        ]
-        assert bool(matching) is expect_warn
+    assert ("is_causal=False" in caplog.text) is expect_warn
+    assert ("transformers>=5.2.0" in caplog.text) is expect_warn
 
 
 class TestTransformerMaxSeqLength:
@@ -457,8 +435,8 @@ class TestTransformerMaxSeqLength:
         assert model.tokenizer.model_max_length == 64
         model.max_seq_length = original
 
-    def test_max_seq_length_init_kwarg(self):
-        transformer = Transformer(TINY_BERT, max_seq_length=42)
+    def test_max_seq_length_init_kwarg(self, stsb_bert_tiny_path):
+        transformer = Transformer(stsb_bert_tiny_path, max_seq_length=42)
         assert transformer.max_seq_length == 42
 
     def test_max_seq_length_capped_by_max_position_embeddings(self, bert_tiny_transformer):
@@ -480,44 +458,44 @@ class TestTransformerMaxSeqLength:
         monkeypatch.setattr(type(model), "tokenizer", property(lambda self: None))
         model.max_seq_length = 42  # should not raise
 
-    def test_max_seq_length_truncation(self):
+    def test_max_seq_length_truncation(self, stsb_bert_tiny_path):
         """Inputs longer than max_seq_length should be truncated during preprocessing."""
-        transformer = Transformer(TINY_BERT, max_seq_length=5)
+        transformer = Transformer(stsb_bert_tiny_path, max_seq_length=5)
         features = transformer.preprocess(["this is a longer sentence that should get truncated"])
         assert features["input_ids"].shape[1] == 5
         assert transformer.tokenizer.model_max_length == 5
 
 
 class TestTransformerDeprecatedKwargs:
-    def test_model_args_deprecated(self, caplog):
+    def test_model_args_deprecated(self, stsb_bert_tiny_path, caplog):
         with caplog.at_level(logging.WARNING):
-            transformer = Transformer(TINY_BERT, model_args={})
+            transformer = Transformer(stsb_bert_tiny_path, model_args={})
         assert any("model_args" in r.message and "deprecated" in r.message for r in caplog.records)
         assert transformer is not None
 
-    def test_tokenizer_args_deprecated(self, caplog):
+    def test_tokenizer_args_deprecated(self, stsb_bert_tiny_path, caplog):
         with caplog.at_level(logging.WARNING):
-            transformer = Transformer(TINY_BERT, tokenizer_args={})
+            transformer = Transformer(stsb_bert_tiny_path, tokenizer_args={})
         assert any("tokenizer_args" in r.message and "deprecated" in r.message for r in caplog.records)
         assert transformer is not None
 
-    def test_config_args_deprecated(self, caplog):
+    def test_config_args_deprecated(self, stsb_bert_tiny_path, caplog):
         with caplog.at_level(logging.WARNING):
-            transformer = Transformer(TINY_BERT, config_args={})
+            transformer = Transformer(stsb_bert_tiny_path, config_args={})
         assert any("config_args" in r.message and "deprecated" in r.message for r in caplog.records)
         assert transformer is not None
 
-    def test_new_kwargs_no_warning(self, caplog):
+    def test_new_kwargs_no_warning(self, stsb_bert_tiny_path, caplog):
         with caplog.at_level(logging.WARNING):
-            transformer = Transformer(TINY_BERT, model_kwargs={}, processor_kwargs={}, config_kwargs={})
+            transformer = Transformer(stsb_bert_tiny_path, model_kwargs={}, processor_kwargs={}, config_kwargs={})
         assert not any("deprecated" in r.message for r in caplog.records)
         assert transformer is not None
 
 
 class TestTransformerModalityConfigValidation:
-    def test_valid_modality_config(self):
+    def test_valid_modality_config(self, stsb_bert_tiny_path):
         transformer = Transformer(
-            TINY_BERT,
+            stsb_bert_tiny_path,
             modality_config={"text": {"method": "forward", "method_output_name": "last_hidden_state"}},
             module_output_name="token_embeddings",
         )
@@ -525,24 +503,27 @@ class TestTransformerModalityConfigValidation:
             "text": {"method": "forward", "method_output_name": "last_hidden_state"}
         }
 
-    def test_invalid_modality_config_missing_method(self):
+    def test_invalid_modality_config_missing_method(self, stsb_bert_tiny_path):
         with pytest.raises(ValueError, match="'method' and 'method_output_name'"):
             Transformer(
-                TINY_BERT,
+                stsb_bert_tiny_path,
                 modality_config={"text": {"method_output_name": "last_hidden_state"}},
                 module_output_name="token_embeddings",
             )
 
-    def test_invalid_modality_config_missing_output_name(self):
+    def test_invalid_modality_config_missing_output_name(self, stsb_bert_tiny_path):
         with pytest.raises(ValueError, match="'method' and 'method_output_name'"):
             Transformer(
-                TINY_BERT, modality_config={"text": {"method": "forward"}}, module_output_name="token_embeddings"
+                stsb_bert_tiny_path,
+                modality_config={"text": {"method": "forward"}},
+                module_output_name="token_embeddings",
             )
 
-    def test_modality_config_requires_module_output_name(self):
+    def test_modality_config_requires_module_output_name(self, stsb_bert_tiny_path):
         with pytest.raises(ValueError, match="module_output_name"):
             Transformer(
-                TINY_BERT, modality_config={"text": {"method": "forward", "method_output_name": "last_hidden_state"}}
+                stsb_bert_tiny_path,
+                modality_config={"text": {"method": "forward", "method_output_name": "last_hidden_state"}},
             )
 
 
@@ -584,20 +565,20 @@ class TestPreprocess:
         result = bert_tiny_transformer.preprocess([])
         assert result == {}
 
-    def test_preprocess_processing_kwargs_text_override(self):
+    def test_preprocess_processing_kwargs_text_override(self, stsb_bert_tiny_path):
         """processing_kwargs should override default text preprocessing kwargs."""
         # With max_length=5 and truncation, the output should be truncated
         transformer = Transformer(
-            TINY_BERT,
+            stsb_bert_tiny_path,
             processing_kwargs={"text": {"max_length": 5, "truncation": True}},
         )
         result = transformer.preprocess(["this is a longer sentence that should get truncated"])
         assert result["input_ids"].shape[1] == 5
 
-    def test_preprocess_processing_kwargs_common_override(self):
+    def test_preprocess_processing_kwargs_common_override(self, stsb_bert_tiny_path):
         """processing_kwargs 'common' should override common_kwargs like return_tensors."""
         transformer = Transformer(
-            TINY_BERT,
+            stsb_bert_tiny_path,
             processing_kwargs={"common": {"return_tensors": "np"}},
         )
         result = transformer.preprocess(["hello world"])
@@ -626,10 +607,10 @@ class TestPreprocess:
         next_result = bert_tiny_transformer.preprocess(["hello world"])
         assert isinstance(next_result["input_ids"], torch.Tensor)
 
-    def test_preprocess_per_call_merges_with_instance_processing_kwargs(self):
+    def test_preprocess_per_call_merges_with_instance_processing_kwargs(self, stsb_bert_tiny_path):
         """Per-call values override matching instance values. Non-overridden settings are preserved."""
         transformer = Transformer(
-            TINY_BERT,
+            stsb_bert_tiny_path,
             processing_kwargs={"text": {"max_length": 5, "truncation": True}},
         )
         # Per-call only changes max_length. Truncation from the instance must still apply
@@ -657,9 +638,9 @@ class TestPreprocess:
         )
         assert bert_tiny_transformer.processing_kwargs == before
 
-    def test_causal_task_left_pads_by_default(self):
+    def test_causal_task_left_pads_by_default(self, tiny_llama_path):
         """The module sets padding_side to "left" on load, so a ragged batch ends in real tokens."""
-        transformer = Transformer(TINY_LLAMA, transformer_task="text-generation")
+        transformer = Transformer(tiny_llama_path, transformer_task="text-generation")
         features = transformer.preprocess(RAGGED_BATCH)
         assert transformer.processor.padding_side == "left"
         assert features["attention_mask"][:, -1].all()
@@ -669,9 +650,9 @@ class TestPreprocess:
         reason="Llama rotary embeddings call torch.is_autocast_enabled(device_type), which requires torch>=2.4.",
     )
     @pytest.mark.parametrize("logits_to_keep", [0, 3])
-    def test_causal_logits_processing_kwargs(self, tmp_path, logits_to_keep):
+    def test_causal_logits_processing_kwargs(self, tiny_llama_path, tmp_path, logits_to_keep):
         transformer = Transformer(
-            TINY_LLAMA,
+            tiny_llama_path,
             transformer_task="text-generation",
             processing_kwargs={"text": {"logits_to_keep": logits_to_keep}},
         ).eval()
@@ -698,14 +679,14 @@ class TestPreprocess:
             loaded.preprocess(RAGGED_BATCH, processing_kwargs={"text": {"padding_side": "right"}})
 
     @pytest.mark.parametrize("logits_to_keep", [-1, 1.5, "1", None, True])
-    def test_causal_invalid_logits_processing_kwargs(self, logits_to_keep):
-        transformer = Transformer(TINY_LLAMA, transformer_task="text-generation")
+    def test_causal_invalid_logits_processing_kwargs(self, tiny_llama_path, logits_to_keep):
+        transformer = Transformer(tiny_llama_path, transformer_task="text-generation")
         with pytest.raises(ValueError, match="logits_to_keep must be a non-negative integer"):
             transformer.preprocess(RAGGED_BATCH, processing_kwargs={"text": {"logits_to_keep": logits_to_keep}})
 
-    def test_causal_right_padding_via_attribute_raises(self):
+    def test_causal_right_padding_via_attribute_raises(self, tiny_llama_path):
         """padding_side is set to "left" on load, so reaching this means it was mutated afterwards."""
-        transformer = Transformer(TINY_LLAMA, transformer_task="text-generation")
+        transformer = Transformer(tiny_llama_path, transformer_task="text-generation")
         transformer.processor.padding_side = "right"
         with pytest.raises(ValueError) as exc_info:
             transformer.preprocess(RAGGED_BATCH)
@@ -713,10 +694,10 @@ class TestPreprocess:
         assert "ends in a padding token" in message
         assert 'processor.padding_side = "left"' in message
 
-    def test_causal_right_padding_via_processing_kwargs_raises(self):
+    def test_causal_right_padding_via_processing_kwargs_raises(self, tiny_llama_path):
         """processing_kwargs overrides the attribute at call time, so the attribute alone can't be trusted:
         it still reads "left" here while the processor pads right."""
-        transformer = Transformer(TINY_LLAMA, transformer_task="text-generation")
+        transformer = Transformer(tiny_llama_path, transformer_task="text-generation")
         with pytest.raises(ValueError) as exc_info:
             transformer.preprocess(RAGGED_BATCH, processing_kwargs={"text": {"padding_side": "right"}})
         assert transformer.processor.padding_side == "left"
@@ -725,12 +706,12 @@ class TestPreprocess:
         assert "processing_kwargs" in message
 
     @pytest.mark.parametrize("bucket", ["text", "common"])
-    def test_causal_right_padding_via_processing_kwargs_raises_without_message_modality(self, bucket):
+    def test_causal_right_padding_via_processing_kwargs_raises_without_message_modality(self, tiny_llama_path, bucket):
         """TINY_LLAMA has a chat template, so text normally routes through apply_chat_template, which only
         forwards the "text" bucket. Without a "message" modality the tokenizer is called directly and the
         "common" bucket reaches it as well, so both buckets must be caught."""
         transformer = Transformer(
-            TINY_LLAMA,
+            tiny_llama_path,
             transformer_task="text-generation",
             modality_config={"text": {"method": "forward", "method_output_name": "logits"}},
             module_output_name="causal_logits",
@@ -742,23 +723,20 @@ class TestPreprocess:
         assert "ends in a padding token" in message
         assert "processing_kwargs" in message
 
-    def test_causal_padding_check_ignores_unpadded_batches(self):
+    def test_causal_padding_check_ignores_unpadded_batches(self, tiny_llama_path):
         """A batch with nothing to pad has no last-token problem, whatever padding_side says."""
-        transformer = Transformer(TINY_LLAMA, transformer_task="text-generation")
+        transformer = Transformer(tiny_llama_path, transformer_task="text-generation")
         transformer.processor.padding_side = "right"
         transformer.preprocess(["same length here"])
 
     @pytest.mark.skipif(
-        Version(transformers_version) < Version("5.0.0"), reason="any-to-any requires transformers v5+"
-    )
-    @pytest.mark.skipif(
         not (is_vision_available() and is_torchvision_available()),
         reason="Loading the Llava processor requires Pillow and torchvision",
     )
-    def test_causal_right_padding_via_multimodal_tokenizer_raises(self):
+    def test_causal_right_padding_via_multimodal_tokenizer_raises(self, tiny_llava_path):
         """A multimodal processor pads via its tokenizer and has no padding_side of its own, so the
         tokenizer attribute is the only one that can be wrong, and the only one worth reporting."""
-        transformer = Transformer(TINY_LLAVA, transformer_task="any-to-any")
+        transformer = Transformer(tiny_llava_path, transformer_task="any-to-any")
         assert not hasattr(transformer.processor, "padding_side")
         assert transformer.processor.tokenizer.padding_side == "left"
 
@@ -770,18 +748,15 @@ class TestPreprocess:
         assert 'processor.tokenizer.padding_side = "left"' in message
 
     @pytest.mark.skipif(
-        Version(transformers_version) < Version("5.0.0"), reason="any-to-any requires transformers v5+"
-    )
-    @pytest.mark.skipif(
         not (is_vision_available() and is_torchvision_available()),
         reason="Loading the Llava processor requires Pillow and torchvision",
     )
     @pytest.mark.parametrize("training", [True, False])
-    def test_num_images_per_sample_without_image_grid(self, training):
+    def test_num_images_per_sample_without_image_grid(self, tiny_llava_path, training):
         """Custom training loops need image counts without constructing a Trainer."""
         from PIL import Image
 
-        transformer = Transformer(TINY_LLAVA, transformer_task="any-to-any")
+        transformer = Transformer(tiny_llava_path, transformer_task="any-to-any")
         transformer.train(training)
         image = Image.new("RGB", (32, 32), "red")
         features = transformer.preprocess(
@@ -1703,11 +1678,11 @@ class TestProcessChatMessages:
         assert features["input_ids"][1].tolist() == [20, 21, 22, 23, 24, 25]  # multimodal row untouched
 
     @pytest.mark.slow
-    def test_chat_truncation_restores_suffix_with_real_chat_template(self):
+    def test_chat_truncation_restores_suffix_with_real_chat_template(self, tiny_llama_path):
         # Integration check against a real chat-template model (the other suffix tests mock the tokenizer), so
         # it exercises the real apply_chat_template dispatch and two-filler derivation. The Llama-2 template
         # ends the user turn with `[/INST]`, which truncation drops and the restore must put back.
-        model = Transformer(TINY_LLAMA, transformer_task="feature-extraction")
+        model = Transformer(tiny_llama_path, transformer_task="feature-extraction")
         tokenizer = model.tokenizer
 
         def process(max_length, restore_suffix=True):
@@ -1774,18 +1749,18 @@ class TestModelLoading:
 
         assert isinstance(revision, ResolvedRevisionStub)
 
-    def test_invalid_backend_error(self):
+    def test_invalid_backend_error(self, stsb_bert_tiny_path):
         with pytest.raises(ValueError, match="Unsupported backend"):
-            Transformer(TINY_BERT, backend="invalid_backend")
+            Transformer(stsb_bert_tiny_path, backend="invalid_backend")
 
     @pytest.mark.skipif(not is_peft_available(), reason="PEFT must be available to test PEFT support.")
-    def test_peft_seq_classification_resolves_base_config(self, monkeypatch):
+    def test_peft_seq_classification_resolves_base_config(self, stsb_bert_tiny_path, monkeypatch):
         """A PeftConfig has no 'architectures', so the base model's config decides `num_labels`."""
 
         class FakePeftConfig:
             """Minimal stand-in for PeftConfig that intentionally lacks 'architectures'."""
 
-            base_model_name_or_path = TINY_BERT
+            base_model_name_or_path = stsb_bert_tiny_path
 
             @classmethod
             def from_pretrained(cls, *args, **kwargs):
@@ -1798,15 +1773,15 @@ class TestModelLoading:
 
         monkeypatch.setattr(peft, "PeftConfig", FakePeftConfig)
 
-        module = Transformer(TINY_BERT, transformer_task="sequence-classification")
+        module = Transformer(stsb_bert_tiny_path, transformer_task="sequence-classification")
         assert module.model.config.num_labels == 1
 
     @pytest.mark.skipif(not is_peft_available(), reason="PEFT must be available to test PEFT support.")
-    def test_peft_seq_classification_roundtrip(self, tmp_path):
+    def test_peft_seq_classification_roundtrip(self, stsb_bert_tiny_path, tmp_path):
         """A saved adapter checkpoint reloads as a sequence-classification model with one label."""
         from peft import LoraConfig, TaskType
 
-        module = Transformer(TINY_BERT, transformer_task="sequence-classification")
+        module = Transformer(stsb_bert_tiny_path, transformer_task="sequence-classification")
         module.model.add_adapter(LoraConfig(target_modules=["query", "value"], task_type=TaskType.SEQ_CLS, r=8))
         module.save(str(tmp_path))
         # The adapter checkpoint carries no config.json, so loading has to resolve the base model's.
@@ -1818,11 +1793,11 @@ class TestModelLoading:
         assert reloaded.model.classifier.out_features == 1
         assert reloaded.model._hf_peft_config_loaded
 
-    def test_peft_non_torch_backend_error(self, monkeypatch):
+    def test_peft_non_torch_backend_error(self, stsb_bert_tiny_path, monkeypatch):
         """PEFT models should raise an error for non-torch backends."""
         monkeypatch.setattr(transformer_module, "find_adapter_config_file", lambda *a, **kw: "some_file")
         with pytest.raises(ValueError, match="PEFT models can currently only be loaded"):
-            Transformer(TINY_BERT, backend="onnx")
+            Transformer(stsb_bert_tiny_path, backend="onnx")
 
 
 class TestModalityInference:
@@ -1840,16 +1815,12 @@ class TestModalityInference:
 
 
 class TestGetMethodOutputFields:
-    def test_with_model_output_return_type(self):
-        """Should extract field names from a ModelOutput return type, and validate _infer_method_output_name."""
-        model = AutoModel.from_pretrained(TINY_BERT)
+    def test_with_model_output_return_type(self, stsb_bert_tiny_path):
+        """Should extract field names from a ModelOutput return type."""
+        model = AutoModel.from_pretrained(stsb_bert_tiny_path)
         fields = Transformer._get_method_output_fields(model.forward)
         assert fields is not None
         assert "last_hidden_state" in fields
-
-        # _infer_method_output_name: valid name should be returned, invalid should return None
-        assert Transformer._infer_method_output_name("last_hidden_state", model.forward) == "last_hidden_state"
-        assert Transformer._infer_method_output_name("nonexistent_field", model.forward) is None
 
     def test_with_no_return_annotation(self):
         """Should return None when method has no return type annotation."""
@@ -1859,22 +1830,15 @@ class TestGetMethodOutputFields:
 
         assert Transformer._get_method_output_fields(plain_func) is None
 
-    def test_with_exception_in_get_type_hints(self, monkeypatch):
+    def test_with_exception_in_get_type_hints(self, stsb_bert_tiny_path, monkeypatch):
         """Should return None when get_type_hints raises."""
 
         def raise_boom(*a, **kw):
             raise Exception("boom")
 
         monkeypatch.setattr(transformer_module, "get_type_hints", raise_boom)
-        model = AutoModel.from_pretrained(TINY_BERT)
+        model = AutoModel.from_pretrained(stsb_bert_tiny_path)
         assert Transformer._get_method_output_fields(model.forward) is None
-
-
-class TestGetProcessorAttributes:
-    def test_returns_none_for_tokenizer(self, bert_tiny_transformer):
-        """Tokenizer-only processors don't have get_attributes or attributes."""
-        result = bert_tiny_transformer._get_processor_attributes()
-        assert result is None or isinstance(result, (dict, list))
 
 
 class TestSerialization:
@@ -1917,13 +1881,13 @@ class TestSerialization:
         assert reloaded.max_seq_length == 42
         assert reloaded.tokenizer.model_max_length == 42
 
-    def test_processing_kwargs_save_load_roundtrip(self, tmp_path):
+    def test_processing_kwargs_save_load_roundtrip(self, stsb_bert_tiny_path, tmp_path):
         """processing_kwargs should be persisted to config JSON and restored on load."""
         processing_kwargs = {
             "text": {"truncation": "only_first"},
             "chat_template": {"add_generation_prompt": True},
         }
-        transformer = Transformer(TINY_BERT, processing_kwargs=processing_kwargs)
+        transformer = Transformer(stsb_bert_tiny_path, processing_kwargs=processing_kwargs)
         assert transformer.processing_kwargs == processing_kwargs
 
         save_dir = str(tmp_path / "model")
@@ -1959,9 +1923,9 @@ class TestSerialization:
         assert "unpad_inputs" not in config
 
     @pytest.mark.parametrize("unpad_inputs", [True, False])
-    def test_unpad_inputs_save_load_roundtrip(self, tmp_path, unpad_inputs):
+    def test_unpad_inputs_save_load_roundtrip(self, stsb_bert_tiny_path, tmp_path, unpad_inputs):
         """Explicitly set unpad_inputs should appear in the saved config and survive a roundtrip."""
-        transformer = Transformer(TINY_BERT, unpad_inputs=unpad_inputs)
+        transformer = Transformer(stsb_bert_tiny_path, unpad_inputs=unpad_inputs)
         assert transformer.unpad_inputs is unpad_inputs
         save_dir = str(tmp_path / "model")
         transformer.save(save_dir)
@@ -2199,14 +2163,6 @@ class TestEncoderOnlySaveLoadRoundtrip:
     def test_large_model_roundtrip(
         self, tmp_path: Path, model_name: str, expected_class_name: str, extra_kwargs: dict
     ):
-        if parse_version(transformers_version) < parse_version("5.0.0") and expected_class_name == "T5Gemma2Encoder":
-            pytest.skip("T5Gemma2Encoder requires transformers>=5.0.0")
-        if (
-            parse_version(transformers_version) < parse_version("4.54.1")
-            and expected_class_name == "T5GemmaEncoderModel"
-        ):
-            pytest.skip("T5GemmaEncoderModel requires transformers>=4.54.1")
-
         transformer = self._load_transformer(model_name, extra_kwargs)
         assert type(transformer.auto_model).__name__ == expected_class_name
 
@@ -2234,9 +2190,9 @@ class TestEncoderOnlySaveLoadRoundtrip:
 
 
 class TestCanFlattenInputs:
-    def test_false_for_non_feature_extraction_task(self):
+    def test_false_for_non_feature_extraction_task(self, stsb_bert_tiny_path):
         """Flattening requires the feature-extraction task."""
-        transformer = Transformer(TINY_BERT, transformer_task="sequence-classification")
+        transformer = Transformer(stsb_bert_tiny_path, transformer_task="sequence-classification")
         assert transformer._can_flatten_inputs() is False
         assert transformer.can_flatten_inputs is False
 
@@ -2250,27 +2206,27 @@ class TestCanFlattenInputs:
         )
         assert Transformer._can_flatten_inputs(transformer) is False
 
-    def test_false_when_no_flash_attention(self):
+    def test_false_when_no_flash_attention(self, stsb_bert_tiny_path):
         """Without flash attention, flattening should be disabled."""
-        transformer = Transformer(TINY_BERT)
+        transformer = Transformer(stsb_bert_tiny_path)
         # Default attn_implementation is not flash_attention_2
         assert transformer._can_flatten_inputs() is False
         assert transformer.can_flatten_inputs is False
 
-    def test_false_when_backend_incompatible(self, monkeypatch):
+    def test_false_when_backend_incompatible(self, stsb_bert_tiny_path, monkeypatch):
         """If the model's auto_model reports backend incompatibility, flattening is disabled."""
-        transformer = Transformer(TINY_BERT)
+        transformer = Transformer(stsb_bert_tiny_path)
         monkeypatch.setattr(transformer.model, "is_backend_compatible", lambda: False)
         assert transformer._can_flatten_inputs() is False
 
     @pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA not available")
-    def test_true_with_flash_attention(self):
+    def test_true_with_flash_attention(self, stsb_bert_tiny_path):
         """With flash attention and a compatible model, flattening should be enabled."""
         pytest.importorskip("kernels", reason="kernels library not available", exc_type=ImportError)
 
         try:
             transformer = Transformer(
-                TINY_BERT,
+                stsb_bert_tiny_path,
                 model_kwargs={"attn_implementation": "flash_attention_2", "torch_dtype": torch.bfloat16},
             )
         except (ValueError, FileNotFoundError, ImportError) as exc:
@@ -2282,29 +2238,29 @@ class TestCanFlattenInputs:
         assert transformer.can_flatten_inputs is True
         assert transformer.data_collator is not None
 
-    def test_unpad_inputs_false_forces_padding(self):
+    def test_unpad_inputs_false_forces_padding(self, stsb_bert_tiny_path):
         """Setting unpad_inputs=False should disable flattening regardless of prerequisites."""
-        transformer = Transformer(TINY_BERT, unpad_inputs=False)
+        transformer = Transformer(stsb_bert_tiny_path, unpad_inputs=False)
         assert transformer.unpad_inputs is False
         assert transformer.can_flatten_inputs is False
 
-    def test_unpad_inputs_true_warns_when_prerequisites_not_met(self, caplog):
+    def test_unpad_inputs_true_warns_when_prerequisites_not_met(self, stsb_bert_tiny_path, caplog):
         """Setting unpad_inputs=True should warn if prerequisites are not met."""
         with caplog.at_level(logging.WARNING):
-            transformer = Transformer(TINY_BERT, unpad_inputs=True)
+            transformer = Transformer(stsb_bert_tiny_path, unpad_inputs=True)
         assert transformer.can_flatten_inputs is False
         assert "unpad_inputs=True was set" in caplog.text
 
-    def test_unpad_inputs_none_auto_detects(self):
+    def test_unpad_inputs_none_auto_detects(self, stsb_bert_tiny_path):
         """Setting unpad_inputs=None (default) should auto-detect."""
-        transformer = Transformer(TINY_BERT)
+        transformer = Transformer(stsb_bert_tiny_path)
         assert transformer.unpad_inputs is None
         # Without flash attention, auto-detect should disable flattening
         assert transformer.can_flatten_inputs is False
 
-    def test_unpad_inputs_setter_re_evaluates(self):
+    def test_unpad_inputs_setter_re_evaluates(self, stsb_bert_tiny_path):
         """Setting unpad_inputs after init should re-evaluate can_flatten_inputs."""
-        transformer = Transformer(TINY_BERT)
+        transformer = Transformer(stsb_bert_tiny_path)
         assert transformer.can_flatten_inputs is False
 
         # Setting to False explicitly should keep it disabled

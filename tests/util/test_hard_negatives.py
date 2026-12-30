@@ -19,7 +19,7 @@ from torch import Tensor
 
 from sentence_transformers import CrossEncoder
 from sentence_transformers.sentence_transformer.model import SentenceTransformer
-from sentence_transformers.sentence_transformer.modules import StaticEmbedding
+from sentence_transformers.sentence_transformer.modules import BoW, StaticEmbedding
 from sentence_transformers.util import cos_sim, mine_hard_negatives, pairwise_cos_sim
 
 pytest.importorskip("datasets", exc_type=ModuleNotFoundError)
@@ -1023,25 +1023,35 @@ def test_non_faiss_batched_search_matches_single_batch(
             assert batched[column] == single[column]
 
 
-def test_cache(dataset: Dataset, static_retrieval_mrl_en_v1_model: SentenceTransformer, tmp_path: Path) -> None:
-    """Test cache_folder parameter."""
-    model = static_retrieval_mrl_en_v1_model
-    cache_dir = os.path.join(tmp_path, "embeddings_cache")
+def test_cache(tmp_path: Path) -> None:
+    model = SentenceTransformer(modules=[BoW(["red", "blue"])], device="cpu")
+    dataset = Dataset.from_dict({"query": ["red red"], "positive": ["red red red"]})
+    cache_dir = tmp_path / "embeddings_cache"
 
-    # First run should create cache
-    result1 = mine_hard_negatives(dataset=dataset, model=model, cache_folder=cache_dir, verbose=False)
+    def mine(similarity_fn_name: str) -> dict:
+        model.similarity_fn_name = similarity_fn_name
+        return mine_hard_negatives(
+            dataset,
+            model,
+            corpus=["red red blue", "red"],
+            num_negatives=1,
+            output_scores=True,
+            cache_folder=str(cache_dir),
+            verbose=False,
+        )[0]
 
-    # Check that cache files were created
-    cache_files = os.listdir(cache_dir)
-    assert len(cache_files) > 0
-    assert any("query_embeddings" in f for f in cache_files)
-    assert any("corpus_embeddings" in f for f in cache_files)
+    cosine = mine("cosine")
+    assert cosine["negative"] == "red"
+    assert list(cache_dir.glob("query_embeddings_*.npy"))
+    assert list(cache_dir.glob("corpus_embeddings_*.npy"))
 
-    # Second run should use cache
-    result2 = mine_hard_negatives(dataset=dataset, model=model, cache_folder=cache_dir, verbose=False)
+    dot = mine("dot")
+    assert dot["negative"] == "red red blue"
+    assert dot["scores"] == pytest.approx([6.0, 4.0])
 
-    # Results should be the same
-    assert len(result1) == len(result2)
+    model.encode = Mock(side_effect=AssertionError("Expected a cache hit"))
+    assert mine("cosine") == cosine
+    assert mine("dot") == dot
 
 
 def test_cache_respects_prompt(
@@ -1126,7 +1136,7 @@ def test_custom_dataset_transform(dataset: Dataset, static_retrieval_mrl_en_v1_m
     assert result.to_dict() == expected.to_dict()
 
 
-@pytest.mark.parametrize("output_format", ["triplet", "n-tuple"])
+@pytest.mark.parametrize("output_format", ["triplet", "n-tuple", "labeled-list"])
 @pytest.mark.parametrize("output_scores", [False, True])
 @pytest.mark.parametrize("num_negatives", [3, 4])
 def test_uneven_positives_match_expected_rows(
@@ -1174,6 +1184,12 @@ def test_uneven_positives_match_expected_rows(
                     {**row, "negative": negative, "scores": [scores[positive], scores[negative]]}
                     for negative in negatives
                 )
+            elif output_format == "labeled-list":
+                row["passage"] = [positive, *negatives]
+                row["scores"] = [scores[passage] for passage in row["passage"]]
+                if not output_scores:
+                    row["labels"] = [1] + [0] * len(negatives)
+                expected.append(row)
             elif len(negatives) == num_negatives:
                 expected.append(
                     {
@@ -2029,6 +2045,27 @@ def test_min_score_counts_only_remaining_candidates(capsys: pytest.CaptureFixtur
     assert any("Skipped 1 potential negatives" in line and "min_score" in line for line in output.splitlines())
 
 
+@pytest.mark.parametrize("margin", [{"absolute_margin": 0.1}, {"relative_margin": 0.1}])
+def test_margin_uses_hardest_positive_of_each_query(margin: dict[str, float]) -> None:
+    """The harder positive for q is a valid negative for q2, even with identical query embeddings."""
+    model = ControlledNegativeScoreModel()
+    model.embeddings = {
+        text: torch.tensor([score, math.sqrt(1 - score**2)])
+        for text, score in [("q", 1.0), ("p_easy", 0.9), ("p_hard", 0.6), ("n_close", 0.58), ("n_far", 0.3)]
+    }
+    model.embeddings["q2"] = model.embeddings["q"]
+    result = mine_hard_negatives(
+        dataset=Dataset.from_dict({"query": ["q", "q2", "q"], "positive": ["p_easy", "p_easy", "p_hard"]}),
+        model=model,
+        corpus=["n_close", "n_far"],
+        range_max=2,
+        num_negatives=1,
+        verbose=False,
+        **margin,
+    )
+    assert result["negative"] == ["n_far", "n_far", "p_hard"]
+
+
 def test_relative_margin_with_negative_positive_score() -> None:
     """`relative_margin` must not keep a negative that is more similar to the anchor than the
     positive pair when the positive-pair score is negative (#3819)."""
@@ -2196,6 +2233,29 @@ def test_anchor_exclusion_preserves_candidate_window(
             "negative_2": ["n2"],
             "negative_3": ["n3"],
         }
+
+
+def test_cross_encoder_preserves_scores_under_autocast() -> None:
+    """Both candidates round to 0.5 in bfloat16, but only one passes the reranker's threshold."""
+    teacher_scores = {"p": 0.9, "n_more_similar": 0.4992, "n_far": 0.4998}
+
+    def predict(pairs, **kwargs):
+        return torch.tensor([teacher_scores[doc] for _, doc in pairs], dtype=torch.float32)
+
+    with torch.autocast("cpu", dtype=torch.bfloat16):
+        result = mine_hard_negatives(
+            dataset=Dataset.from_dict({"query": ["q"], "positive": ["p"]}),
+            model=ControlledNegativeScoreModel(),
+            cross_encoder=SimpleNamespace(predict=predict),
+            corpus=["n_more_similar", "n_far"],
+            num_negatives=2,
+            min_score=0.4995,
+            output_scores=True,
+            verbose=False,
+        )
+
+    assert result["negative"] == ["n_far"]
+    assert result[0]["scores"] == pytest.approx([0.9, 0.4998])
 
 
 @pytest.mark.parametrize("use_faiss", [False, True])

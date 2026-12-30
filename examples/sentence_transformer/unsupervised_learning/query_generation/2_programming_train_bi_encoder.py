@@ -36,7 +36,7 @@ pooling = Pooling(word_emb.get_embedding_dimension())
 model = SentenceTransformer(modules=[word_emb, pooling])
 
 # MultipleNegativesRankingLoss requires input pairs (query, relevant_passage)
-# and trains the model so that is is suitable for semantic search
+# and trains the model so that it is suitable for semantic search
 train_loss = MultipleNegativesRankingLoss(model)
 
 
@@ -49,7 +49,7 @@ args = SentenceTransformerTrainingArguments(
     output_dir="output/programming-model",
     num_train_epochs=num_epochs,
     per_device_train_batch_size=batch_size,
-    warmup_ratio=0.1,
+    warmup_steps=0.1,
     learning_rate=2e-5,
     save_strategy="no",
     logging_steps=0.01,

@@ -1,15 +1,20 @@
 from __future__ import annotations
 
+import hashlib
+import json
 import logging
 import os
 import tempfile
 from copy import deepcopy
+from functools import cache
 from types import SimpleNamespace
 from unittest.mock import Mock
 
 import numpy as np
 import pytest
 import torch
+from filelock import FileLock
+from huggingface_hub import snapshot_download
 from huggingface_hub.utils import validate_repo_id
 from tokenizers import Tokenizer
 from transformers import PreTrainedTokenizerFast
@@ -71,8 +76,8 @@ def mock_hub_info():
 
 
 @pytest.fixture(scope="session", autouse=True)
-def cache_hub_revision_resolution():
-    """Avoid repeatedly resolving the same Hub revision throughout the integration suite."""
+def cache_hub_revision_resolution(pytestconfig: pytest.Config, tmp_path_factory: pytest.TempPathFactory):
+    """Resolve each Hub revision once per test run, including across local xdist workers."""
     from sentence_transformers.util import file_io
 
     resolve_revision = file_io._hub_resolve_revision
@@ -80,7 +85,34 @@ def cache_hub_revision_resolution():
         yield
         return
 
-    resolved_revisions = {}
+    from huggingface_hub import ResolvedRevision
+
+    shared_dir = None
+    if hasattr(pytestconfig, "workerinput"):
+        shared_dir = tmp_path_factory.getbasetemp().parent / "hub-revisions"
+        shared_dir.mkdir(exist_ok=True)
+
+    @cache
+    def resolve_once(repo_id, repo_type, revision, token):
+        if shared_dir is None:
+            return resolve_revision(repo_id, repo_type=repo_type, revision=revision, token=token)
+
+        key = json.dumps((repo_id, repo_type, revision, token)).encode()
+        path = shared_dir / hashlib.sha256(key).hexdigest()
+        if not path.exists():
+            with FileLock(path.with_suffix(".lock")):
+                if not path.exists():
+                    result = resolve_revision(repo_id, repo_type=repo_type, revision=revision, token=token)
+                    tmp = path.with_suffix(".tmp")
+                    tmp.write_text(result.resolved)
+                    tmp.replace(path)
+                    return result
+        sha = path.read_text()
+        try:
+            return ResolvedRevision(sha, initial=revision, repo_id=repo_id, repo_type=repo_type)
+        except TypeError:
+            # Older Hub versions do not track the repo on ResolvedRevision.
+            return ResolvedRevision(sha, initial=revision)
 
     def cached_resolve_revision(
         repo_id,
@@ -101,17 +133,7 @@ def cache_hub_revision_resolution():
                 token=token,
             )
 
-        key = (repo_id, repo_type, revision, token)
-        if key not in resolved_revisions:
-            resolved_revisions[key] = resolve_revision(
-                repo_id,
-                repo_type=repo_type,
-                revision=revision,
-                cache_dir=cache_dir,
-                local_files_only=False,
-                token=token,
-            )
-        return resolved_revisions[key]
+        return resolve_once(repo_id, repo_type, revision, token)
 
     file_io._hub_resolve_revision = cached_resolve_revision
     try:
@@ -139,10 +161,19 @@ def inference_device(request: pytest.FixtureRequest) -> str:
 
 
 # Sentence Transformers
+STSB_BERT_TINY = "sentence-transformers-testing/stsb-bert-tiny-safetensors"
+
+
 @pytest.fixture(scope="session")
-def _stsb_bert_tiny_model() -> SentenceTransformer:
-    model_id = "sentence-transformers-testing/stsb-bert-tiny-safetensors"
-    model = SentenceTransformer(model_id)
+def stsb_bert_tiny_path() -> str:
+    return snapshot_download(STSB_BERT_TINY, ignore_patterns="*.bin")
+
+
+@pytest.fixture(scope="session")
+def _stsb_bert_tiny_model(stsb_bert_tiny_path: str) -> SentenceTransformer:
+    # DenoisingAutoEncoderLoss reloads the tokenizer and decoder from the encoder's path.
+    model = SentenceTransformer(stsb_bert_tiny_path)
+    model.model_card_data.set_base_model(STSB_BERT_TINY, revision=os.path.basename(stsb_bert_tiny_path))
     model.model_card_data.generate_widget_examples = False  # Disable widget examples generation for testing
     return model
 
@@ -261,8 +292,7 @@ def inference_free_splade_bert_tiny_model(_inference_free_splade_bert_tiny_model
 
 @pytest.fixture(scope="session")
 def _csr_bert_tiny_model() -> SparseEncoder:
-    model_id = "sentence-transformers-testing/stsb-bert-tiny-safetensors"
-    model = SparseEncoder(model_id)
+    model = SparseEncoder(STSB_BERT_TINY)
     model[-1].k = 16
     model[-1].k_aux = 32
     model.model_card_data.generate_widget_examples = False  # Disable widget examples generation for testing
@@ -313,8 +343,19 @@ def sparse_static_embedding_model(tokenizer: Tokenizer) -> SparseEncoder:
 
 
 @pytest.fixture(scope="session")
-def stsb_dataset_dict() -> DatasetDict:
-    return load_dataset("sentence-transformers/stsb")
+def stsb_dataset_dict(pytestconfig: pytest.Config, tmp_path_factory: pytest.TempPathFactory) -> DatasetDict:
+    if not hasattr(pytestconfig, "workerinput"):
+        return load_dataset("sentence-transformers/stsb")
+
+    path = tmp_path_factory.getbasetemp().parent / "stsb"
+    if not path.exists():
+        with FileLock(path.with_suffix(".lock")):
+            if not path.exists():
+                dataset = load_dataset("sentence-transformers/stsb")
+                tmp = tmp_path_factory.mktemp("stsb")
+                dataset.save_to_disk(str(tmp))
+                tmp.rename(path)
+    return DatasetDict.load_from_disk(str(path))
 
 
 @pytest.fixture()

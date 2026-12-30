@@ -19,7 +19,7 @@ from torch.utils.data import BatchSampler, ConcatDataset, DataLoader, RandomSamp
 from transformers import EvalPrediction, PreTrainedTokenizerBase, Trainer, TrainerCallback
 from transformers.feature_extraction_utils import FeatureExtractionMixin
 from transformers.image_processing_utils import BaseImageProcessor
-from transformers.integrations import WandbCallback
+from transformers.integrations import TrackioCallback, WandbCallback
 from transformers.processing_utils import ProcessorMixin
 from transformers.trainer import (
     OPTIMIZER_NAME,
@@ -73,13 +73,6 @@ if is_training_available():
     from accelerate.utils import broadcast_object_list
 
 logger = logging.getLogger(__name__)
-
-# The TrackioCallback is only available in the v4.54+ of transformers, but I'd like to keep Sentence Transformers
-# compatible with older versions of transformers as well, so we import it conditionally
-try:
-    from transformers.integrations import TrackioCallback
-except ImportError:
-    TrackioCallback = None
 
 
 class _OptimizerZeroGradCallback(TrainerCallback):
@@ -215,19 +208,11 @@ class BaseTrainer(Trainer, ABC):
                         "instead of an initialized loss instance."
                     )
 
-        if model is None:
-            if model_init is not None:
-                self.model_init = model_init
-                model = self.call_model_init()
-            else:
-                raise RuntimeError(f"`{self.__class__.__name__}` requires either a `model` or `model_init` argument")
-        else:
-            if model_init is not None:
-                logger.warning(
-                    f"`{self.__class__.__name__}` requires either a `model` or `model_init` argument, but not both. "
-                    "`model_init` will overwrite your model when calling the `train` method."
-                )
-            self.model_init = model_init
+            if model is not None:
+                logger.warning("Both `model` and `model_init` were provided. Using `model_init`.")
+                model = None
+        elif model is None:
+            raise RuntimeError(f"`{self.__class__.__name__}` requires either a `model` or `model_init` argument")
 
         if compute_metrics is not None:
             logger.warning(
@@ -241,23 +226,6 @@ class BaseTrainer(Trainer, ABC):
         default_args_dict = self.training_args_class(
             output_dir="unused", accelerator_config={"use_configured_state": True}
         ).to_dict()
-
-        # If the model ID is set via the ...TrainingArguments, but not via the ...sModelCardData,
-        # then we can set it here for the model card regardless
-        if args.hub_model_id and not model.model_card_data.model_id:
-            model.model_card_data.set_model_id(args.hub_model_id)
-
-        if (
-            processing_class is None
-            and hasattr(model, "processor")
-            and isinstance(
-                model.processor, (PreTrainedTokenizerBase, BaseImageProcessor, FeatureExtractionMixin, ProcessorMixin)
-            )
-        ):
-            processing_class = model.processor
-
-        if data_collator is None:
-            data_collator = self.get_data_collator(model=model, args=args, processing_class=processing_class)
 
         for dataset_name, dataset in zip(["train", "eval"], [train_dataset, eval_dataset]):
             if isinstance(dataset, IterableDataset) and dataset.column_names is None:
@@ -292,8 +260,13 @@ class BaseTrainer(Trainer, ABC):
                 "or set `args.eval_strategy='no'` to skip evaluation."
             )
 
+        self._model_processor = None
+        self.processing_class = processing_class
+        if model is not None:
+            self._prepare_model_for_training(model, args)
+
         super().__init__(
-            model=None if self.model_init else model,
+            model=model,
             args=args,
             data_collator=data_collator,
             train_dataset=train_dataset,
@@ -306,6 +279,16 @@ class BaseTrainer(Trainer, ABC):
             optimizer_cls_and_kwargs=optimizer_cls_and_kwargs,
             preprocess_logits_for_metrics=preprocess_logits_for_metrics,
         )
+        self._use_default_collator = data_collator is None
+        if self._use_default_collator:
+            self.data_collator = self.get_data_collator(
+                model=self.model, args=args, processing_class=self.processing_class
+            )
+
+        # Trainer skips get_optimizer_cls_and_kwargs when this attribute is set.
+        self._optimizer_cls_and_kwargs = optimizer_cls_and_kwargs
+        self.optimizer_cls_and_kwargs = None
+
         # If the eval_dataset is "dummy", then we set it back to None
         if self.eval_dataset == "dummy":
             self.eval_dataset = None
@@ -327,9 +310,7 @@ class BaseTrainer(Trainer, ABC):
         # Set the W&B or Trackio project via environment variables if it's not already set
         if any(isinstance(callback, WandbCallback) for callback in self.callback_handler.callbacks):
             os.environ.setdefault("WANDB_PROJECT", "sentence-transformers")
-        if TrackioCallback is not None and any(
-            isinstance(callback, TrackioCallback) for callback in self.callback_handler.callbacks
-        ):
+        if any(isinstance(callback, TrackioCallback) for callback in self.callback_handler.callbacks):
             os.environ.setdefault("TRACKIO_PROJECT", "sentence-transformers")
 
         if loss is None:
@@ -369,6 +350,27 @@ class BaseTrainer(Trainer, ABC):
         self._eval_dataloaders: dict[str, DataLoader] = {}
         self.add_model_card_callback(default_args_dict)
         self.add_callback(_OptimizerZeroGradCallback())
+
+    @property
+    def processing_class(self):
+        return self._processing_class if self._processing_class is not None else self._model_processor
+
+    @processing_class.setter
+    def processing_class(self, value):
+        self._processing_class = value
+
+    def _prepare_model_for_training(self, model: BaseModel, args: BaseTrainingArguments) -> None:
+        if args.hub_model_id and not model.model_card_data.model_id:
+            model.model_card_data.set_model_id(args.hub_model_id)
+
+        processor = getattr(model, "processor", None) if self._processing_class is None else None
+        if not isinstance(
+            processor, (PreTrainedTokenizerBase, BaseImageProcessor, FeatureExtractionMixin, ProcessorMixin)
+        ):
+            processor = None
+        # Store the model's processor separately because Trainer.__init__ assigns
+        # self.processing_class after calling model_init, even when the argument is None.
+        self._model_processor = processor
 
     def get_data_collator(
         self,
@@ -434,8 +436,18 @@ class BaseTrainer(Trainer, ABC):
 
     def call_model_init(self, trial=None) -> BaseModel:
         model = super().call_model_init(trial=trial)
+        self._prepare_model_for_training(model, self.args)
         if not hasattr(self, "loss"):
             return model
+
+        self.callback_handler.processing_class = self.processing_class
+        if self._use_default_collator:
+            self.data_collator = self.get_data_collator(
+                model=model, args=self.args, processing_class=self.processing_class
+            )
+            # Eval loaders retain the previous model through the collator.
+            self._eval_dataloaders.clear()
+            self.callback_handler.eval_dataloader = None
 
         if isinstance(self.loss_init, dict):
             for key, loss_fn in self.loss_init.items():
@@ -616,7 +628,7 @@ class BaseTrainer(Trainer, ABC):
             # If we don't copy the logs, we'll include the loss components in the on_evaluate as well,
             # whereas we prefer to have them only in the on_log
             logs = logs.copy()
-            # Transformers v4/v5 compatibility: v5.2 moves _nested_gather to `transformers.trainer_pt_utils`,
+            # Transformers v5.2 moved _nested_gather to `transformers.trainer_pt_utils`,
             # see https://github.com/huggingface/transformers/pull/43744
             loss_components = self._synchronized_loss_components(self.accum_loss_components[training_type])
             if hasattr(self, "_nested_gather"):
@@ -1073,14 +1085,7 @@ class BaseTrainer(Trainer, ABC):
         os.makedirs(output_dir, exist_ok=True)
         logger.info(f"Saving model checkpoint to {output_dir}")
 
-        # Transformers v5.0.0 removed the `save_safetensors` argument from the Training Arguments,
-        # so we check for its existence first
-        if hasattr(self.args, "save_safetensors"):
-            self.model.save_pretrained(output_dir, safe_serialization=self.args.save_safetensors)
-        else:
-            self.model.save_pretrained(output_dir)
-
-        # Transformers v4.46.0 changed the `tokenizer` attribute to a more general `processing_class` attribute
+        self.model.save_pretrained(output_dir)
         if self.processing_class is not None:
             self.processing_class.save_pretrained(output_dir)
 
@@ -1319,84 +1324,67 @@ class BaseTrainer(Trainer, ABC):
     def get_optimizer_cls_and_kwargs(
         self, args: BaseTrainingArguments, model: BaseModel | None = None
     ) -> tuple[Any, Any]:
-        """
-        We have to override the optimizer_grouped_parameters because the Trainer superclass bases it on the `model`
-        itself, but the BaseModel losses can have weights that should be updated as well, e.g.
-        SoftmaxLoss (see #2872).
-
-        This method requires `transformers` >= 4.43.0.
-        """
-
-        if isinstance(self.loss, dict):
-            loss_model = nn.Sequential(OrderedDict(self.loss))
+        """Include trainable parameters owned by the loss, such as the SoftmaxLoss classifier."""
+        loss_model = self.loss
+        if self._optimizer_cls_and_kwargs is None:
+            if isinstance(loss_model, dict):
+                loss_model = nn.Sequential(OrderedDict(loss_model))
+            optimizer_cls, optimizer_kwargs = super().get_optimizer_cls_and_kwargs(args, loss_model)
         else:
-            loss_model = self.loss
-        optimizer_cls, optimizer_kwargs = super().get_optimizer_cls_and_kwargs(args, loss_model)
+            optimizer_cls, optimizer_kwargs = self._optimizer_cls_and_kwargs
+            optimizer_kwargs = optimizer_kwargs.copy()
 
-        # If the kwargs were not overridden by the super() call, then we should override them here so that the potential
-        # weights in the loss(es) can also be updated.
-        decay_parameters = self.get_decay_parameter_names(loss_model)
-        if not {"params", "model", "optimizer_dict"} & set(optimizer_kwargs.keys()):
-            optimizer_kwargs["optimizer_dict"] = [
-                {
-                    "params": [
-                        p for n, p in loss_model.named_parameters() if (n in decay_parameters and p.requires_grad)
-                    ],
-                    "weight_decay": self.args.weight_decay,
-                },
-                {
-                    "params": [
-                        p for n, p in loss_model.named_parameters() if (n not in decay_parameters and p.requires_grad)
-                    ],
-                    "weight_decay": 0.0,
-                },
+        if "model" in optimizer_kwargs or "optimizer_dict" in optimizer_kwargs:
+            if args.learning_rate_mapping:
+                raise ValueError(
+                    "`learning_rate_mapping` is not supported for optimizers that use `model` or `optimizer_dict`."
+                )
+            return optimizer_cls, optimizer_kwargs
+
+        # Optimizer factories and explicit parameter groups control parameter selection.
+        if self._optimizer_cls_and_kwargs is not None and (
+            not inspect.isclass(optimizer_cls)
+            or not issubclass(optimizer_cls, torch.optim.Optimizer)
+            or "params" in optimizer_kwargs
+        ):
+            return optimizer_cls, optimizer_kwargs
+
+        # Custom optimizers only need dataset names for learning rate matching.
+        losses = loss_model if isinstance(loss_model, dict) else {"": loss_model}
+        param_names = {}
+        decay_params = set()
+        for dataset, loss in losses.items():
+            decay_names = set(self.get_decay_parameter_names(loss))
+            for name, param in loss.named_parameters():
+                if not param.requires_grad or param in param_names:
+                    continue
+                param_names[param] = f"{dataset}.{name}" if dataset else name
+                if name in decay_names:
+                    decay_params.add(param)
+
+        def parameter_groups(params, **kwargs):
+            return [
+                {"params": [p for p in params if p in decay_params], "weight_decay": args.weight_decay, **kwargs},
+                {"params": [p for p in params if p not in decay_params], "weight_decay": 0.0, **kwargs},
             ]
 
-        # One of "params", "model", or "optimizer_dict" should be in the optimizer_kwargs
-        for parameter_pattern, learning_rate in args.learning_rate_mapping.items():
-            # Check which optimizer parameter key is present
-            optimizer_param_keys = set(optimizer_kwargs.keys()) & {"params", "model", "optimizer_dict"}
-            optimizer_param_key = optimizer_param_keys.pop() if optimizer_param_keys else "optimizer_dict"
+        if "params" in optimizer_kwargs:
+            groups = optimizer_kwargs["params"]
+        else:
+            groups = parameter_groups(param_names)
+            optimizer_kwargs["optimizer_dict"] = groups
 
-            # Get parameters that match the pattern
-            matching_params = {
-                n: p for n, p in loss_model.named_parameters() if p.requires_grad and re.search(parameter_pattern, n)
-            }
-
-            if matching_params:
-                # Remove matching parameters from existing optimizer groups
-                for group in optimizer_kwargs[optimizer_param_key]:
-                    if "params" in group:
-                        group["params"] = [
-                            p for p in group["params"] if all(p is not param for param in matching_params.values())
-                        ]
-            else:
+        for pattern, learning_rate in args.learning_rate_mapping.items():
+            matching = {p: name for p, name in param_names.items() if re.search(pattern, name)}
+            if not matching:
                 raise ValueError(
-                    f"No trainable parameters found matching the pattern '{parameter_pattern}' in the model. "
+                    f"No trainable parameters found matching the pattern '{pattern}' in the model. "
                     "Please check the pattern or unfreeze the target parameters."
                 )
 
-            # Add new optimizer group with matching parameters
-            # decay_parameters = self.get_decay_parameter_names(loss_model)
-            matching_params_with_decay = {n: p for n, p in matching_params.items() if n in decay_parameters}
-            matching_params_without_decay = {n: p for n, p in matching_params.items() if n not in decay_parameters}
-
-            if matching_params_with_decay:
-                optimizer_kwargs[optimizer_param_key].append(
-                    {
-                        "params": list(matching_params_with_decay.values()),
-                        "lr": learning_rate,
-                        "weight_decay": self.args.weight_decay,
-                    }
-                )
-
-            if matching_params_without_decay:
-                optimizer_kwargs[optimizer_param_key].append(
-                    {
-                        "params": list(matching_params_without_decay.values()),
-                        "lr": learning_rate,
-                        "weight_decay": 0.0,
-                    }
-                )
+            for group in groups:
+                if "params" in group:
+                    group["params"] = [p for p in group["params"] if p not in matching]
+            groups.extend(group for group in parameter_groups(matching, lr=learning_rate) if group["params"])
 
         return optimizer_cls, optimizer_kwargs
