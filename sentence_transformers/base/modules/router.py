@@ -399,7 +399,7 @@ class Router(InputModule):
         # No route found
         return None
 
-    def _resolve_route(self, task: str | None = None, modality: str | tuple[str, ...] | None = None) -> str | None:
+    def _resolve_route(self, task: str | None = None, modality: str | tuple[str, ...] | None = None) -> str:
         route = self._resolve_route_name(task=task, modality=modality)
 
         # Fall back to default route if no route was found

@@ -13,10 +13,10 @@ import tempfile
 import traceback
 from abc import ABC, abstractmethod
 from collections import OrderedDict, UserDict
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from copy import deepcopy
 from functools import cached_property
-from itertools import chain
+from itertools import chain, islice
 from multiprocessing import Queue
 from pathlib import Path
 from threading import Lock
@@ -35,14 +35,19 @@ import transformers
 from huggingface_hub import CardData, HfApi
 from packaging import version
 from torch import Tensor, nn
-from tqdm.autonotebook import trange
+from tqdm.autonotebook import tqdm, trange
 from transformers import PreTrainedModel, is_datasets_available
 from transformers.dynamic_module_utils import get_relative_import_files
 from transformers.utils import logging as transformers_logging
 
 from sentence_transformers import __version__
 from sentence_transformers.base.evaluation import BaseEvaluator
-from sentence_transformers.base.modality import infer_batch_modality, is_message_dict, raise_unsupported_modality_error
+from sentence_transformers.base.modality import (
+    infer_batch_modality,
+    infer_uniform_modality,
+    is_message_dict,
+    raise_unsupported_modality_error,
+)
 from sentence_transformers.base.modality_types import Modality, PairInput, SingleInput
 from sentence_transformers.base.model_card import BaseModelCardData, generate_model_card
 from sentence_transformers.base.modules import Module, Router, Transformer
@@ -563,40 +568,26 @@ class BaseModel(nn.Sequential, PeftAdapterMixin, ABC):
         return False
 
     @staticmethod
-    def _interleave_sorted_indices(sorted_idx: np.ndarray) -> np.ndarray:
-        """Interleave a largest-to-smallest sorted index array so that each consecutive batch
-        contains a mix of long and short inputs.
-
-        When text-only inputs are flattened via flash attention, there is no padding. Total tokens per
-        batch equals the sum of actual lengths. Grouping all long inputs together creates peak-memory
-        batches, while grouping all short inputs together under-utilises the GPU. Interleaving
-        (largest, smallest, 2nd largest, 2nd smallest, ...) balances the total token count
-        across batches for more uniform memory usage.
-        """
-        n = len(sorted_idx)
-        interleaved = np.empty(n, dtype=sorted_idx.dtype)
-        interleaved[0::2] = sorted_idx[: (n + 1) // 2]
-        interleaved[1::2] = sorted_idx[n - 1 : (n - 1) // 2 : -1]
-        return interleaved
+    def _interleave_sorted_indices(sorted_idx: np.ndarray, batch_size: int) -> np.ndarray:
+        """Balance unpadded batches by distributing inputs from longest to shortest, reversing direction each round."""
+        num_batches, remainder = divmod(len(sorted_idx), batch_size)
+        # Reserve middle lengths for the partial batch so full batches get both extremes.
+        mid = num_batches * batch_size // 2
+        tail = sorted_idx[mid : mid + remainder]
+        # Each column is a batch. Reversing alternate rows pairs longer inputs with shorter ones.
+        rows = np.concatenate((sorted_idx[:mid], sorted_idx[mid + remainder :])).reshape(batch_size, num_batches)
+        rows[1::2] = rows[1::2, ::-1]
+        return np.concatenate((rows.T, tail), axis=None)
 
     @staticmethod
     def _input_length(sample) -> int:
-        """Estimate the "size" of an input sample for length-based batch sorting.
-
-        The exact value doesn't matter, it's only used to group similarly sized
-        inputs together so that padding waste is minimised within each batch.
-        """
-        # Strings -> character count (decent proxy for token count). Checked first
-        # because it's the most common input type and avoids heavier checks.
+        """Estimate input size for sorting before preprocessing, using character count for text."""
         if isinstance(sample, str):
             return len(sample)
 
-        # Text pair or non-text pair
-        if isinstance(sample, (tuple, list)):
-            if sample and not is_message_dict(sample[0]):
-                return sum(BaseModel._input_length(s) for s in sample)
+        if isinstance(sample, (tuple, list)) and sample:
+            return sum(BaseModel._input_length(item) for item in sample)
 
-        # Dict inputs: audio/video wrappers, messages, multimodal dicts
         if isinstance(sample, dict):
             if "array" in sample:
                 return BaseModel._input_length(sample["array"])
@@ -607,18 +598,13 @@ class BaseModel(nn.Sequential, PeftAdapterMixin, ABC):
                 if isinstance(content, list):
                     return sum(len(str(item.get("text", ""))) for item in content if isinstance(item, dict))
                 return 1
-            # Multimodal dict: sum of component sizes
-            return sum(BaseModel._input_length(v) for v in sample.values())
+            return sum(BaseModel._input_length(value) for value in sample.values())
 
-        # List of message dicts
-        if isinstance(sample, list) and sample and isinstance(sample[0], dict):
-            return sum(BaseModel._input_length(msg) for msg in sample)
+        if isinstance(sample, np.ndarray):
+            return sample.size
+        if isinstance(sample, Tensor):
+            return sample.numel()
 
-        # Tensors / arrays -> total number of elements
-        if isinstance(sample, (np.ndarray, torch.Tensor)):
-            return sample.nelement() if isinstance(sample, torch.Tensor) else sample.size
-
-        # PIL Image -> pixel count
         try:
             from PIL.Image import Image as PILImage
 
@@ -628,6 +614,194 @@ class BaseModel(nn.Sequential, PeftAdapterMixin, ABC):
             pass
 
         return 1
+
+    def _inference_batches(
+        self,
+        inputs: list,
+        batch_size: int,
+        show_progress_bar: bool,
+        preprocess_kwargs: dict[str, Any],
+        *,
+        sort_by_tokens: bool = True,
+        interleave: bool = True,
+        desc: str = "Batches",
+    ) -> Iterator[tuple[np.ndarray, dict[str, Any]]]:
+        """Yield original input indices and preprocessed features for each inference batch.
+
+        We first sort by estimated input size (character count for text), then optionally refine
+        the order depending on how the model handles padding.
+
+        - Without padding, interleave long and short inputs to balance token counts across
+          batches and reduce peak memory.
+        - With padding, re-sort by actual token count after preprocessing to minimize padding.
+
+        Callers use the yielded indices to restore the original input order.
+        """
+        # 1. Sort by character count or estimated size.
+        order = np.argsort([-self._input_length(sample) for sample in inputs])
+        transformer = None
+        if (interleave or sort_by_tokens) and 1 < batch_size < len(inputs):
+            transformer = self._get_input_transformer(inputs, **preprocess_kwargs)
+        should_flatten = transformer is not None and transformer._should_flatten_inputs(inputs, **preprocess_kwargs)
+
+        # 2. Optionally interleave long and short inputs for unpadded inference.
+        if interleave and should_flatten:
+            order = self._interleave_sorted_indices(order, batch_size)
+
+        # 3. Preprocess at the requested batch size.
+        batches = self._preprocess_batches(inputs, order, batch_size, preprocess_kwargs)
+
+        # 4. Optionally re-sort by token count to minimize padding.
+        if (
+            sort_by_tokens
+            and transformer is not None
+            and not should_flatten
+            and transformer.tokenizer is not None
+            and transformer._can_adjust_padding(preprocess_kwargs.get("processing_kwargs"))
+        ):
+            batches = self._resort_batches_by_token_count(batches, batch_size, transformer.tokenizer.padding_side)
+
+        if show_progress_bar:
+            batches = tqdm(batches, total=math.ceil(len(inputs) / batch_size), desc=desc)
+        yield from batches
+
+    def _get_input_transformer(
+        self, inputs: list, task: str | None = None, modality: Modality | None = None, **kwargs
+    ) -> Transformer | None:
+        """Return the input Transformer for interleaving or token sorting, or None to keep the initial sort."""
+        first = self[0]
+        if isinstance(first, Router):
+            # Mixed inputs can take different routes once split into batches.
+            modality = modality or infer_uniform_modality(inputs, first.modalities)
+            if modality is None:
+                return None
+            route = first._resolve_route(task=task, modality=modality)
+            first = next(first.sub_modules[route].children(), None)
+        # Query expansion needs the pad positions that flattening or trimming would remove.
+        if not isinstance(first, Transformer) or (task == "query" and first.query_expansion is not None):
+            return None
+        return first
+
+    def _preprocess_batches(
+        self, inputs: list, order: np.ndarray, batch_size: int, kwargs: dict[str, Any]
+    ) -> Iterator[tuple[np.ndarray, dict[str, Any]]]:
+        """Preprocess at the requested batch size so we can reuse each batch as is if re-sorting fails."""
+        for start in range(0, len(order), batch_size):
+            indices = order[start : start + batch_size]
+            yield indices, self.preprocess([inputs[i] for i in indices], **kwargs)
+
+    def _resort_batches_by_token_count(
+        self, batches: Iterator[tuple[np.ndarray, dict[str, Any]]], batch_size: int, padding_side: str
+    ) -> Iterator[tuple[np.ndarray, dict[str, Any]]]:
+        """Re-sort up to eight preprocessed batches at a time and trim each batch to its longest sequence."""
+        pad_left = padding_side == "left"
+        while True:
+            # 1. Buffer a few batches to re-sort across batch boundaries while keeping memory use bounded.
+            window = []
+            counts = []
+            # TODO: Revisit whether 8 is optimal for token-based re-sorting.
+            for indices, features in islice(batches, 8):
+                window.append((indices, features))
+                lengths = self._token_lengths(features, len(indices), pad_left, window[0][1])
+                if lengths is None:
+                    # If we can't safely re-sort by token count, keep the original batch order from here on.
+                    for ids, batch in window:
+                        # Copy to avoid retaining GPU tensors added in place during inference.
+                        yield ids, batch.copy()
+                    yield from batches
+                    return
+                counts.append(lengths)
+
+            if len(window) < 2:
+                yield from window
+                return
+
+            # 2. Give all rows the same width so we can select rows from different batches together.
+            merged = self._merge_token_batches(window, counts, batch_size, pad_left)
+            if merged is None:
+                # With no padding to remove, the batches are already optimal.
+                for ids, batch in sorted(window, key=lambda pair: pair[1]["input_ids"].size(1), reverse=True):
+                    # Copy to avoid retaining GPU tensors added in place during inference.
+                    yield ids, batch.copy()
+                continue
+
+            # 3. Group rows by token count, keeping the original input indices aligned with the features.
+            indices = np.concatenate([ids for ids, _ in window])
+            lengths, order = torch.cat(counts).sort(descending=True, stable=True)
+            # The first row of each batch determines its width.
+            widths = lengths[::batch_size].tolist()
+            for width, selected in zip(widths, order.split(batch_size), strict=True):
+                columns = slice(-width, None) if pad_left else slice(None, width)
+                batch = {
+                    key: value[:, columns].index_select(0, selected) if isinstance(value, Tensor) else value
+                    for key, value in merged.items()
+                }
+                yield indices[selected.numpy()], batch
+
+    @staticmethod
+    def _merge_token_batches(
+        window: list[tuple[np.ndarray, dict[str, Any]]], counts: list[Tensor], batch_size: int, pad_left: bool
+    ) -> dict[str, Any] | None:
+        """Pad to a common width using the processor's own padding values."""
+        # Find one padded position to read each feature's pad value, which need not be zero.
+        for (_, batch), lengths in zip(window, counts):
+            if lengths.min() < batch["input_ids"].size(1):
+                row = int(lengths.argmin())
+                break
+        else:
+            return None
+
+        rows = sum(len(ids) for ids, _ in window)
+        width = max(features["input_ids"].size(1) for _, features in window)
+        merged = dict(batch)
+        for key, value in batch.items():
+            if not isinstance(value, Tensor):
+                continue
+            pad = value[row, 0 if pad_left else -1]
+            merged[key] = pad.expand(rows, width, *pad.shape).clone()
+            # Align tokens against the unpadded edge so any extra padding stays on the correct side.
+            for target, (_, features) in zip(merged[key].split(batch_size), window):
+                source = features[key]
+                columns = slice(-source.size(1), None) if pad_left else slice(None, source.size(1))
+                target[:, columns] = source
+        return merged
+
+    @staticmethod
+    def _token_lengths(features: dict[str, Any], rows: int, pad_left: bool, first: dict[str, Any]) -> Tensor | None:
+        """Return token counts, or None if reordering rows or trimming columns could change the inputs."""
+        if features.get("modality") not in (None, "text", "message"):
+            return None
+        if "position_ids" in features:
+            return None
+        ids = features.get("input_ids")
+        mask = features.get("attention_mask")
+        if not isinstance(ids, Tensor) or ids.ndim != 2 or ids.size(0) != rows:
+            return None
+        if not isinstance(mask, Tensor) or mask.shape != ids.shape or features.keys() != first.keys():
+            return None
+
+        # We slice every tensor like input_ids. Scalar metadata is shared by all rows and must agree across batches.
+        for key, value in features.items():
+            other = first[key]
+            if type(value) is not type(other):
+                return None
+            if isinstance(value, Tensor):
+                if value.device.type != "cpu" or value.shape[:2] != ids.shape:
+                    return None
+                if value.dtype != other.dtype or value.shape[2:] != other.shape[2:]:
+                    return None
+            elif value is not None and (not isinstance(value, (str, int, float)) or value != other):
+                return None
+
+        # With dynamic padding, the longest sequence fills the batch width.
+        lengths = mask.sum(dim=1, dtype=torch.long)
+        width = ids.shape[1]
+        if lengths.min() < 1 or lengths.max() != width:
+            return None
+        # Trimming by token count requires consecutive 1s with 0s only on the expected padding side.
+        positions = torch.arange(width, device=mask.device)
+        expected = positions >= width - lengths[:, None] if pad_left else positions < lengths[:, None]
+        return lengths if torch.equal(mask, expected) else None
 
     def forward(self, input: dict[str, Tensor], **kwargs) -> dict[str, Tensor]:
         """Forward pass through all modules in the model."""

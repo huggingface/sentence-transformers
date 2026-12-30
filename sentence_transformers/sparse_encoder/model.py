@@ -8,7 +8,6 @@ from typing import TYPE_CHECKING, Any, ClassVar, Literal, overload
 import numpy as np
 import torch
 from torch import Tensor, nn
-from tqdm.autonotebook import tqdm
 from transformers import AutoConfig, PretrainedConfig
 from transformers.modeling_utils import PreTrainedModel
 from transformers.utils import logging as transformers_logging
@@ -794,17 +793,14 @@ class SparseEncoder(BaseModel):
             forward_kwargs["max_active_dims"] = max_active_dims
 
         batches = []
-        length_sorted_idx = np.argsort([-self._input_length(sen) for sen in inputs])
-        if self._can_flatten_inputs():
-            length_sorted_idx = self._interleave_sorted_indices(length_sorted_idx)
-        inputs_sorted = [inputs[idx] for idx in length_sorted_idx]
-
-        batch_starts = range(0, len(inputs_sorted), batch_size)
-        if show_progress_bar:
-            batch_starts = tqdm(batch_starts, desc="Batches")
-        for start_index in batch_starts:
-            inputs_batch = inputs_sorted[start_index : start_index + batch_size]
-            features = self.preprocess(inputs_batch, prompt=prompt, **kwargs)
+        input_order = []
+        for indices, features in self._inference_batches(
+            inputs=inputs,
+            batch_size=batch_size,
+            show_progress_bar=show_progress_bar,
+            preprocess_kwargs={"prompt": prompt, **kwargs},
+        ):
+            input_order.append(indices)
             features = batch_to_device(features, device)
 
             with torch.inference_mode():
@@ -821,7 +817,7 @@ class SparseEncoder(BaseModel):
 
             batches.append(embeddings)
 
-        original_order = np.argsort(length_sorted_idx)
+        original_order = np.argsort(np.concatenate(input_order))
         if convert_to_sparse_tensor and batches[0].device.type in ("cpu", "cuda") and batches[0].sparse_dim() == 2:
             embeddings = batches[0] if len(batches) == 1 else torch.cat(batches)
             return embeddings.index_select(0, torch.as_tensor(original_order, device=embeddings.device))

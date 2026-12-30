@@ -13,7 +13,6 @@ from typing import TYPE_CHECKING, Any, ClassVar, Literal, overload
 import numpy as np
 import torch
 from torch import Tensor, nn
-from tqdm.autonotebook import tqdm
 from transformers import AddedToken
 from transformers.utils import logging as transformers_logging
 from typing_extensions import TypeIs
@@ -974,17 +973,16 @@ class MultiVectorEncoder(BaseModel):
         device = self._resolve_inference_device(device)
         self.eval()
 
-        all_embeddings: list[Any] = []
-        length_sorted_idx = np.argsort([-self._input_length(sen) for sen in inputs])
-        inputs_sorted = [inputs[idx] for idx in length_sorted_idx]
-
-        batch_starts = range(0, len(inputs_sorted), batch_size)
-        if show_progress_bar:
-            desc = f"Encoding {'queries' if is_query else 'documents'}"
-            batch_starts = tqdm(batch_starts, desc=desc)
-        for start_index in batch_starts:
-            inputs_batch = inputs_sorted[start_index : start_index + batch_size]
-            features = self.preprocess(inputs_batch, prompt=prompt, task=task, **kwargs)
+        all_embeddings: list[Any] = [None] * len(inputs)
+        for indices, features in self._inference_batches(
+            inputs=inputs,
+            batch_size=batch_size,
+            show_progress_bar=show_progress_bar,
+            preprocess_kwargs={"prompt": prompt, "task": task, **kwargs},
+            sort_by_tokens=output_value is not None,
+            interleave=False,
+            desc=f"Encoding {'queries' if is_query else 'documents'}",
+        ):
             features = batch_to_device(features, device)
 
             with torch.inference_mode():
@@ -1008,14 +1006,14 @@ class MultiVectorEncoder(BaseModel):
                         )
                     # Raw per-input module outputs, unsliced. Batch-first tensors are split per
                     # input, other values (ints, strings, flattened tensors) are carried as-is.
-                    for idx in range(len(inputs_batch)):
+                    for row, idx in enumerate(indices):
                         item = {}
                         for name, value in features.items():
                             is_batch_first = (
-                                isinstance(value, Tensor) and value.ndim > 0 and value.shape[0] == len(inputs_batch)
+                                isinstance(value, Tensor) and value.ndim > 0 and value.shape[0] == len(indices)
                             )
-                            item[name] = value[idx] if is_batch_first else value
-                        all_embeddings.append(item)
+                            item[name] = value[row] if is_batch_first else value
+                        all_embeddings[idx] = item
                     continue
                 batch_embeddings = _unpad_token_embeddings(features)
                 if normalize_embeddings:
@@ -1038,10 +1036,8 @@ class MultiVectorEncoder(BaseModel):
             if save_to_cpu:
                 batch_embeddings = [emb.cpu() for emb in batch_embeddings]
 
-            all_embeddings.extend(batch_embeddings)
-
-        # Restore original order
-        all_embeddings = [all_embeddings[idx] for idx in np.argsort(length_sorted_idx)]
+            for idx, embedding in zip(indices, batch_embeddings, strict=True):
+                all_embeddings[idx] = embedding
 
         return all_embeddings
 

@@ -11,6 +11,21 @@ import torch
 from sentence_transformers import SentenceTransformer
 
 
+@pytest.mark.parametrize("padding_side", ["left", "right"])
+def test_encode_preserves_explicit_padding(stsb_bert_tiny_model: SentenceTransformer, padding_side: str) -> None:
+    model = stsb_bert_tiny_model
+    model.tokenizer.padding_side = padding_side
+    options = {"text": {"padding": "max_length", "max_length": 16}}
+    texts = ["the first sentence", "hi", "one two three four", "last"]
+    expected = model.preprocess(texts, processing_kwargs=options)
+    batches = []
+    with model.register_forward_pre_hook(lambda module, args: batches.append(args[0]["input_ids"])):
+        model.encode(texts, batch_size=2, processing_kwargs=options)
+
+    order = np.argsort([-len(t) for t in texts])
+    torch.testing.assert_close(torch.cat(batches).cpu(), expected["input_ids"][order])
+
+
 @pytest.mark.parametrize("padding_side", ["right", "left"])
 def test_encode_token_embeddings(stsb_bert_tiny_model: SentenceTransformer, padding_side: str) -> None:
     """

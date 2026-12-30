@@ -590,6 +590,22 @@ class InputFormatter:
         """Whether a single input is a text pair, i.e. cross-encoder ``(query, document)`` input."""
         return isinstance(value, (tuple, list)) and len(value) == 2 and all(isinstance(part, str) for part in value)
 
+    def is_text_only(self, sample: Any) -> bool:
+        """Check one raw input without decoding media or converting it to messages."""
+        if _is_non_text_pair(sample):
+            return False
+        # A pair may be wrapped in a text dict. Either string can become media in a message.
+        value = sample["text"] if isinstance(sample, dict) and sample.keys() == {"text"} else sample
+        if self.is_text_pair(value):
+            return all(infer_modality(part, self.supported_modalities) == "text" for part in value)
+        try:
+            modality = infer_modality(sample, self.supported_modalities)
+        except (TypeError, ValueError):
+            return False
+        if modality == "message":
+            return self.is_text_only_messages([[sample] if isinstance(sample, dict) else sample])
+        return modality == "text"
+
     @staticmethod
     def is_text_only_messages(messages_batch: list[list[dict[str, Any]]]) -> bool:
         """Check whether all messages in a batch contain only text content.
@@ -807,6 +823,18 @@ def infer_modality(
                 f"Unsupported input type: {type(sample).__name__}. "
                 f"Expected one of: str, dict, PIL.Image.Image, np.ndarray, torch.Tensor"
             )
+
+
+def infer_uniform_modality(
+    samples: Sequence[SingleInput | PairInput], supported_modalities: list[Modality]
+) -> Modality | None:
+    """Return None for mixed inputs since splitting them into batches can change their modality."""
+    modalities = (infer_modality(sample, supported_modalities=supported_modalities) for sample in samples)
+    try:
+        first = next(modalities, None)
+        return first if all(modality == first for modality in modalities) else None
+    except (TypeError, ValueError):
+        return None
 
 
 def infer_batch_modality(
