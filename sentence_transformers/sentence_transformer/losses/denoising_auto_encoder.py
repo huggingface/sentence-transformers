@@ -5,6 +5,7 @@ from collections.abc import Iterable
 from typing import Any
 
 from torch import Tensor, nn
+from torch.nn.utils.rnn import pad_sequence
 from transformers import AutoConfig, AutoModelForCausalLM, AutoTokenizer
 
 from sentence_transformers.sentence_transformer.model import SentenceTransformer
@@ -180,6 +181,8 @@ class DenoisingAutoEncoderLoss(nn.Module):
     def retokenize(self, sentence_features: dict[str, Tensor]) -> dict[str, Tensor]:
         input_ids = sentence_features["input_ids"]
         device = input_ids.device
+        if "cu_seq_lens_q" in sentence_features:
+            input_ids = input_ids[0].split(sentence_features["cu_seq_lens_q"].diff().tolist())
         sentences_decoded = self.tokenizer_encoder.batch_decode(
             input_ids, skip_special_tokens=True, clean_up_tokenization_spaces=True
         )
@@ -194,6 +197,15 @@ class DenoisingAutoEncoderLoss(nn.Module):
             # since the sentence_features here are all tokenized by encoder's tokenizer,
             # retokenization by the decoder's one is needed if different tokenizers used
             target_features = self.retokenize(target_features)
+        elif "cu_seq_lens_q" in target_features:
+            # Flash attention flattens the batch into one row, but the decoder needs one row per target
+            lengths = target_features["cu_seq_lens_q"].diff().tolist()
+            input_ids = pad_sequence(
+                target_features["input_ids"][0].split(lengths),
+                batch_first=True,
+                padding_value=self.tokenizer_decoder.pad_token_id,
+            )
+            target_features = {"input_ids": input_ids}
         reps = self.model(source_features)["sentence_embedding"]  # (bsz, hdim)
 
         # Prepare input and output
@@ -207,7 +219,7 @@ class DenoisingAutoEncoderLoss(nn.Module):
             inputs_embeds=None,
             attention_mask=None,
             encoder_hidden_states=reps[:, None],  # (bsz, hdim) -> (bsz, 1, hdim)
-            encoder_attention_mask=source_features["attention_mask"][:, 0:1],
+            encoder_attention_mask=None,  # The sentence embedding is never padding
             labels=None,
             return_dict=None,
             use_cache=False,
