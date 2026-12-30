@@ -274,3 +274,19 @@ def test_cached_splade_replays_dropout_in_the_backward_pass(splade_bert_tiny_mod
     assert len(forward_reps) == len(backward_reps) == 4
     for index, (forward_rep, backward_rep) in enumerate(zip(forward_reps, backward_reps)):
         assert torch.equal(forward_rep, backward_rep), f"mini-batch {index} was re-embedded with different dropout"
+
+
+@pytest.mark.parametrize("loss_class", [SpladeLoss, CachedSpladeLoss])
+def test_splade_config_reports_use_document_regularizer_only(
+    splade_bert_tiny_model: SparseEncoder, loss_class: type[SpladeLoss]
+) -> None:
+    """The model card is built from this config, and the option changes which columns are regularized."""
+    model = splade_bert_tiny_model
+    kwargs = {
+        "model": model,
+        "loss": SparseMultipleNegativesRankingLoss(model),
+        "document_regularizer_weight": 3e-5,
+    }
+
+    assert loss_class(**kwargs, use_document_regularizer_only=True).get_config_dict()["use_document_regularizer_only"]
+    assert "use_document_regularizer_only" not in loss_class(**kwargs).get_config_dict()

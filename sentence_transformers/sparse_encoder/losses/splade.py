@@ -179,6 +179,8 @@ class SpladeLoss(nn.Module):
         }
         if self.query_regularizer_weight is not None:
             config_dict["query_regularizer_weight"] = self.query_regularizer_weight
+        if self.use_document_regularizer_only:
+            config_dict["use_document_regularizer_only"] = True
         # Include regularizer names (if not flops) and threshold information (if not None)
 
         if not isinstance(self.document_regularizer, FlopsLoss):
