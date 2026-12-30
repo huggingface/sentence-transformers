@@ -139,6 +139,24 @@ float32
 int8
 ```
 
+### Reusing Calibration Ranges for Incremental Indexing
+
+If you add documents to an int8 index over time, reuse the same calibration ranges for every batch, including single-document batches after a service restart. Using the `calibration_embeddings` from the example above, you can save the per-dimension minimum and maximum as a `(2, embedding_dim)` array:
+
+```python
+import numpy as np
+
+ranges = np.array([calibration_embeddings.min(axis=0), calibration_embeddings.max(axis=0)])
+np.save("ranges.npy", ranges)
+int8_embeddings = quantize_embeddings(embeddings, precision="int8", ranges=ranges)
+
+# Later, even after restarting the service and loading the same model:
+new_embedding = model.encode(["A new document to add to the index."])
+new_int8_embedding = quantize_embeddings(new_embedding, precision="int8", ranges=np.load("ranges.npy"))
+```
+
+Keep the ranges alongside the index, using the same model version, embedding dimensions, and normalization settings for calibration and all indexed documents. Reusing the ranges ensures consistent quantization of the same float embeddings across batches. Retrieval quality still depends on how representative the calibration dataset is.
+
 ### Combining Binary and Scalar Quantization
 
 It is possible to combine binary and scalar quantization to get the best of both worlds: the extreme speed from binary embeddings and the great performance preservation of scalar embeddings with rescoring. See the [demo](#demo) below for a real-life implementation of this approach involving 41 million texts from Wikipedia. The pipeline for that setup is as follows:
