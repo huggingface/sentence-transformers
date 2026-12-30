@@ -37,3 +37,7 @@ The [image-search](image-search/) folder shows how to use the image&text-models,
 ## Text Summarization
 
 The [text-summarization](text-summarization/) folder shows how SentenceTransformers can be used for extractive summarization: Give a long document, find the k sentences that give a good and short summary of the content.
+
+## Hard Negative Mining with External Embeddings
+
+See [Hard Negative Mining with External Embeddings](hard-negative-mining/README.md) for an example of mining training triplets using embeddings from a hosted service.
