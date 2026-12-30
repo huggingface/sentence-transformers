@@ -1286,6 +1286,42 @@ def test_trainer_same_dataset_under_multiple_names(stsb_bert_tiny_model: Sentenc
     assert dataset[0] == {"anchor": "A", "positive": "C"}
 
 
+@pytest.mark.parametrize("pass_to_evaluate", [False, True])
+@pytest.mark.parametrize("per_dataset_option", ["loss", "prompts"])
+def test_trainer_evaluates_multiple_streaming_datasets(
+    stsb_bert_tiny_model: SentenceTransformer, tmp_path: Path, per_dataset_option: str, pass_to_evaluate: bool
+) -> None:
+    """Per-dataset losses and prompts add the dataset name to each batch, which must also work when streaming."""
+    model = stsb_bert_tiny_model
+    first = Dataset.from_dict({"text1": ["a", "b", "c"], "text2": ["d", "e", "f"], "score": [0.1, 0.5, 0.9]})
+    second = Dataset.from_dict({"text1": ["g", "h", "i"], "text2": ["j", "k", "l"], "score": [0.8, 0.4, 0.0]})
+    dataset = DatasetDict({"first": first, "second": second})
+    streaming_dataset = DatasetDict({"first": first.to_iterable_dataset(), "second": second.to_iterable_dataset()})
+
+    loss = CosineSimilarityLoss(model)
+    prompts = None
+    if per_dataset_option == "loss":
+        loss = {"first": loss, "second": CosineSimilarityLoss(model, loss_fct=torch.nn.L1Loss())}
+    else:
+        prompts = {"first": "query: ", "second": "document: "}
+
+    args = SentenceTransformerTrainingArguments(
+        output_dir=str(tmp_path), per_device_eval_batch_size=2, prompts=prompts, report_to="none"
+    )
+    trainer = SentenceTransformerTrainer(
+        model=model,
+        args=args,
+        train_dataset=dataset,
+        eval_dataset=dataset if pass_to_evaluate else streaming_dataset,
+        loss=loss,
+    )
+
+    expected = trainer.evaluate(eval_dataset=dataset)
+    metrics = trainer.evaluate(eval_dataset=streaming_dataset if pass_to_evaluate else None)
+    for key in ("eval_first_loss", "eval_second_loss"):
+        assert metrics[key] == pytest.approx(expected[key])
+
+
 @pytest.mark.parametrize("persistent_workers", [True, False])
 def test_trainer_get_eval_dataloader_with_persistent_workers(
     stsb_bert_tiny_model: SentenceTransformer,

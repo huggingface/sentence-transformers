@@ -1150,7 +1150,9 @@ class BaseTrainer(Trainer, ABC):
 
         if self.should_dataset_name_column_be_added(dataset, self.args, self.loss):
             dataset = self.add_dataset_name_column(dataset)
-            dataset._sentence_transformers_preprocessed = True
+            # Also mark the inner datasets, as evaluate() on a DatasetDict calls itself with each of them
+            for preprocessed_dataset in (dataset, *dataset.values()):
+                preprocessed_dataset._sentence_transformers_preprocessed = True
 
         return dataset
 
