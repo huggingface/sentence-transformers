@@ -144,13 +144,37 @@ def test_batch_hard_triplet_tied_negative_gradients(dummy_model, loss_class, sca
 
 
 @pytest.mark.parametrize("loss_class", [BatchHardTripletLoss, BatchHardSoftMarginTripletLoss])
-def test_batch_hard_triplet_no_negatives(dummy_model, loss_class):
+@pytest.mark.parametrize("labels", [[0, 0], [0, 1]], ids=["no-negatives", "no-positives"])
+def test_batch_hard_triplet_no_valid_anchors(dummy_model, loss_class, labels):
     embeddings = torch.tensor([[0.0], [1.0]], requires_grad=True)
-    loss = loss_class(dummy_model).compute_loss_from_embeddings([embeddings], torch.tensor([0, 0]))
+    loss = loss_class(dummy_model).compute_loss_from_embeddings([embeddings], torch.tensor(labels))
     loss.backward()
 
     assert loss.item() == 0
     torch.testing.assert_close(embeddings.grad, torch.zeros_like(embeddings))
+
+
+@pytest.mark.parametrize("loss_class", [BatchHardTripletLoss, BatchHardSoftMarginTripletLoss])
+@pytest.mark.parametrize("separation", [0.0, 2.0])
+def test_batch_hard_triplet_singleton_as_negative(dummy_model, loss_class, separation):
+    embeddings = torch.tensor([[0.0], [separation], [3.0]], requires_grad=True)
+    loss_fn = loss_class(dummy_model)
+    loss = loss_fn.compute_loss_from_embeddings([embeddings], torch.tensor([0, 0, 1]))
+    loss.backward()
+
+    # Only the first two examples can anchor a triplet. Both use the singleton as their negative.
+    reference = embeddings.detach().clone().requires_grad_()
+    positive = torch.linalg.vector_norm(reference[0] - reference[1])
+    negatives = torch.linalg.vector_norm(reference[:2] - reference[2], dim=1)
+    margins = positive - negatives
+    if loss_class is BatchHardTripletLoss:
+        expected = (margins + loss_fn.triplet_margin).clamp_min(0).mean()
+    else:
+        expected = torch.logaddexp(torch.zeros_like(margins), margins).mean()
+    expected.backward()
+
+    torch.testing.assert_close(loss, expected)
+    torch.testing.assert_close(embeddings.grad, reference.grad)
 
 
 @pytest.mark.parametrize("separation", [10.0, 1000.0])
