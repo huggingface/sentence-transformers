@@ -55,6 +55,37 @@ In short, **DDP is generally recommended**. You can use DDP by running your norm
 
    An explicit ``device`` or ``pool`` keeps its usual behavior. Calls whose inputs or arguments cannot be serialized between processes run on process zero. Predictions are gathered through CPU memory, so the speedup depends on inference cost and communication overhead. This does not add evaluator support for FSDP or DeepSpeed.
 
+Streaming datasets with DDP
+---------------------------
+
+When you pass a Hugging Face Datasets ``IterableDataset`` to the trainer, Accelerate normally
+combines batches on one process before distributing them. If preprocessing adds string metadata
+such as ``anchor_modality``, training can fail with ``TypeError: Can only concatenate tensors but got <class 'str'>``.
+
+If every process can read the same stream in the same order, you can let each process
+read a full batch and keep its own slice. For example, with two processes, the following
+settings give each process four examples per step during both training and evaluation:
+
+.. code-block:: python
+
+    from sentence_transformers import SentenceTransformerTrainingArguments
+
+    args = SentenceTransformerTrainingArguments(
+        output_dir="output",
+        max_steps=1000,
+        per_device_train_batch_size=8,
+        per_device_eval_batch_size=8,
+        accelerator_config={"dispatch_batches": False, "split_batches": True},
+    )
+
+With ``split_batches=True``, choose batch sizes divisible by the number of processes.
+Each process reads the entire stream, which increases I/O. Avoid this configuration if
+the stream is already partitioned by process or if processes shuffle it independently.
+
+Disabling dispatch alone can assign whole shards unevenly. Check that all processes
+take the same number of steps, including during evaluation. Otherwise one process
+can wait indefinitely for another to finish a collective operation, even with full batches.
+
 Comparison
 ----------
 
