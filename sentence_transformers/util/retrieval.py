@@ -116,6 +116,19 @@ def paraphrase_mining_embeddings(
         List[List[Union[float, int]]]: Returns a list of triplets with the format [score, id1, id2]
     """
 
+    # Queries are slices of the same corpus. Reuse its normalized rows when they fit
+    # in one corpus chunk. On strided views, changing the reduction layout can affect scores.
+    if (
+        score_function is cos_sim
+        and isinstance(embeddings, Tensor)
+        and embeddings.layout == torch.strided
+        and embeddings.ndim == 2
+        and embeddings.is_contiguous()
+        and len(embeddings) <= corpus_chunk_size
+    ):
+        embeddings = normalize_embeddings(_convert_to_batch_tensor(embeddings.detach()))
+        score_function = dot_score
+
     # Mine for duplicates
     pairs = []  # Min-heap of (score, i, j) with i < j, capped at max_pairs entries
     queued_pairs = set()  # The (i, j) of every pair currently in `pairs`

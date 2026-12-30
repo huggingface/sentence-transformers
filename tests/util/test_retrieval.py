@@ -248,6 +248,31 @@ def test_paraphrase_mining_embeddings_dot_product_excludes_self(
     assert pairs == expected
 
 
+@pytest.mark.parametrize("dtype", [torch.float32, torch.float16, torch.bfloat16])
+def test_paraphrase_mining_reuses_normalized_corpus(dtype: torch.dtype, monkeypatch: pytest.MonkeyPatch) -> None:
+    embeddings = torch.tensor([[1, 2], [0, 0], [2, 1], [-1, 2], [5, 1]], dtype=dtype)
+    original = embeddings.clone()
+    expected = paraphrase_mining_embeddings(embeddings, query_chunk_size=2, score_function=lambda a, b: cos_sim(a, b))
+
+    normalized_rows = []
+    normalize = torch.nn.functional.normalize
+
+    def track_normalize(tensor, *args, **kwargs):
+        normalized_rows.append(len(tensor))
+        return normalize(tensor, *args, **kwargs)
+
+    monkeypatch.setattr(torch.nn.functional, "normalize", track_normalize)
+    assert paraphrase_mining_embeddings(embeddings, query_chunk_size=2, corpus_chunk_size=5) == expected
+    assert normalized_rows == [len(embeddings)]
+    assert torch.equal(embeddings, original)
+
+
+def test_paraphrase_mining_noncontiguous_scores() -> None:
+    embeddings = torch.randn(64, 33, generator=torch.Generator().manual_seed(42)).T
+    expected = paraphrase_mining_embeddings(embeddings, query_chunk_size=3, score_function=lambda a, b: cos_sim(a, b))
+    assert paraphrase_mining_embeddings(embeddings, query_chunk_size=3) == expected
+
+
 def test_paraphrase_mining_embeddings_preserves_score_buffer() -> None:
     embeddings = torch.tensor([[1.0], [2.0], [3.0]])
     scores = dot_score(embeddings, embeddings)
