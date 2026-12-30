@@ -613,7 +613,7 @@ Sometimes you don't have the required evaluation data to prepare one of these ev
             anchors=eval_dataset["anchor"],
             positives=eval_dataset["positive"],
             negatives=eval_dataset["negative"],
-            main_distance_function=SimilarityFunction.DOT,
+            main_similarity_function=SimilarityFunction.DOT,
             name="all-nli-dev",
         )
         # You can run evaluation like so:
@@ -801,7 +801,7 @@ The :class:`~sentence_transformers.sparse_encoder.trainer.SparseEncoderTrainer` 
         mlm_transformer = Transformer(
             "distilbert/distilbert-base-uncased",
             transformer_task="fill-mask",
-            tokenizer_args={"model_max_length": 512},
+            processor_kwargs={"model_max_length": 512},
             model_kwargs={"torch_dtype": "float32"},
         )
         splade_pooling = SpladePooling(

@@ -58,15 +58,14 @@ TYPES = {
 }
 ORIGINS = {
     "real-use": "Prompted by an experience using the library for a concrete task",
-    "code-analysis": "Prompted by code inspection or AI-assisted problem discovery",
+    "code-analysis": "Found while examining the library for bugs or improvements",
 }
 SIGNALS = {
     "regression": "A previously working behavior broke, with a known good version or introducing change",
-    "needs-use-case": "The practical reason for the change is unclear",
 }
 
 LABEL_GROUPS = (
-    ("c5def5", dict.fromkeys(SIZES, "Implementation size excluding tests, documentation and examples")),
+    ("c5def5", dict.fromkeys(SIZES, "Counts changed lines in library code when present, otherwise all changed lines")),
     ("fef2c0", {area: f"Changes related to {area}" for area in AREAS}),
     ("d4c5f9", TYPES),
     ("c2e0c6", ORIGINS),
@@ -83,21 +82,22 @@ Return only a JSON object with these keys:
 - origin_quote: read the full description, including any closing disclosure about how the problem was found.
   Quote 5 to 15 consecutive words showing HOW the problem that motivated the main change was discovered.
   Keep punctuation and Markdown exactly. Use null for symptoms, impact or reproduction steps alone.
-- origin: one key from {ORIGINS}, or null. Decide from the quoted discovery account.
-  real-use requires the author or a linked issue reporter to describe encountering the problem during a
-  concrete task. Checking a limit, auditing code, reproducing a bug or benchmarking a secondary optimization
-  alone is insufficient.
-  Use code-analysis if the PR author explicitly says in the description that they found the problem by
-  inspecting code, tests or examples, or that AI helped find the problem itself.
-  Checking an edge case or following up on an issue alone is insufficient.
-  If a user encountered it during a concrete task first, keep real-use even if AI later helped diagnose or fix it.
+- origin: one key from {ORIGINS}, or null. What was the person or agent doing when they first found the problem?
+  For real-use, the quote from the PR or linked issue must identify the concrete task the user was doing
+  when the problem arose. Later investigation, profiling or AI-assisted debugging does not change that origin.
+  Use code-analysis when the PR description explicitly says the author or an AI agent found the problem
+  while examining the library. This includes reading code, tests or examples, systematic checks across
+  configurations, probing edge cases, comparing implementations for inconsistencies, or profiling for speedups.
+  A reproduction or benchmark alone does not establish how the problem was found, even with real hardware or data.
+  If the original goal is unclear or the accounts conflict, return null for both origin fields.
   "I hit this while training my reranker. AI helped me find the cause." -> real-use.
-  "Reading the trainer I noticed..." -> code-analysis. "I used AI to help find this." -> code-analysis.
+  "I found this while testing the trainers with different dataset formats." -> code-analysis.
+  "I profiled the evaluator looking for speedups." -> code-analysis.
+  "I used AI to help find this." -> code-analysis.
   "I used AI to write and test the fix." -> null.
   "Fixes #123. Calling predict fails on X" -> null. "I verified the fix on a real model" -> null.
-  Never infer origin from a link or generic AI disclosure. If unclear or conflicting, return null.
-- signal: the most actionable key from {SIGNALS}, or null. Only flag clear evidence that affects review.
-  Use needs-use-case only if it is unclear what practical problem the change solves. An unknown origin alone is fine.
+  Never infer origin from a link, a generic AI disclosure or the absence of a user story.
+- signal: one key from {SIGNALS}, or null. A test failing before the proposed fix alone is insufficient.
 """
 
 
@@ -126,26 +126,34 @@ def file_labels(files):
         if all(path.startswith("docs/") or path.endswith((".md", ".rst")) for path in paths):
             labels.add("docs")
 
-    sources = [file for file in files if file["filename"].startswith("sentence_transformers/")]
-    changes = sum(
-        file["additions"] + file["deletions"] for file in sources if not file["filename"].endswith((".md", ".rst"))
-    )
-    if changes:
-        labels.add(next(label for label, limit in SIZES.items() if changes <= limit))
+    def changed_lines(file):
+        if file["filename"].endswith((".md", ".rst")):
+            return 0
+        return file["additions"] + file["deletions"]
 
-    parts = []
+    sources = [file for file in files if file["filename"].startswith("sentence_transformers/")]
+    changes = sum(changed_lines(file) for file in sources)
+    size = changes or sum(file["additions"] + file["deletions"] for file in files)
+    labels.add(next(label for label, limit in SIZES.items() if size <= limit))
+
+    components = Counter()
+    encoders = set()
     for file in sources or files:
         path = PurePosixPath(file["filename"])
-        if path.parts[0] in {"sentence_transformers", "tests", "examples", "docs"}:
-            parts.extend(path.parts[1:-1])
-            parts.append(path.stem.removeprefix("test_"))
+        if path.parts[0] not in {"sentence_transformers", "tests", "examples", "docs"}:
+            continue
+        parts = {*path.parts[1:-1], path.stem.removeprefix("test_")}
+        encoders.update(ENCODERS[part] for part in parts if part in ENCODERS)
+        for component in {COMPONENTS[part] for part in parts if part in COMPONENTS}:
+            components[component] += changed_lines(file) if changes else 1
 
-    components = Counter(COMPONENTS[part] for part in parts if part in COMPONENTS)
+    # A small helper edit should not determine the area of a broader change.
     if components:
-        labels.add(min(components, key=lambda name: (-components[name], name)))
-        return labels
+        primary = min(components, key=lambda name: (-components[name], name))
+        if components[primary] >= changes / 2:
+            labels.add(primary)
+            return labels
 
-    encoders = {ENCODERS[part] for part in parts if part in ENCODERS}
     labels.update({"base"} if encoders == set(ENCODERS.values()) else encoders)
     return labels
 
@@ -174,11 +182,11 @@ def has_maintainer_commit(number):
 
 def linked_issues(pr):
     refs = gh_json("pr", "view", str(pr["number"]), "-R", REPO, "--json", "closingIssuesReferences")
-    issues = []
+    issues = {}
     for ref in refs["closingIssuesReferences"][:3]:
         if ref["url"] == f"https://github.com/{REPO}/issues/{ref['number']}":
             issue = repo_api(f"issues/{ref['number']}")
-            issues.append(visible_body(issue)[:3000])
+            issues[ref["number"]] = visible_body(issue)[:3000]
     return issues
 
 
@@ -207,12 +215,13 @@ def add_model_labels(labels, pr, files, comments):
     patches = sorted(files, key=lambda file: not file["filename"].startswith("sentence_transformers/"))
     diff = "\n".join(f"{file['filename']}\n{file.get('patch', '')}" for file in patches)
     body = visible_body(pr)
-    issues = linked_issues(pr) if re.search(r"#\d+|/issues/\d+", body) else []
+    issues = linked_issues(pr) if re.search(r"#\d+|/issues/\d+", body) else {}
+    print(f"Classifying PR #{pr['number']} at {pr['head']['sha']} with linked issues {list(issues)}")
     data = {
         "title": pr["title"],
         "description": body[:8000],
         "maintainer_comments": comments,
-        "linked_issues": issues,
+        "linked_issues": list(issues.values()),
         "files": [file["filename"] for file in files[:100]],
         "diff": diff[:16000],
         "truncated": len(diff) > 16000 or len(body) > 8000 or any("patch" not in file for file in files),
@@ -223,15 +232,26 @@ def add_model_labels(labels, pr, files, comments):
         labels.add(result["type"])
 
     signal = result["signal"]
-    if signal in SIGNALS and (signal != "needs-use-case" or not data["truncated"]):
+    if signal in SIGNALS:
         labels.add(signal)
 
     origin = result["origin"]
     evidence = result["origin_quote"]
-    if origin in ORIGINS and body == data["description"] and isinstance(evidence, str) and len(evidence.split()) >= 5:
-        if evidence in body or (origin == "real-use" and any(evidence in issue for issue in issues)):
+    if (
+        origin not in ORIGINS
+        or body != data["description"]
+        or not isinstance(evidence, str)
+        or len(evidence.split()) < 5
+    ):
+        return labels, None
+
+    sources = {f"PR #{pr['number']}": body}
+    if origin == "real-use":
+        sources.update({f"issue #{number}": text for number, text in issues.items()})
+    for source, text in sources.items():
+        if evidence in text:
             labels.add(origin)
-            return labels, evidence
+            return labels, f"{source}: {' '.join(evidence.split())}"
     return labels, None
 
 
@@ -281,9 +301,7 @@ def write_summary(pr, labels, evidence, status, additions, removals):
         print(f'<h3><a href="https://github.com/{REPO}/pull/{number}">#{number}</a> {title}</h3>\n', file=summary)
         print(f"**{status}**\n\nProposed labels {format_labels(labels)}\n", file=summary)
         if evidence:
-            print(
-                f"**Origin evidence**\n\n<blockquote>{escape(' '.join(evidence.split()))}</blockquote>\n", file=summary
-            )
+            print(f"**Origin evidence**\n\n<blockquote>{escape(evidence)}</blockquote>\n", file=summary)
         print(
             f"| Add | Remove |\n| --- | --- |\n| {format_labels(additions)} | {format_labels(removals)} |",
             file=summary,
@@ -325,6 +343,9 @@ def main():
     current = {label["name"] for label in pr["labels"]}
     additions, removals = label_changes(current, labels, events, file_only=file_only)
     print(f"#{number}: proposed {sorted(labels)}, add {sorted(additions)}, remove {sorted(removals)}")
+    if evidence:
+        # Escape legacy Actions commands in contributor-supplied text.
+        print("Origin evidence from", evidence.replace("##[", r"##\["))
     status = "Dry run" if not args.apply else "No changes needed"
     if args.apply and (additions or removals):
         latest = repo_api(f"pulls/{number}")

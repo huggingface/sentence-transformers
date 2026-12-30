@@ -125,12 +125,14 @@ def main():
             pos_pid = row["positive"]
             if qid not in ce_scores or pos_pid not in ce_scores[qid]:
                 continue
-            pos_ce_score = ce_scores[qid][pos_pid]
 
             entry = train_data.setdefault(qid, {"qid": qid, "pid": pos_pid, "neg_labels_by_pid": {}})
+            pos_ce_score = ce_scores[qid][entry["pid"]]
             added = 0
             for i in range(1, 51):
                 neg_pid = row[f"negative_{i}"]
+                if neg_pid in (entry["pid"], pos_pid):
+                    continue
                 if neg_pid in entry["neg_labels_by_pid"] or neg_pid not in ce_scores[qid]:
                     continue
                 entry["neg_labels_by_pid"][neg_pid] = pos_ce_score - ce_scores[qid][neg_pid]
@@ -204,7 +206,7 @@ def main():
         per_device_train_batch_size=train_batch_size,
         per_device_eval_batch_size=train_batch_size,
         learning_rate=5e-5,
-        warmup_ratio=0.1,
+        warmup_steps=0.1,
         bf16=True,
         # Optional tracking/debugging parameters:
         eval_strategy="steps",

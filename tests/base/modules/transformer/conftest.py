@@ -94,17 +94,6 @@ XFAIL_ARCHITECTURES = [
     "dinat",  # Requires natten
     "roformer",  # Requires rjieba
 ]
-TRANSFORMERS_V4_XFAIL_ARCHITECTURES = [
-    "blip-2",  # get_text_features is updated in v5
-    "chinese_clip",  # get_text_features fails in v4 if there's no pooler
-    "flava",  # FlavaModel.forward was incorrectly typed in v4
-    "imagegpt",  # ImageGPTProcessor in Transformers v4 doesn't support image URLs or paths. v5 works fine
-    "visual_bert",  # Loads a tokenizer, even for text+image
-    # Unrecognized processing class
-    "splinter",
-    "mistral",
-    "blenderbot-small",
-]
 # Model checkpoints with missing assets or faulty metadata
 FAULTY_CHECKPOINTS = [
     "data2vec-audio",  # No vocab file
