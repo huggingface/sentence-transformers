@@ -682,25 +682,11 @@ def _run_ddp_log_with_mixed_loss_components(rank: int, world_size: int, init_met
 
         trainer.train()
 
-        # The loss components, not the per-rank scalars, must match on every rank.
-        rank_scalars = {
-            "loss",
-            "grad_norm",
-            "learning_rate",
-            "epoch",
-            "train_runtime",
-            "train_samples_per_second",
-            "train_steps_per_second",
-        }
-        logged = [
-            {key: value for key, value in entry.items() if key not in rank_scalars}
-            for entry in trainer.state.log_history
-        ]
-        logged = [entry for entry in logged if entry]
-        assert logged, "no logging step carried a loss component"
-        gathered: list[list[dict[str, float]] | None] = [None] * world_size
-        dist.all_gather_object(gathered, logged)
-        assert all(entries == logged for entries in gathered), gathered
+        # Each component must be averaged with the same component from the other rank.
+        trainer.accum_loss_components["train"] = {**accumulated, "steps": torch.tensor(1)}
+        trainer.log({"loss": 0.0})
+        assert trainer.state.log_history[-1]["ranking"] == pytest.approx(2.0)
+        assert trainer.state.log_history[-1]["regularizer"] == pytest.approx(7.0)
 
         (Path(tmp_dir) / f"done_rank_{rank}").touch()
     finally:
