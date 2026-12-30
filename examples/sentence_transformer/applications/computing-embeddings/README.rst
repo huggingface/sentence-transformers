@@ -143,6 +143,38 @@ Each model has a maximum sequence length under ``model.max_seq_length``, which i
 
    You cannot increase the length higher than what is maximally supported by the respective transformer model. Also note that if a model was trained on short texts, the representations for long texts might not be that good.
 
+To count the tokens actually processed after truncation, use ``output_value=None`` to access the attention mask and other model features. With a fast tokenizer, you can also request character offsets and a special tokens mask to align a phrase with its token embeddings::
+
+    from sentence_transformers import SentenceTransformer
+
+    model = SentenceTransformer("sentence-transformers/multi-qa-MiniLM-L6-dot-v1")
+    texts = ["Flipkart delivered products are defective.", "Tea"]
+    outputs = model.encode(
+        texts,
+        output_value=None,
+        processing_kwargs={"text": {"return_offsets_mapping": True, "return_special_tokens_mask": True}},
+    )
+
+    for output in outputs:
+        non_padding = output["attention_mask"].bool()
+        content = non_padding & ~output["special_tokens_mask"].bool()
+        print(non_padding.sum().item(), content.sum().item())
+
+    # Find the subwords overlapping "Flipkart delivered" in the first text.
+    output = outputs[0]
+    start, end = 0, len("Flipkart delivered")
+    starts, ends = output["offset_mapping"].unbind(dim=-1)
+    content = output["attention_mask"].bool() & ~output["special_tokens_mask"].bool()
+    selected = content & (starts < end) & (ends > start)
+
+    # Pool the selected token embeddings only if the full phrase survived truncation.
+    if selected.any() and starts[selected].min() <= start and ends[selected].max() >= end:
+        phrase_embedding = output["token_embeddings"][selected].mean(dim=0)
+
+The attention mask excludes padding, and the special tokens mask also lets you exclude tokens such as ``[CLS]`` and ``[SEP]``. Offsets are half-open character intervals in the text received by the tokenizer, including any prepended prompt. Adjust the phrase's character interval accordingly when using a prompt.
+
+If you only need non-padding token counts, ``model.preprocess(texts)["attention_mask"].sum(dim=-1)`` returns the count for each text without running the model's forward pass. To match your encoding settings, pass the same ``processing_kwargs`` and explicitly pass the prompt string to ``preprocess``, including any prompt selected by ``prompt_name`` or ``model.default_prompt_name`` during encoding.
+
 Multi-Process / Multi-GPU Encoding
 ----------------------------------
 
