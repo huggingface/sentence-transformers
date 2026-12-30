@@ -80,8 +80,9 @@ def test_rrf_only_scores_retrievers_that_returned_a_document(tmp_path):
 
 @pytest.mark.parametrize("at_k", [1, 10])
 @pytest.mark.parametrize("documents", [["p1"], ["n1", "p1"]])
-def test_missing_positives(documents: list[str], at_k: int) -> None:
-    samples = [{"query_id": "q", "query": "query", "positive": ["p1", "p2"], "documents": documents}]
+@pytest.mark.parametrize("positive", [["p1", "p2"], ["p1", "p1", "p2"]], ids=["unique", "repeated"])
+def test_missing_positives(positive: list[str], documents: list[str], at_k: int) -> None:
+    samples = [{"query_id": "q", "query": "query", "positive": positive, "documents": documents}]
     results = ReciprocalRankFusionEvaluator(samples, samples, at_k=at_k, write_csv=False)()
 
     positive_rank = len(documents)

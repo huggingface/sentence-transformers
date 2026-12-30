@@ -181,7 +181,9 @@ class ReciprocalRankFusionEvaluator(BaseEvaluator):
             dense_is_relevant = [int(sample in positive_set) for sample in dense_docs]
 
             dense_pred_scores = np.arange(len(dense_docs), 0, -1)
-            dense_mrr, dense_ndcg, dense_ap = self.compute_metrics(dense_is_relevant, dense_pred_scores, len(positive))
+            dense_mrr, dense_ndcg, dense_ap = self.compute_metrics(
+                dense_is_relevant, dense_pred_scores, len(positive_set)
+            )
 
             dense_mrr_scores.append(dense_mrr)
             dense_ndcg_scores.append(dense_ndcg)
@@ -193,7 +195,7 @@ class ReciprocalRankFusionEvaluator(BaseEvaluator):
 
             sparse_pred_scores = np.arange(len(sparse_docs), 0, -1)
             sparse_mrr, sparse_ndcg, sparse_ap = self.compute_metrics(
-                sparse_is_relevant, sparse_pred_scores, len(positive)
+                sparse_is_relevant, sparse_pred_scores, len(positive_set)
             )
 
             sparse_mrr_scores.append(sparse_mrr)
@@ -225,11 +227,11 @@ class ReciprocalRankFusionEvaluator(BaseEvaluator):
             fusion_is_relevant = [int(sample in positive_set) for sample in fused_docs]
 
             num_queries += 1
-            num_positives.append(len(positive))
+            num_positives.append(len(positive_set))
 
             fusion_pred_scores = [rrf_scores[doc] for doc in fused_docs]
             fusion_mrr, fusion_ndcg, fusion_ap = self.compute_metrics(
-                fusion_is_relevant, fusion_pred_scores, len(positive)
+                fusion_is_relevant, fusion_pred_scores, len(positive_set)
             )
 
             fusion_mrr_scores.append(fusion_mrr)
