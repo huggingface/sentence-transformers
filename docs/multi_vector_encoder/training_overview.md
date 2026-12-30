@@ -130,6 +130,21 @@ But if instead you want to train from another checkpoint, or from scratch, then 
             prompts={"query": "[Q] ", "document": "[D] "},
         )
 
+    ``encode_query()`` and ``encode_document()`` use these prefixes automatically. The trainer does not inherit ``model.prompts``. To reuse the prefixes during training, map each dataset column name to its prompt in ``MultiVectorEncoderTrainingArguments``. In the triplet dataset below, both ``positive`` and ``negative`` contain documents, so they share the document prefix.
+
+    .. code-block:: python
+
+        from sentence_transformers.multi_vector_encoder import MultiVectorEncoderTrainingArguments
+
+        args = MultiVectorEncoderTrainingArguments(
+            output_dir="models/colbert",
+            prompts={
+                "query": model.prompts["query"],
+                "positive": model.prompts["document"],
+                "negative": model.prompts["document"],
+            },
+        )
+
     See `Creating Custom Models <usage/custom_models.html>`_ for more details on the module pipeline, including how to add extra per-token feature channels.
 
 .. tab:: Visual Document Retrieval
@@ -287,7 +302,7 @@ The :class:`~sentence_transformers.multi_vector_encoder.trainer.MultiVectorEncod
 It is important that your dataset format matches your loss function (or that you choose a loss function that matches your dataset format). Verifying whether a dataset format works with a loss function involves two steps:
 
 1. If your loss function requires a *Label* according to the `Loss Overview <loss_overview.html>`_ table, then your dataset must have a **column named "label" or "score"**. This column is automatically taken as the label.
-2. All columns not named "label" or "score" are considered *Inputs* according to the `Loss Overview <loss_overview.html>`_ table. The number of remaining columns must match the number of valid inputs for your chosen loss. The names of these columns are **irrelevant**, only the **order matters**.
+2. All columns not named "label" or "score" are considered *Inputs* according to the `Loss Overview <loss_overview.html>`_ table. The number of remaining columns must match the number of valid inputs for your chosen loss. The **order** of these columns determines how the loss uses them. Their **names** matter when you configure per-column prompts.
 
 Be sure to re-order your dataset columns with :meth:`Dataset.select_columns <datasets.Dataset.select_columns>` if your columns are not ordered correctly. For example, if your dataset has ``["good_answer", "bad_answer", "question"]`` as columns, then this dataset can technically be used with a loss that requires (anchor, positive, negative) triplets, but the ``good_answer`` column will be taken as the query, ``bad_answer`` as the positive document, and ``question`` as the negative document.
 
