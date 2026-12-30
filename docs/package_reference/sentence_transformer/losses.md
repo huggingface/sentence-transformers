@@ -82,6 +82,12 @@ This allows our network to be fine-tuned to recognize the similarity of sentence
 .. autoclass:: sentence_transformers.sentence_transformer.losses.DenoisingAutoEncoderLoss
 ```
 
+## RetroMAELoss
+
+```{eval-rst}
+.. autoclass:: sentence_transformers.sentence_transformer.losses.RetroMAELoss
+```
+
 ## GISTEmbedLoss
 
 ```{eval-rst}
