@@ -29,8 +29,8 @@ class InformationRetrievalEvaluator(BaseEvaluator):
     Mean Reciprocal Rank (MRR), Recall@k, and Normalized Discounted Cumulative Gain (NDCG)
 
     Args:
-        queries (Dict[str, str]): A dictionary mapping query IDs to queries.
-        corpus (Dict[str, str]): A dictionary mapping document IDs to documents.
+        queries (Dict[str, SingleInput]): A dictionary mapping query IDs to queries.
+        corpus (Dict[str, SingleInput]): A dictionary mapping document IDs to documents.
         relevant_docs (Dict[str, Set[str]]): A dictionary mapping query IDs to a set of relevant document IDs.
         corpus_chunk_size (int): The size of each chunk of the corpus. Defaults to 50000.
         mrr_at_k (List[int]): A list of integers representing the values of k for MRR calculation. Defaults to [10].
@@ -43,14 +43,20 @@ class InformationRetrievalEvaluator(BaseEvaluator):
         name (str): A name for the evaluation. Defaults to "".
         write_csv (bool): Whether to write the evaluation results to a CSV file. Defaults to True.
         truncate_dim (int, optional): The dimension to truncate the embeddings to. Defaults to None.
-        score_functions (Dict[str, Callable[[Tensor, Tensor], Tensor]]): A dictionary mapping score function names to score functions. Defaults to the ``similarity`` function of the model passed to each call, so a reused evaluator follows every model's own similarity.
-        main_score_function (Union[str, SimilarityFunction], optional): The main score function to use for evaluation. Defaults to None.
+        score_functions (Dict[str, Callable[[Tensor, Tensor], Tensor]]): A dictionary mapping score function names to score functions.
+            If omitted, uses ``main_score_function`` when set, otherwise the model's ``similarity`` function on each call.
+        main_score_function (Union[str, SimilarityFunction], optional): The score function to use for the primary
+            metric. If set and ``score_functions`` is provided, must be one of its keys. Defaults to None (select the
+            highest NDCG among the evaluated score functions).
         query_prompt (str, optional): The prompt to be used when encoding the corpus. Defaults to None.
         query_prompt_name (str, optional): The name of the prompt to be used when encoding the corpus. Defaults to None.
         corpus_prompt (str, optional): The prompt to be used when encoding the corpus. Defaults to None.
         corpus_prompt_name (str, optional): The name of the prompt to be used when encoding the corpus. Defaults to None.
         write_predictions (bool): Whether to write the predictions to a JSONL file. Defaults to False.
-            This can be useful for downstream evaluation as it can be used as input to the :class:`~sentence_transformers.sparse_encoder.evaluation.ReciprocalRankFusionEvaluator` that accept precomputed predictions.
+            If the query cannot be serialized to JSON, the entire ``query`` field is ``null``.
+            Use ``query_id`` to look up the original query.
+            The rankings can be used for downstream evaluation with
+            :class:`~sentence_transformers.sparse_encoder.evaluation.ReciprocalRankFusionEvaluator`.
 
     Example:
         ::
@@ -61,38 +67,29 @@ class InformationRetrievalEvaluator(BaseEvaluator):
             from datasets import load_dataset
             from sentence_transformers import SentenceTransformer
             from sentence_transformers.sentence_transformer.evaluation import InformationRetrievalEvaluator
-            from datasets import load_dataset
 
-            logging.basicConfig(format="%(asctime)s - %(message)s", datefmt="%Y-%m-%d %H:%M:%S", level=logging.INFO)
+            logging.basicConfig(format="%(message)s", level=logging.INFO)
 
             # Load a model
             model = SentenceTransformer("sentence-transformers/all-MiniLM-L6-v2")
 
-            # Load the Touche-2020 IR dataset (https://huggingface.co/datasets/mteb/webis-touche2020-v3)
+            # Load the Touché 2020 IR dataset (https://huggingface.co/datasets/mteb/webis-touche2020-v3)
             corpus = load_dataset("mteb/webis-touche2020-v3", "corpus", split="corpus")
             queries = load_dataset("mteb/webis-touche2020-v3", "queries", split="train")
-            relevant_docs_data = load_dataset("mteb/webis-touche2020-v3", "default", split="test")
+            judgments = load_dataset("mteb/webis-touche2020-v3", "default", split="test")
 
-            # For this dataset, we want to concatenate the title and texts for the corpus
-            corpus = corpus.map(lambda x: {"text": (x["title"] + " " + x["text"]).strip()}, remove_columns=["title"])
+            # Keep all judged documents, including negatives, in the sample.
+            corpus_ids = set(judgments["corpus-id"])
+            corpus_ids.update(random.sample(corpus["_id"], k=30_000))
+            corpus = {
+                doc["_id"]: f"{doc['title']} {doc['text']}".strip() for doc in corpus if doc["_id"] in corpus_ids
+            }
+            queries = dict(zip(queries["_id"], queries["text"]))
+            relevant_docs = {}
+            for judgment in judgments:
+                if judgment["score"] > 0:
+                    relevant_docs.setdefault(judgment["query-id"], set()).add(judgment["corpus-id"])
 
-            # Shrink the corpus size heavily to only the relevant documents + 30,000 random documents
-            required_corpus_ids = set(map(str, relevant_docs_data["corpus-id"]))
-            required_corpus_ids |= set(random.sample(corpus["_id"], k=30_000))
-            corpus = corpus.filter(lambda x: x["_id"] in required_corpus_ids)
-
-            # Convert the datasets to dictionaries
-            corpus = dict(zip(corpus["_id"], corpus["text"]))  # Our corpus (cid => document)
-            queries = dict(zip(queries["_id"], queries["text"]))  # Our queries (qid => question)
-            relevant_docs = {}  # Query ID to relevant documents (qid => set([relevant_cids])
-            for qid, corpus_ids in zip(relevant_docs_data["query-id"], relevant_docs_data["corpus-id"]):
-                qid = str(qid)
-                corpus_ids = str(corpus_ids)
-                if qid not in relevant_docs:
-                    relevant_docs[qid] = set()
-                relevant_docs[qid].add(corpus_ids)
-
-            # Given queries, a corpus and a mapping with relevant documents, the InformationRetrievalEvaluator computes different IR metrics.
             ir_evaluator = InformationRetrievalEvaluator(
                 queries=queries,
                 corpus=corpus,
@@ -101,31 +98,31 @@ class InformationRetrievalEvaluator(BaseEvaluator):
             )
             results = ir_evaluator(model)
             '''
-            Information Retrieval Evaluation of the model on the mteb-touche2020-subset-test dataset:
+            InformationRetrievalEvaluator: Evaluating the model on the mteb-touche2020-subset-test dataset:
             Queries: 49
-            Corpus: 32446
+            Corpus: 32497
 
             Score-Function: cosine
-            Accuracy@1: 100.00%
-            Accuracy@3: 100.00%
-            Accuracy@5: 100.00%
-            Accuracy@10: 100.00%
-            Precision@1: 100.00%
-            Precision@3: 93.88%
-            Precision@5: 91.84%
-            Precision@10: 91.63%
-            Recall@1: 1.76%
-            Recall@3: 4.98%
-            Recall@5: 8.14%
-            Recall@10: 16.25%
-            MRR@10: 1.0000
-            NDCG@10: 0.9295
-            MAP@100: 0.4844
+            Accuracy@1: 73.47%
+            Accuracy@3: 95.92%
+            Accuracy@5: 97.96%
+            Accuracy@10: 97.96%
+            Precision@1: 73.47%
+            Precision@3: 77.55%
+            Precision@5: 77.55%
+            Precision@10: 76.53%
+            Recall@1: 2.42%
+            Recall@3: 7.79%
+            Recall@5: 12.98%
+            Recall@10: 25.53%
+            MRR@10: 0.8418
+            NDCG@10: 0.7654
+            MAP@100: 0.5578
             '''
             print(ir_evaluator.primary_metric)
             # => "mteb-touche2020-subset-test_cosine_ndcg@10"
-            print(results[ir_evaluator.primary_metric])
-            # => 0.9294944073850905
+            print(round(results[ir_evaluator.primary_metric], 4))
+            # => 0.7654
     """
 
     def __init__(
@@ -157,6 +154,10 @@ class InformationRetrievalEvaluator(BaseEvaluator):
         for qid in queries:
             if qid in relevant_docs and len(relevant_docs[qid]) > 0:
                 self.queries_ids.append(qid)
+        if not self.queries_ids:
+            raise ValueError(
+                "InformationRetrievalEvaluator needs at least one query with at least one relevant document."
+            )
 
         self.queries = [queries[qid] for qid in self.queries_ids]
 
@@ -171,11 +172,11 @@ class InformationRetrievalEvaluator(BaseEvaluator):
 
         self.relevant_docs = relevant_docs
         self.corpus_chunk_size = corpus_chunk_size
-        self.mrr_at_k = mrr_at_k
-        self.ndcg_at_k = ndcg_at_k
-        self.accuracy_at_k = accuracy_at_k
-        self.precision_recall_at_k = precision_recall_at_k
-        self.map_at_k = map_at_k
+        self.mrr_at_k = list(dict.fromkeys(mrr_at_k))
+        self.ndcg_at_k = list(dict.fromkeys(ndcg_at_k))
+        self.accuracy_at_k = list(dict.fromkeys(accuracy_at_k))
+        self.precision_recall_at_k = list(dict.fromkeys(precision_recall_at_k))
+        self.map_at_k = list(dict.fromkeys(map_at_k))
 
         self.show_progress_bar = show_progress_bar
         self.batch_size = batch_size
@@ -185,6 +186,15 @@ class InformationRetrievalEvaluator(BaseEvaluator):
         self.score_function_names = sorted(list(self.score_functions.keys())) if score_functions else []
         self._score_functions_from_model = score_functions is None
         self.main_score_function = SimilarityFunction(main_score_function) if main_score_function else None
+        if (
+            score_functions is not None
+            and self.main_score_function is not None
+            and self.main_score_function.value not in score_functions
+        ):
+            raise ValueError(
+                f"`main_score_function` {self.main_score_function.value!r} is not in `score_functions`, "
+                f"expected a name in {sorted(score_functions)}."
+            )
         self.truncate_dim = truncate_dim
 
         if name:
@@ -217,9 +227,11 @@ class InformationRetrievalEvaluator(BaseEvaluator):
                 self.csv_headers.append(f"{score_name}-MAP@{k}")
 
     def _model_score_functions(self, model: SentenceTransformer) -> dict[str, Callable[[Tensor, Tensor], Tensor]]:
+        if self.main_score_function is not None:
+            return {self.main_score_function.value: SimilarityFunction.to_similarity_fn(self.main_score_function)}
         return {model.similarity_fn_name: model.similarity}
 
-    def __call__(
+    def evaluate(
         self,
         model: SentenceTransformer,
         output_path: str | None = None,
@@ -228,71 +240,17 @@ class InformationRetrievalEvaluator(BaseEvaluator):
         *args,
         **kwargs,
     ) -> dict[str, float]:
-        if epoch != -1:
-            if steps == -1:
-                out_txt = f" after epoch {epoch}"
-            else:
-                out_txt = f" in epoch {epoch} after {steps} steps"
-        else:
-            out_txt = ""
-        if self.truncate_dim is not None:
-            out_txt += f" (truncated to {self.truncate_dim})"
-
-        logger.info(f"Information Retrieval Evaluation of the model on the {self.name} dataset{out_txt}:")
-
-        headers_changed = False
         if self._score_functions_from_model:
             # Resolved per call, so an evaluator reused across models scores and labels each of them
             # with its own similarity rather than with the first model's.
             self.score_functions = self._model_score_functions(model)
             if self.score_function_names != sorted(self.score_functions):
-                headers_changed = bool(self.score_function_names)
                 self.score_function_names = sorted(self.score_functions)
                 self.csv_headers = ["epoch", "steps"]
                 self._append_csv_headers(self.score_function_names)
                 self.primary_metric = None
 
         scores = self.compute_all_metrics(model, output_path=output_path, *args, **kwargs)
-
-        # Write results to disk
-        if output_path is not None and self.write_csv:
-            os.makedirs(output_path, exist_ok=True)
-            csv_path = os.path.join(output_path, self.csv_file)
-            if not os.path.isfile(csv_path):
-                fOut = open(csv_path, mode="w", encoding="utf-8")
-                fOut.write(",".join(self.csv_headers))
-                fOut.write("\n")
-
-            else:
-                if headers_changed:
-                    logger.warning(
-                        f"{self.csv_file} was written with different score function columns, so the "
-                        f"rows appended for {self.score_function_names} are labeled with the previous "
-                        "score function."
-                    )
-                fOut = open(csv_path, mode="a", encoding="utf-8")
-
-            output_data = [epoch, steps]
-            for name in self.score_function_names:
-                for k in self.accuracy_at_k:
-                    output_data.append(scores[name]["accuracy@k"][k])
-
-                for k in self.precision_recall_at_k:
-                    output_data.append(scores[name]["precision@k"][k])
-                    output_data.append(scores[name]["recall@k"][k])
-
-                for k in self.mrr_at_k:
-                    output_data.append(scores[name]["mrr@k"][k])
-
-                for k in self.ndcg_at_k:
-                    output_data.append(scores[name]["ndcg@k"][k])
-
-                for k in self.map_at_k:
-                    output_data.append(scores[name]["map@k"][k])
-
-            fOut.write(",".join(map(str, output_data)))
-            fOut.write("\n")
-            fOut.close()
 
         if not self.primary_metric:
             if self.main_score_function is None:
@@ -304,15 +262,12 @@ class InformationRetrievalEvaluator(BaseEvaluator):
             else:
                 self.primary_metric = f"{self.main_score_function.value}_ndcg@{max(self.ndcg_at_k)}"
 
-        metrics = {
+        return {
             f"{score_function}_{metric_name.replace('@k', '@' + str(k))}": value
             for score_function, values_dict in scores.items()
             for metric_name, values in values_dict.items()
             for k, value in values.items()
         }
-        metrics = self.prefix_name_to_metrics(metrics, self.name)
-        self.store_metrics_in_model_card_data(model, metrics, epoch, steps)
-        return metrics
 
     def get_corpus_id_ranks(self) -> Tensor:
         """Position of each corpus entry in the ascending ``corpus_ids`` order, cached across calls."""
@@ -321,6 +276,28 @@ class InformationRetrievalEvaluator(BaseEvaluator):
             self._corpus_id_ranks = torch.empty(len(self.corpus_ids), dtype=torch.long)
             self._corpus_id_ranks[torch.tensor(order, dtype=torch.long)] = torch.arange(len(self.corpus_ids))
         return self._corpus_id_ranks
+
+    def _select_top_k(self, scores: Tensor, k: int, corpus_start_idx: int) -> tuple[Tensor, Tensor]:
+        """Select up to k hits per query, breaking ties at the cutoff by ascending corpus ID."""
+        # The extra candidate reveals whether torch.topk split a tie at the cutoff.
+        values, indices = scores.topk(min(k + 1, scores.size(1)), dim=1)
+        if values.size(1) <= k:
+            return values, indices
+
+        tied_rows = (values[:, k - 1] == values[:, k]).nonzero(as_tuple=True)[0]
+        values, indices = values[:, :k], indices[:, :k]
+        if len(tied_rows):
+            tied_scores = scores if len(tied_rows) == len(scores) else scores[tied_rows]
+            thresholds = values[tied_rows, -1:]
+            ranks = self.get_corpus_id_ranks()[corpus_start_idx : corpus_start_idx + scores.size(1)].to(scores.device)
+
+            # Keep all hits above the cutoff, then fill the remaining slots by corpus ID.
+            keys = torch.where(tied_scores <= thresholds, ranks, -1)
+            keys.masked_fill_(tied_scores < thresholds, len(self.corpus_ids))
+            selected = keys.topk(k, dim=1, largest=False, sorted=False).indices
+            indices[tied_rows] = selected
+            values[tied_rows] = tied_scores.gather(1, selected)
+        return values, indices
 
     def compute_all_metrics(
         self,
@@ -368,46 +345,20 @@ class InformationRetrievalEvaluator(BaseEvaluator):
                     prompt_name=self.corpus_prompt_name,
                     prompt=self.corpus_prompt,
                 )
+            elif isinstance(corpus_embeddings, Tensor) and corpus_embeddings.is_sparse:
+                indices = torch.arange(corpus_start_idx, corpus_end_idx, device=corpus_embeddings.device)
+                sub_corpus_embeddings = corpus_embeddings.index_select(0, indices)
             else:
                 sub_corpus_embeddings = corpus_embeddings[corpus_start_idx:corpus_end_idx]
 
-            # Compute cosine similarities
             for name, score_function in self.score_functions.items():
                 pair_scores = score_function(query_embeddings, sub_corpus_embeddings)
+                values, indices = self._select_top_k(pair_scores, max_k, corpus_start_idx)
+                del pair_scores
 
-                # Get top-k values
-                top_k = min(max_k, len(pair_scores[0]))
-                pair_scores_top_k_values, pair_scores_top_k_idx = torch.topk(
-                    pair_scores, top_k, dim=1, largest=True, sorted=False
-                )
-                # torch.topk breaks score ties arbitrarily. Rows with ties at the top_k-th score are
-                # reselected under the (-score, corpus_id) total order used for the final ranking, so
-                # the reported metrics do not depend on corpus_chunk_size.
-                thresholds = pair_scores_top_k_values.min(dim=1, keepdim=True).values
-                has_boundary_ties = ((pair_scores >= thresholds).sum(dim=1) > top_k).cpu().tolist()
-                if any(has_boundary_ties):
-                    # Order the candidates by (-score, corpus_id) with an integer key, so that only
-                    # top_k of them per query reach Python even when the whole chunk is tied: every
-                    # score above the cutoff sorts first, then the ties with the lowest corpus_ids.
-                    n_corpus = len(self.corpus_ids)
-                    chunk_ranks = self.get_corpus_id_ranks()[corpus_start_idx:corpus_end_idx].to(pair_scores.device)
-                    tie_keys = torch.where(pair_scores > thresholds, chunk_ranks, 2 * n_corpus)
-                    tie_keys = torch.where(pair_scores == thresholds, chunk_ranks + n_corpus, tie_keys)
-                    tie_idx = tie_keys.topk(top_k, dim=1, largest=False).indices
-                    tie_scores = pair_scores.gather(1, tie_idx).cpu().tolist()
-                    tie_idx = tie_idx.cpu().tolist()
-                pair_scores_top_k_values = pair_scores_top_k_values.cpu().tolist()
-                pair_scores_top_k_idx = pair_scores_top_k_idx.cpu().tolist()
-
-                for query_itr in range(len(query_embeddings)):
-                    if has_boundary_ties[query_itr]:
-                        sub_corpus_ids = tie_idx[query_itr]
-                        scores = tie_scores[query_itr]
-                    else:
-                        sub_corpus_ids = pair_scores_top_k_idx[query_itr]
-                        scores = pair_scores_top_k_values[query_itr]
-
-                    query_hits = queries_result_list[name][query_itr]
+                for query_hits, scores, sub_corpus_ids in zip(
+                    queries_result_list[name], values.tolist(), indices.tolist(), strict=True
+                ):
                     for sub_corpus_id, score in zip(sub_corpus_ids, scores):
                         corpus_id = self.corpus_ids[corpus_start_idx + sub_corpus_id]
                         # NOTE: TREC/BEIR/MTEB skips cases where the corpus_id is the same as the query_id, e.g.:
@@ -427,27 +378,18 @@ class InformationRetrievalEvaluator(BaseEvaluator):
 
         if self.write_predictions and output_path is not None:
             os.makedirs(output_path, exist_ok=True)
-            for name in queries_result_list:
+            for name, rankings in queries_result_list.items():
                 base_filename = self.predictions_file.replace(".jsonl", f"_{name}.jsonl")
                 json_path = os.path.join(output_path, base_filename)
-                mode = "w"  # Always create a new file for each score function
-
-                with open(json_path, mode=mode, encoding="utf-8") as fOut:
-                    for query_itr in range(len(queries_result_list[name])):
-                        query_id = self.queries_ids[query_itr]
-                        query_text = self.queries[query_itr]
-                        results = queries_result_list[name][query_itr]
-
-                        # Sort results by descending score, breaking ties by ascending corpus_id
-                        results = sorted(results, key=lambda x: (-x["score"], x["corpus_id"]))
-
-                        prediction = {
-                            "query_id": query_id,
-                            "query": query_text,
-                            "results": results,
-                        }
-
-                        fOut.write(json.dumps(prediction) + "\n")
+                with open(json_path, "w", encoding="utf-8") as fOut:
+                    for query_id, query, results in zip(self.queries_ids, self.queries, rankings, strict=True):
+                        prediction = {"query_id": query_id, "query": query, "results": results}
+                        try:
+                            line = json.dumps(prediction)
+                        except TypeError:
+                            prediction["query"] = None
+                            line = json.dumps(prediction)
+                        fOut.write(line + "\n")
 
         logger.info(f"Queries: {len(self.queries)}")
         logger.info(f"Corpus: {len(self.corpus)}\n")
@@ -500,6 +442,9 @@ class InformationRetrievalEvaluator(BaseEvaluator):
         ndcg = {k: [] for k in self.ndcg_at_k}
         AveP_at_k = {k: [] for k in self.map_at_k}
 
+        max_ndcg_k = max(self.ndcg_at_k, default=0)
+        ideal_dcg = {}
+
         # Compute scores on results
         for query_itr in range(len(queries_result_list)):
             query_id = self.queries_ids[query_itr]
@@ -533,16 +478,13 @@ class InformationRetrievalEvaluator(BaseEvaluator):
                         break
 
             # NDCG@k
+            predicted_relevance = [hit["corpus_id"] in query_relevant_docs for hit in top_hits[:max_ndcg_k]]
             for k_val in self.ndcg_at_k:
-                predicted_relevance = [
-                    1 if top_hit["corpus_id"] in query_relevant_docs else 0 for top_hit in top_hits[0:k_val]
-                ]
-                true_relevances = [1] * len(query_relevant_docs)
-
-                ndcg_value = self.compute_dcg_at_k(predicted_relevance, k_val) / self.compute_dcg_at_k(
-                    true_relevances, k_val
-                )
-                ndcg[k_val].append(ndcg_value)
+                num_ideal_hits = min(len(query_relevant_docs), k_val)
+                if num_ideal_hits not in ideal_dcg:
+                    ideal_dcg[num_ideal_hits] = self.compute_dcg_at_k([1] * num_ideal_hits, num_ideal_hits)
+                dcg = self.compute_dcg_at_k(predicted_relevance, k_val)
+                ndcg[k_val].append(dcg / ideal_dcg[num_ideal_hits])
 
             # MAP@k
             for k_val in self.map_at_k:
@@ -605,9 +547,10 @@ class InformationRetrievalEvaluator(BaseEvaluator):
 
     @staticmethod
     def compute_dcg_at_k(relevances, k):
-        dcg = 0
+        dcg = np.float64(0)
         for i in range(min(len(relevances), k)):
-            dcg += relevances[i] / np.log2(i + 2)  # +2 as we start our idx at 0
+            if relevances[i]:
+                dcg += relevances[i] / np.log2(i + 2)  # +2 as we start our idx at 0
         return dcg
 
     def get_config_dict(self):
@@ -623,3 +566,9 @@ class InformationRetrievalEvaluator(BaseEvaluator):
             if getattr(self, key) is not None:
                 config_dict[key] = getattr(self, key)
         return config_dict
+
+    def _get_csv_value(self, header: str, metrics: dict[str, float]) -> float:
+        if header not in metrics:
+            score_function, metric = header.rsplit("-", 1)
+            header = f"{score_function}_{metric.lower()}"
+        return metrics[header]

@@ -1,3 +1,9 @@
+# /// script
+# requires-python = ">=3.10"
+# dependencies = [
+#     "sentence-transformers[train,image]>=6.3.0",
+# ]
+# ///
 """
 This script demonstrates how to finetune a pretrained ColPali-style multi-vector (late-interaction) model for
 visual document retrieval: text queries are matched directly against document page images, skipping OCR entirely.
@@ -115,7 +121,6 @@ def main():
     # 5. Define the training arguments
     run_name = f"multivector-{short_model_name}-docqa-energy"
     args = MultiVectorEncoderTrainingArguments(
-        # Required parameter:
         output_dir=f"models/{run_name}",
         # Optional training parameters:
         num_train_epochs=num_epochs,
@@ -123,8 +128,7 @@ def main():
         per_device_eval_batch_size=train_batch_size,
         learning_rate=learning_rate,
         warmup_steps=0.05,  # Warm up over the first 5% of training steps
-        fp16=False,  # Set to False if you get an error that your GPU can't run on FP16
-        bf16=True,  # Set to True if you have a GPU that supports BF16
+        bf16=True,
         load_best_model_at_end=True,
         metric_for_best_model="eval_energy-dev_maxsim_ndcg@10",
         # Optional tracking/debugging parameters:
@@ -160,7 +164,7 @@ def main():
     model.save_pretrained(final_output_dir)
 
     # 9. (Optional) save the model to the Hugging Face Hub!
-    # It is recommended to run `hf auth login` to log into your Hugging Face account first
+    # Uploading requires a token with write access, provided via `hf auth login` or `HF_TOKEN`.
     try:
         model.push_to_hub(run_name)
     except Exception:

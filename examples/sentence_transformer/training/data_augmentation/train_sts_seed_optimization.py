@@ -73,9 +73,7 @@ for seed in range(seed_count):
     # Apply mean pooling to get one fixed sized sentence vector
     pooling_model = Pooling(
         word_embedding_model.get_embedding_dimension(),
-        pooling_mode_mean_tokens=True,
-        pooling_mode_cls_token=False,
-        pooling_mode_max_tokens=False,
+        pooling_mode="mean",
     )
 
     model = SentenceTransformer(modules=[word_embedding_model, pooling_model])
@@ -119,15 +117,13 @@ for seed in range(seed_count):
 
     # 6. Define the training arguments
     args = SentenceTransformerTrainingArguments(
-        # Required parameter:
         output_dir=model_save_path,
         # Optional training parameters:
         num_train_epochs=1,
         per_device_train_batch_size=train_batch_size,
         per_device_eval_batch_size=train_batch_size,
         warmup_steps=0.1,
-        fp16=True,  # Set to False if you get an error that your GPU can't run on FP16
-        bf16=False,  # Set to True if you have a GPU that supports BF16
+        bf16=True,  # Replace with fp16=True if your GPU lacks BF16 support
         # Optional tracking/debugging parameters:
         logging_steps=num_steps_until_stop // 10,  # Log every 10% of the steps
         seed=seed,

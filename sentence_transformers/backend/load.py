@@ -67,6 +67,8 @@ def load_onnx_model(model_name_or_path: str, config: PretrainedConfig, task_name
         load_path, is_local, model_kwargs, ONNX_WEIGHTS_NAME, target_file_glob, backend_name
     )
 
+    if model_kwargs.pop("code_revision", None) is not None and export:
+        raise ValueError(f"{backend_name} export does not support code_revision. Load an existing graph instead.")
     # If we're exporting, then there's no need for a file_name to load the model from
     if export:
         model_kwargs.pop("file_name", None)
@@ -139,6 +141,8 @@ def load_openvino_model(model_name_or_path: str, config: PretrainedConfig, task_
         load_path, is_local, model_kwargs, OV_XML_FILE_NAME, target_file_glob, backend_name
     )
 
+    if model_kwargs.pop("code_revision", None) is not None and export:
+        raise ValueError(f"{backend_name} export does not support code_revision. Load an existing graph instead.")
     # If we're exporting, then there's no need for a file_name to load the model from
     if export:
         model_kwargs.pop("file_name", None)

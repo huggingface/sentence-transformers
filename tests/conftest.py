@@ -1,16 +1,23 @@
 from __future__ import annotations
 
+import hashlib
+import json
 import logging
 import os
 import tempfile
 from copy import deepcopy
+from functools import cache
 from types import SimpleNamespace
+from unittest.mock import Mock
 
 import numpy as np
 import pytest
 import torch
+from filelock import FileLock
+from huggingface_hub import snapshot_download
 from huggingface_hub.utils import validate_repo_id
 from tokenizers import Tokenizer
+from transformers import PreTrainedTokenizerFast
 
 from sentence_transformers import CrossEncoder, MultiVectorEncoder, SentenceTransformer, SparseEncoder
 from sentence_transformers.sentence_transformer.modules import (
@@ -20,6 +27,7 @@ from sentence_transformers.sentence_transformer.modules import (
     WordEmbeddings,
 )
 from sentence_transformers.sentence_transformer.modules.tokenizer import WhitespaceTokenizer
+from sentence_transformers.sparse_encoder.modules import SparseStaticEmbedding
 from sentence_transformers.util import is_datasets_available
 
 if is_datasets_available():
@@ -68,8 +76,8 @@ def mock_hub_info():
 
 
 @pytest.fixture(scope="session", autouse=True)
-def cache_hub_revision_resolution():
-    """Avoid repeatedly resolving the same Hub revision throughout the integration suite."""
+def cache_hub_revision_resolution(pytestconfig: pytest.Config, tmp_path_factory: pytest.TempPathFactory):
+    """Resolve each Hub revision once per test run, including across local xdist workers."""
     from sentence_transformers.util import file_io
 
     resolve_revision = file_io._hub_resolve_revision
@@ -77,7 +85,34 @@ def cache_hub_revision_resolution():
         yield
         return
 
-    resolved_revisions = {}
+    from huggingface_hub import ResolvedRevision
+
+    shared_dir = None
+    if hasattr(pytestconfig, "workerinput"):
+        shared_dir = tmp_path_factory.getbasetemp().parent / "hub-revisions"
+        shared_dir.mkdir(exist_ok=True)
+
+    @cache
+    def resolve_once(repo_id, repo_type, revision, token):
+        if shared_dir is None:
+            return resolve_revision(repo_id, repo_type=repo_type, revision=revision, token=token)
+
+        key = json.dumps((repo_id, repo_type, revision, token)).encode()
+        path = shared_dir / hashlib.sha256(key).hexdigest()
+        if not path.exists():
+            with FileLock(path.with_suffix(".lock")):
+                if not path.exists():
+                    result = resolve_revision(repo_id, repo_type=repo_type, revision=revision, token=token)
+                    tmp = path.with_suffix(".tmp")
+                    tmp.write_text(result.resolved)
+                    tmp.replace(path)
+                    return result
+        sha = path.read_text()
+        try:
+            return ResolvedRevision(sha, initial=revision, repo_id=repo_id, repo_type=repo_type)
+        except TypeError:
+            # Older Hub versions do not track the repo on ResolvedRevision.
+            return ResolvedRevision(sha, initial=revision)
 
     def cached_resolve_revision(
         repo_id,
@@ -98,17 +133,7 @@ def cache_hub_revision_resolution():
                 token=token,
             )
 
-        key = (repo_id, repo_type, revision, token)
-        if key not in resolved_revisions:
-            resolved_revisions[key] = resolve_revision(
-                repo_id,
-                repo_type=repo_type,
-                revision=revision,
-                cache_dir=cache_dir,
-                local_files_only=False,
-                token=token,
-            )
-        return resolved_revisions[key]
+        return resolve_once(repo_id, repo_type, revision, token)
 
     file_io._hub_resolve_revision = cached_resolve_revision
     try:
@@ -117,11 +142,38 @@ def cache_hub_revision_resolution():
         file_io._hub_resolve_revision = resolve_revision
 
 
+@pytest.hookimpl(trylast=True)
+def pytest_collection_modifyitems(items: list[pytest.Item]) -> None:
+    # Neuron workers need free cores before other tests initialize the parent runtime.
+    neuron_pool_test = (
+        "tests/sentence_transformer/test_multi_process.py::test_multi_process_encode_same_as_standard_encode[neuron]"
+    )
+    items.sort(key=lambda item: item.nodeid != neuron_pool_test)
+
+
+@pytest.fixture(params=["cpu", "cuda", "neuron"])
+def inference_device(request: pytest.FixtureRequest) -> str:
+    """Run each dependent test once per listed device, skipping unavailable accelerators."""
+    device = request.param
+    if device != "cpu" and not (hasattr(torch, device) and getattr(torch, device).is_available()):
+        pytest.skip(f"{device} is not available")
+    return device
+
+
 # Sentence Transformers
+STSB_BERT_TINY = "sentence-transformers-testing/stsb-bert-tiny-safetensors"
+
+
 @pytest.fixture(scope="session")
-def _stsb_bert_tiny_model() -> SentenceTransformer:
-    model_id = "sentence-transformers-testing/stsb-bert-tiny-safetensors"
-    model = SentenceTransformer(model_id)
+def stsb_bert_tiny_path() -> str:
+    return snapshot_download(STSB_BERT_TINY, ignore_patterns="*.bin")
+
+
+@pytest.fixture(scope="session")
+def _stsb_bert_tiny_model(stsb_bert_tiny_path: str) -> SentenceTransformer:
+    # DenoisingAutoEncoderLoss reloads the tokenizer and decoder from the encoder's path.
+    model = SentenceTransformer(stsb_bert_tiny_path)
+    model.model_card_data.set_base_model(STSB_BERT_TINY, revision=os.path.basename(stsb_bert_tiny_path))
     model.model_card_data.generate_widget_examples = False  # Disable widget examples generation for testing
     return model
 
@@ -149,21 +201,6 @@ def _word_embeddings_model() -> SentenceTransformer:
 @pytest.fixture()
 def word_embeddings_model(_word_embeddings_model: SentenceTransformer) -> SentenceTransformer:
     return deepcopy(_word_embeddings_model)
-
-
-@pytest.fixture()
-def stsb_bert_tiny_model_onnx() -> SentenceTransformer:
-    return SentenceTransformer("sentence-transformers-testing/stsb-bert-tiny-onnx")
-
-
-@pytest.fixture()
-def stsb_bert_tiny_model_openvino() -> SentenceTransformer:
-    return SentenceTransformer("sentence-transformers-testing/stsb-bert-tiny-openvino")
-
-
-@pytest.fixture()
-def paraphrase_distilroberta_base_v1_model() -> SentenceTransformer:
-    return SentenceTransformer("sentence-transformers/paraphrase-distilroberta-base-v1")
 
 
 @pytest.fixture(scope="session")
@@ -255,8 +292,7 @@ def inference_free_splade_bert_tiny_model(_inference_free_splade_bert_tiny_model
 
 @pytest.fixture(scope="session")
 def _csr_bert_tiny_model() -> SparseEncoder:
-    model_id = "sentence-transformers-testing/stsb-bert-tiny-safetensors"
-    model = SparseEncoder(model_id)
+    model = SparseEncoder(STSB_BERT_TINY)
     model[-1].k = 16
     model[-1].k_aux = 32
     model.model_card_data.generate_widget_examples = False  # Disable widget examples generation for testing
@@ -270,8 +306,13 @@ def csr_bert_tiny_model(_csr_bert_tiny_model: SparseEncoder) -> SparseEncoder:
 
 # Tokenization & Datasets
 @pytest.fixture(scope="session")
-def tokenizer() -> Tokenizer:
+def _tokenizer() -> Tokenizer:
     return Tokenizer.from_pretrained("google-bert/bert-base-uncased")
+
+
+@pytest.fixture()
+def tokenizer(_tokenizer: Tokenizer) -> Tokenizer:
+    return deepcopy(_tokenizer)
 
 
 @pytest.fixture
@@ -291,9 +332,30 @@ def static_embedding_model(static_embedding: StaticEmbedding) -> SentenceTransfo
     return model
 
 
+@pytest.fixture
+def sparse_static_embedding_model(tokenizer: Tokenizer) -> SparseEncoder:
+    tokenizer = PreTrainedTokenizerFast(
+        tokenizer_object=tokenizer, pad_token="[PAD]", unk_token="[UNK]", model_max_length=512
+    )
+    model = SparseEncoder(modules=[SparseStaticEmbedding(tokenizer)])
+    model.model_card_data.generate_widget_examples = False
+    return model
+
+
 @pytest.fixture(scope="session")
-def stsb_dataset_dict() -> DatasetDict:
-    return load_dataset("sentence-transformers/stsb")
+def stsb_dataset_dict(pytestconfig: pytest.Config, tmp_path_factory: pytest.TempPathFactory) -> DatasetDict:
+    if not hasattr(pytestconfig, "workerinput"):
+        return load_dataset("sentence-transformers/stsb")
+
+    path = tmp_path_factory.getbasetemp().parent / "stsb"
+    if not path.exists():
+        with FileLock(path.with_suffix(".lock")):
+            if not path.exists():
+                dataset = load_dataset("sentence-transformers/stsb")
+                tmp = tmp_path_factory.mktemp("stsb")
+                dataset.save_to_disk(str(tmp))
+                tmp.rename(path)
+    return DatasetDict.load_from_disk(str(path))
 
 
 @pytest.fixture()
@@ -309,3 +371,35 @@ def cache_dir():
             yield tmp_dir
     else:
         yield None
+
+
+@pytest.fixture
+def nano_datasets(monkeypatch):
+    from datasets import Dataset
+
+    splits = ["first_task", "second_task"]
+    subsets = {
+        "corpus": Dataset.from_list(
+            [
+                {"_id": "d0", "text": "Paris is the capital of France."},
+                {"_id": "d1", "text": "Berlin is the capital of Germany."},
+            ]
+        ),
+        "queries": Dataset.from_list([{"_id": "q0", "text": "What is the capital of France?"}]),
+        "bm25": Dataset.from_list([{"query-id": "q0", "corpus-ids": ["d1", "d0"]}]),
+        "hybrid": Dataset.from_list([{"query-id": "q0", "corpus-ids": ["d0", "d1"]}]),
+    }
+
+    def load(dataset_id, subset, split):
+        if subset == "qrels":
+            relevant = "d1" if split == "second_task" else "d0"
+            return Dataset.from_list([{"query-id": "q0", "corpus-id": relevant}])
+        return subsets[subset]
+
+    load_mock = Mock(side_effect=load)
+    discover_mock = Mock(return_value=splits)
+    monkeypatch.setattr("datasets.load_dataset", load_mock)
+    monkeypatch.setattr("datasets.get_dataset_split_names", discover_mock)
+    return SimpleNamespace(
+        dataset_id="test-org/custom-nano", splits=splits, subsets=subsets, load=load_mock, discover=discover_mock
+    )

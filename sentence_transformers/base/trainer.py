@@ -18,7 +18,7 @@ from torch.utils.data import BatchSampler, ConcatDataset, DataLoader, RandomSamp
 from transformers import EvalPrediction, PreTrainedTokenizerBase, Trainer, TrainerCallback
 from transformers.feature_extraction_utils import FeatureExtractionMixin
 from transformers.image_processing_utils import BaseImageProcessor
-from transformers.integrations import WandbCallback
+from transformers.integrations import TrackioCallback, WandbCallback
 from transformers.processing_utils import ProcessorMixin
 from transformers.trainer import (
     OPTIMIZER_NAME,
@@ -56,7 +56,12 @@ from sentence_transformers.base.sampler import (
     RoundRobinBatchSampler,
 )
 from sentence_transformers.base.training_args import BaseTrainingArguments, BatchSamplers, MultiDatasetBatchSamplers
-from sentence_transformers.util import fullname, is_datasets_available, is_training_available
+from sentence_transformers.util import (
+    check_version_requirements,
+    fullname,
+    is_datasets_available,
+    is_training_available,
+)
 from sentence_transformers.util.decorators import deprecated_kwargs
 from sentence_transformers.util.distributed import distributed_evaluation
 
@@ -68,12 +73,15 @@ if is_training_available():
 
 logger = logging.getLogger(__name__)
 
-# The TrackioCallback is only available in the v4.54+ of transformers, but I'd like to keep Sentence Transformers
-# compatible with older versions of transformers as well, so we import it conditionally
-try:
-    from transformers.integrations import TrackioCallback
-except ImportError:
-    TrackioCallback = None
+
+class _OptimizerZeroGradCallback(TrainerCallback):
+    """Clear loss-owned gradients that the Transformers model.zero_grad() calls cannot reach."""
+
+    def on_train_begin(self, args, state, control, optimizer, **kwargs) -> None:
+        optimizer.zero_grad()
+
+    def on_step_end(self, args, state, control, optimizer, **kwargs) -> None:
+        optimizer.zero_grad()
 
 
 class BaseTrainer(Trainer, ABC):
@@ -106,10 +114,10 @@ class BaseTrainer(Trainer, ABC):
         loss (Optional[Union[:class:`torch.nn.Module`, Dict[str, :class:`torch.nn.Module`],\
             Callable[[:class:`~sentence_transformers.base.model.BaseModel`], :class:`torch.nn.Module`],\
             Dict[str, Callable[[:class:`~sentence_transformers.base.model.BaseModel`]]]], *optional*):
-            The loss function to use for training. Can either be a loss class instance, a dictionary mapping
-            dataset names to loss class instances, a function that returns a loss class instance given a model,
-            or a dictionary mapping dataset names to functions that return a loss class instance given a model.
-            In practice, the latter two are primarily used for hyper-parameter optimization.
+            The loss function to use for training. Can be a loss class instance, a function that returns a loss
+            class instance given a model, or a dictionary mapping dataset names to either option.
+            With ``model_init``, provide a loss class or factory, or a dictionary of them, instead of initialized
+            loss instances.
         evaluator (Union[:class:`~sentence_transformers.base.evaluation.BaseEvaluator`,\
             List[:class:`~sentence_transformers.base.evaluation.BaseEvaluator`]], *optional*):
             The evaluator instance for useful evaluation metrics during training. You can use an ``evaluator`` with
@@ -190,19 +198,20 @@ class BaseTrainer(Trainer, ABC):
                 f"Please pass an instance of `{fullname(self.training_args_class)}` as the `args` argument."
             )
 
-        if model is None:
-            if model_init is not None:
-                self.model_init = model_init
-                model = self.call_model_init()
-            else:
-                raise RuntimeError(f"`{self.__class__.__name__}` requires either a `model` or `model_init` argument")
-        else:
-            if model_init is not None:
-                logger.warning(
-                    f"`{self.__class__.__name__}` requires either a `model` or `model_init` argument, but not both. "
-                    "`model_init` will overwrite your model when calling the `train` method."
-                )
-            self.model_init = model_init
+        if model_init is not None:
+            for loss_fn in loss.values() if isinstance(loss, dict) else [loss]:
+                if isinstance(loss_fn, torch.nn.Module):
+                    raise ValueError(
+                        "When using `model_init`, pass a loss class, a function that creates a loss for each model, "
+                        "or a dictionary mapping dataset names to these classes or functions, "
+                        "instead of an initialized loss instance."
+                    )
+
+            if model is not None:
+                logger.warning("Both `model` and `model_init` were provided. Using `model_init`.")
+                model = None
+        elif model is None:
+            raise RuntimeError(f"`{self.__class__.__name__}` requires either a `model` or `model_init` argument")
 
         if compute_metrics is not None:
             logger.warning(
@@ -216,23 +225,6 @@ class BaseTrainer(Trainer, ABC):
         default_args_dict = self.training_args_class(
             output_dir="unused", accelerator_config={"use_configured_state": True}
         ).to_dict()
-
-        # If the model ID is set via the ...TrainingArguments, but not via the ...sModelCardData,
-        # then we can set it here for the model card regardless
-        if args.hub_model_id and not model.model_card_data.model_id:
-            model.model_card_data.set_model_id(args.hub_model_id)
-
-        if (
-            processing_class is None
-            and hasattr(model, "processor")
-            and isinstance(
-                model.processor, (PreTrainedTokenizerBase, BaseImageProcessor, FeatureExtractionMixin, ProcessorMixin)
-            )
-        ):
-            processing_class = model.processor
-
-        if data_collator is None:
-            data_collator = self.get_data_collator(model=model, args=args, processing_class=processing_class)
 
         for dataset_name, dataset in zip(["train", "eval"], [train_dataset, eval_dataset]):
             if isinstance(dataset, IterableDataset) and dataset.column_names is None:
@@ -267,8 +259,13 @@ class BaseTrainer(Trainer, ABC):
                 "or set `args.eval_strategy='no'` to skip evaluation."
             )
 
+        self._model_processor = None
+        self.processing_class = processing_class
+        if model is not None:
+            self._prepare_model_for_training(model, args)
+
         super().__init__(
-            model=None if self.model_init else model,
+            model=model,
             args=args,
             data_collator=data_collator,
             train_dataset=train_dataset,
@@ -281,6 +278,16 @@ class BaseTrainer(Trainer, ABC):
             optimizer_cls_and_kwargs=optimizer_cls_and_kwargs,
             preprocess_logits_for_metrics=preprocess_logits_for_metrics,
         )
+        self._use_default_collator = data_collator is None
+        if self._use_default_collator:
+            self.data_collator = self.get_data_collator(
+                model=self.model, args=args, processing_class=self.processing_class
+            )
+
+        # Trainer skips get_optimizer_cls_and_kwargs when this attribute is set.
+        self._optimizer_cls_and_kwargs = optimizer_cls_and_kwargs
+        self.optimizer_cls_and_kwargs = None
+
         # If the eval_dataset is "dummy", then we set it back to None
         if self.eval_dataset == "dummy":
             self.eval_dataset = None
@@ -288,6 +295,8 @@ class BaseTrainer(Trainer, ABC):
         # If losses return dictionaries, then we want to be able to accumulate the loss components
         # before merging them into a single loss (required by the base Trainer)
         self.accum_loss_components = {"train": {}, "eval": {}}
+        # The metric_key_prefix of the last evaluation loop, under which its loss components are logged
+        self._eval_metric_key_prefix = "eval"
 
         # Every Sentence Transformer model can always return a loss, so we set this to True
         # to avoid having to specify it in the data collator or model's forward
@@ -300,16 +309,19 @@ class BaseTrainer(Trainer, ABC):
         # Set the W&B or Trackio project via environment variables if it's not already set
         if any(isinstance(callback, WandbCallback) for callback in self.callback_handler.callbacks):
             os.environ.setdefault("WANDB_PROJECT", "sentence-transformers")
-        if TrackioCallback is not None and any(
-            isinstance(callback, TrackioCallback) for callback in self.callback_handler.callbacks
-        ):
+        if any(isinstance(callback, TrackioCallback) for callback in self.callback_handler.callbacks):
             os.environ.setdefault("TRACKIO_PROJECT", "sentence-transformers")
 
         if loss is None:
             loss = self.get_default_loss(self.model)
+        self.loss_init = None
+        if model_init is not None:
+            self.loss_init = loss.copy() if isinstance(loss, dict) else loss
 
         if isinstance(loss, dict):
-            self.loss = {dataset_name: self.prepare_loss(loss_fn, model) for dataset_name, loss_fn in loss.items()}
+            self.loss = {
+                dataset_name: self.prepare_loss(loss_fn, self.model) for dataset_name, loss_fn in loss.items()
+            }
             for dataset_name, dataset in zip(["train", "eval"], [train_dataset, eval_dataset]):
                 if dataset is None:
                     continue
@@ -323,7 +335,7 @@ class BaseTrainer(Trainer, ABC):
                         f"Currently, {sorted(missing)} occur{'s' if len(missing) == 1 else ''} in `{dataset_name}_dataset` but not in `loss`."
                     )
         else:
-            self.loss = self.prepare_loss(loss, model)
+            self.loss = self.prepare_loss(loss, self.model)
 
         # If evaluator is a list, we wrap it in a SequentialEvaluator
         if evaluator is not None and not isinstance(evaluator, BaseEvaluator):
@@ -336,6 +348,28 @@ class BaseTrainer(Trainer, ABC):
             self.eval_dataset = self.preprocess_dataset(eval_dataset, dataset_name="eval")
         self._eval_dataloaders: dict[str, DataLoader] = {}
         self.add_model_card_callback(default_args_dict)
+        self.add_callback(_OptimizerZeroGradCallback())
+
+    @property
+    def processing_class(self):
+        return self._processing_class if self._processing_class is not None else self._model_processor
+
+    @processing_class.setter
+    def processing_class(self, value):
+        self._processing_class = value
+
+    def _prepare_model_for_training(self, model: BaseModel, args: BaseTrainingArguments) -> None:
+        if args.hub_model_id and not model.model_card_data.model_id:
+            model.model_card_data.set_model_id(args.hub_model_id)
+
+        processor = getattr(model, "processor", None) if self._processing_class is None else None
+        if not isinstance(
+            processor, (PreTrainedTokenizerBase, BaseImageProcessor, FeatureExtractionMixin, ProcessorMixin)
+        ):
+            processor = None
+        # Store the model's processor separately because Trainer.__init__ assigns
+        # self.processing_class after calling model_init, even when the argument is None.
+        self._model_processor = processor
 
     def get_data_collator(
         self,
@@ -401,26 +435,28 @@ class BaseTrainer(Trainer, ABC):
 
     def call_model_init(self, trial=None) -> BaseModel:
         model = super().call_model_init(trial=trial)
-        # If the Trainer already has a loss, then we'll want to override the model in the loss function
+        self._prepare_model_for_training(model, self.args)
         if not hasattr(self, "loss"):
             return model
 
-        # Multi-loss training:
-        if isinstance(self.loss, dict):
-            for key, loss_fn in self.loss.items():
-                # If a loss function is not yet initialized, we initialize it here
+        self.callback_handler.processing_class = self.processing_class
+        if self._use_default_collator:
+            self.data_collator = self.get_data_collator(
+                model=model, args=self.args, processing_class=self.processing_class
+            )
+            # Eval loaders retain the previous model through the collator.
+            self._eval_dataloaders.clear()
+            self.callback_handler.eval_dataloader = None
+
+        if isinstance(self.loss_init, dict):
+            for key, loss_fn in self.loss_init.items():
                 if not isinstance(loss_fn, torch.nn.Module):
-                    self.loss[key] = loss_fn(model)
-                # Otherwise, we override the original model with the updated model in the loss function
-                elif hasattr(loss_fn, "model"):
+                    self.loss[key] = self.prepare_loss(loss_fn, model)
+                else:
                     self.loss[key] = self.override_model_in_loss(loss_fn, model)
-
-        # Loss is a function accepting a model as an argument
-        elif not isinstance(self.loss, torch.nn.Module):
-            self.loss = self.loss(model)
-
-        # Loss is an initialized torch.nn.Module
-        elif hasattr(self.loss, "model"):
+        elif not isinstance(self.loss_init, torch.nn.Module):
+            self.loss = self.prepare_loss(self.loss_init, model)
+        else:
             self.loss = self.override_model_in_loss(self.loss, model)
         return model
 
@@ -429,10 +465,25 @@ class BaseTrainer(Trainer, ABC):
 
         for name, child in loss.named_children():
             if name == "model" and isinstance(child, BaseModel):
-                # DDP/compile wrappers don't expose BaseModel methods. Bind the ones
-                # losses call inside `forward` (CE: `preprocess`, MatryoshkaLoss:
-                # `get_embedding_dimension`).
-                for attr in ("preprocess", "get_embedding_dimension"):
+                if isinstance(getattr(model, "_orig_mod", model), torch.nn.parallel.DistributedDataParallel):
+                    model_parameters = {id(parameter) for parameter in model.parameters()}
+                    if any(
+                        parameter.requires_grad and id(parameter) not in model_parameters
+                        for parameter in loss.parameters()
+                    ):
+                        raise ValueError(
+                            f"{type(loss).__name__} has trainable parameters outside `model` that DDP does not "
+                            "synchronize. Use single-device training for this loss."
+                        )
+                # Wrappers such as DDP may hide model methods that losses call in `forward`.
+                for attr in (
+                    "preprocess",
+                    "_can_flatten_inputs",
+                    "get_embedding_dimension",
+                    "_get_untruncated_embedding_dimension",
+                    "similarity",
+                    "similarity_pairwise",
+                ):
                     if hasattr(child, attr) and not hasattr(model, attr):
                         setattr(model, attr, getattr(child, attr))
                 loss.model = model
@@ -445,22 +496,16 @@ class BaseTrainer(Trainer, ABC):
         loss: Callable[[BaseModel], torch.nn.Module] | torch.nn.Module,
         model: BaseModel,
     ) -> torch.nn.Module:
-        if isinstance(loss, torch.nn.Module):
-            loss = loss.to(model.device)
-        else:
-            loss = loss(model).to(model.device)
+        device = self.args.device if self.place_model_on_device else model.device
+        if not isinstance(loss, torch.nn.Module):
+            loss = loss(model)
+        loss = loss.to(device)
 
-        # Enable media counting for VLM minibatching, checking submodules for wrapped losses (e.g. MatryoshkaLoss).
-        # Unwrap torch.compile models before indexing, as OptimizedModule isn't subscriptable.
-        if any(getattr(module, "requires_media_counts", False) for module in loss.modules()):
-            base_model = getattr(model, "_orig_mod", model)
-            if isinstance(base_model[0], Router):
-                input_modules = [route[0] for route in base_model[0].sub_modules.values()]  # type: ignore[index]
-            else:
-                input_modules = [base_model[0]]
-            for module in input_modules:
-                if hasattr(module, "track_media_counts"):
-                    module.track_media_counts = True
+        if not hasattr(loss, "model"):
+            raise ValueError(
+                f"{type(loss).__name__} must store the model as `self.model` to be used with {type(self).__name__}. "
+                "The trainer needs this attribute to replace the model when wrapping or reinitializing it."
+            )
 
         return loss
 
@@ -501,12 +546,8 @@ class BaseTrainer(Trainer, ABC):
             loss_fn = loss_fn[dataset_name]
 
         # Insert the wrapped (e.g. distributed or compiled) model into the loss function,
-        # if the loss stores the model. Only called once per process
-        if (
-            model == self.model_wrapped
-            and hasattr(loss_fn, "model")  # Only if the loss stores the model
-            and loss_fn.model != model  # Only if the wrapped model is not already stored
-        ):
+        # if it is not already stored. Only called once per process
+        if model == self.model_wrapped and loss_fn.model != model:
             loss_fn = self.override_model_in_loss(loss_fn, model)
         loss = loss_fn(features, labels)
         if isinstance(loss, dict):
@@ -522,18 +563,17 @@ class BaseTrainer(Trainer, ABC):
 
     def track_loss_components(self, loss: dict[str, torch.Tensor]) -> None:
         training_type = "train" if self.model.training else "eval"
+        steps = self.accum_loss_components[training_type].get("steps", 0)
         for key, value in loss.items():
             # Accumulate free of the autograd graph, which would otherwise stay alive (with the
             # gradient caches of the Cached* losses) until log() resets the accumulators.
             value = value.detach()
             # if loss is nan or inf simply add the average of previous logged losses
             if self.args.logging_nan_inf_filter and (torch.isnan(value) or torch.isinf(value)):
-                if key not in self.accum_loss_components[training_type]:
+                if key not in self.accum_loss_components[training_type] or not steps:
                     value = torch.tensor(0.0, dtype=value.dtype, device=value.device)
                 else:
-                    value = self.accum_loss_components[training_type][key] / (
-                        1 + self.state.global_step - self._globalstep_last_logged
-                    )
+                    value = self.accum_loss_components[training_type][key] / steps
 
             if key not in self.accum_loss_components[training_type]:
                 self.accum_loss_components[training_type][key] = value
@@ -548,14 +588,14 @@ class BaseTrainer(Trainer, ABC):
         training_type = None
         if "loss" in logs:
             training_type = "train"
-        elif "eval_loss" in logs:
+        elif f"{self._eval_metric_key_prefix}_loss" in logs:
             training_type = "eval"
 
         if training_type:
             # If we don't copy the logs, we'll include the loss components in the on_evaluate as well,
             # whereas we prefer to have them only in the on_log
             logs = logs.copy()
-            # Transformers v4/v5 compatibility: v5.2 moves _nested_gather to `transformers.trainer_pt_utils`,
+            # Transformers v5.2 moved _nested_gather to `transformers.trainer_pt_utils`,
             # see https://github.com/huggingface/transformers/pull/43744
             if hasattr(self, "_nested_gather"):
                 accum_losses = self._nested_gather(self.accum_loss_components[training_type])
@@ -565,25 +605,19 @@ class BaseTrainer(Trainer, ABC):
                 accum_losses = nested_gather(
                     self.accum_loss_components[training_type], parallel_mode=self.args.parallel_mode
                 )
-            if "steps" in accum_losses:
-                steps = accum_losses.get("steps").sum().item()
+            if "steps" in accum_losses and (steps := accum_losses["steps"].sum().item()):
                 self.accum_loss_components[training_type]["steps"] *= 0
 
                 for key, value in accum_losses.items():
                     if key == "steps":
                         continue
-                    log_key = f"{training_type}_{key}" if training_type == "eval" else key
+                    log_key = f"{self._eval_metric_key_prefix}_{key}" if training_type == "eval" else key
                     logs[log_key] = round((value.sum() / steps).item(), 4)
                     self.accum_loss_components[training_type][key] = torch.tensor(
                         0.0, dtype=value.dtype, device=value.device
                     )
 
-        # The 'start_time' argument was added in transformers v4.47.0, before which the super().log() method
-        # would not accept it. If None, we just call the super().log() method without it so that it works with all versions.
-        if start_time is not None:
-            return super().log(logs, start_time)
-        else:
-            return super().log(logs)
+        return super().log(logs, start_time=start_time)
 
     def collect_features(
         self, inputs: dict[str, torch.Tensor | Any]
@@ -647,6 +681,9 @@ class BaseTrainer(Trainer, ABC):
         ignore_keys: list[str] | None = None,
         metric_key_prefix: str = "eval",
     ) -> EvalLoopOutput:
+        # Accumulate the loss components of this evaluation only, e.g. of one dataset in a DatasetDict
+        self.accum_loss_components["eval"] = {}
+        self._eval_metric_key_prefix = metric_key_prefix
         output = super().evaluation_loop(
             dataloader=dataloader,
             description=description,
@@ -697,21 +734,16 @@ class BaseTrainer(Trainer, ABC):
         return output
 
     def _load_best_model(self) -> None:
-        # Attempt to load the model from self.state.best_model_checkpoint
-        logger.info(f"Loading best model from {self.state.best_model_checkpoint} (score: {self.state.best_metric}).")
-
+        checkpoint = self.state.best_model_checkpoint
+        logger.info(f"Loading best model from {checkpoint} (score: {self.state.best_metric}).")
         try:
-            if checkpoint := self.state.best_model_checkpoint:
-                step = checkpoint.rsplit("-", 1)[-1]
-                self.model.model_card_data.set_best_model_step(int(step))
-        except Exception:
-            pass
-
-        try:
-            self._load_from_checkpoint(self.state.best_model_checkpoint)
+            self._load_from_checkpoint(checkpoint)
         except Exception as exc:
-            logger.error(f"Could not load the best model from {self.state.best_model_checkpoint}. Error: {str(exc)}")
+            logger.error(f"Could not load the best model from {checkpoint}. Error: {exc}")
             return
+
+        if match := re.search(r"-(\d+)$", str(checkpoint)):
+            self.model.model_card_data.set_best_model_step(int(match.group(1)))
 
     def validate_column_names(self, dataset: Dataset, dataset_name: str | None = None) -> None:
         if isinstance(dataset, dict):
@@ -893,6 +925,7 @@ class BaseTrainer(Trainer, ABC):
                     drop_last=self.args.dataloader_drop_last,
                     valid_label_columns=data_collator.valid_label_columns,
                     generator=generator,
+                    seed=self.args.seed,
                 )
                 for sub_dataset in dataset.values()
             ]
@@ -913,6 +946,7 @@ class BaseTrainer(Trainer, ABC):
                 drop_last=self.args.dataloader_drop_last,
                 valid_label_columns=data_collator.valid_label_columns,
                 generator=generator,
+                seed=self.args.seed,
             )
             dataloader_params["batch_sampler"] = batch_sampler
         else:
@@ -1014,14 +1048,7 @@ class BaseTrainer(Trainer, ABC):
         os.makedirs(output_dir, exist_ok=True)
         logger.info(f"Saving model checkpoint to {output_dir}")
 
-        # Transformers v5.0.0 removed the `save_safetensors` argument from the Training Arguments,
-        # so we check for its existence first
-        if hasattr(self.args, "save_safetensors"):
-            self.model.save_pretrained(output_dir, safe_serialization=self.args.save_safetensors)
-        else:
-            self.model.save_pretrained(output_dir)
-
-        # Transformers v4.46.0 changed the `tokenizer` attribute to a more general `processing_class` attribute
+        self.model.save_pretrained(output_dir)
         if self.processing_class is not None:
             self.processing_class.save_pretrained(output_dir)
 
@@ -1080,16 +1107,25 @@ class BaseTrainer(Trainer, ABC):
         return skip
 
     def _load_from_checkpoint(self, checkpoint_path: str) -> None:
+        model = getattr(self.model, "_orig_mod", self.model)
+        model_kwargs = None
+        if getattr(model.transformers_model, "_hf_peft_config_loaded", False):
+            adapter_name = model.active_adapters()[0]
+            if adapter_name != "default":
+                # Older versions silently discard saved weights (transformers#45428 and transformers#48595).
+                config = model.transformers_model.peft_config[adapter_name]
+                minimum = "5.18.0" if getattr(config, "modules_to_save", None) else "5.6.0"
+                check_version_requirements({"transformers": f">={minimum}"})
+                model_kwargs = {"adapter_name": adapter_name}
+
         # Our own checkpoint of the model being trained, so its module classes are already imported here,
         # yet a programmatically built model never carries trust_remote_code (#3801). Handing those classes
         # over leaves the backbone on the model's own flag, where stale remote code stays unused.
-        module_classes = {
-            fullname(module): type(module) for module in self.model.modules() if isinstance(module, Module)
-        }
-        loaded_model = self.model.__class__._load_with_module_classes(
-            checkpoint_path, module_classes, trust_remote_code=self.model.trust_remote_code
+        module_classes = {fullname(module): type(module) for module in model.modules() if isinstance(module, Module)}
+        loaded_model = model.__class__._load_with_module_classes(
+            checkpoint_path, module_classes, trust_remote_code=model.trust_remote_code, model_kwargs=model_kwargs
         )
-        self.model.load_state_dict(loaded_model.state_dict())
+        model.load_state_dict(loaded_model.state_dict())
 
     def preprocess_dataset(
         self, dataset: DatasetDict | Dataset | None = None, dataset_name: str | None = None
@@ -1114,10 +1150,7 @@ class BaseTrainer(Trainer, ABC):
 
         if self.should_dataset_name_column_be_added(dataset, self.args, self.loss):
             dataset = self.add_dataset_name_column(dataset)
-
-        # Add a tag to the dataset to indicate that it has been preprocessed, to ensure that we don't apply the map or
-        # transform multiple times.
-        dataset._sentence_transformers_preprocessed = True
+            dataset._sentence_transformers_preprocessed = True
 
         return dataset
 
@@ -1161,9 +1194,9 @@ class BaseTrainer(Trainer, ABC):
         if dataset_name is None:
             return dataset
 
-        # If we have a Dataset, we can set the transform directly...
+        # If we have a Dataset, we can add the transform to a copy...
         if isinstance(dataset, Dataset):
-            dataset.set_transform(
+            dataset = dataset.with_transform(
                 partial(
                     self.add_dataset_name_transform,
                     dataset_name=dataset_name,
@@ -1212,7 +1245,7 @@ class BaseTrainer(Trainer, ABC):
         Returns:
             dict[str, list[Any]]: The "just-in-time" transformed batch with the dataset name added.
         """
-        # If the dataset is a Dataset(Dict), then we use set_transform and we want to also apply any
+        # If the dataset is a Dataset(Dict), then we use with_transform and we want to also apply any
         # previous transform if it exists
         if transform:
             batch = transform(batch)
@@ -1254,82 +1287,67 @@ class BaseTrainer(Trainer, ABC):
     def get_optimizer_cls_and_kwargs(
         self, args: BaseTrainingArguments, model: BaseModel | None = None
     ) -> tuple[Any, Any]:
-        """
-        We have to override the optimizer_grouped_parameters because the Trainer superclass bases it on the `model`
-        itself, but the BaseModel losses can have weights that should be updated as well, e.g.
-        SoftmaxLoss (see #2872).
-
-        This method requires `transformers` >= 4.43.0.
-        """
-
-        if isinstance(self.loss, dict):
-            loss_model = nn.Sequential(OrderedDict(self.loss))
+        """Include trainable parameters owned by the loss, such as the SoftmaxLoss classifier."""
+        loss_model = self.loss
+        if self._optimizer_cls_and_kwargs is None:
+            if isinstance(loss_model, dict):
+                loss_model = nn.Sequential(OrderedDict(loss_model))
+            optimizer_cls, optimizer_kwargs = super().get_optimizer_cls_and_kwargs(args, loss_model)
         else:
-            loss_model = self.loss
-        optimizer_cls, optimizer_kwargs = super().get_optimizer_cls_and_kwargs(args, loss_model)
+            optimizer_cls, optimizer_kwargs = self._optimizer_cls_and_kwargs
+            optimizer_kwargs = optimizer_kwargs.copy()
 
-        # If the kwargs were not overridden by the super() call, then we should override them here so that the potential
-        # weights in the loss(es) can also be updated.
-        decay_parameters = self.get_decay_parameter_names(loss_model)
-        if not {"params", "model", "optimizer_dict"} & set(optimizer_kwargs.keys()):
-            optimizer_kwargs["optimizer_dict"] = [
-                {
-                    "params": [
-                        p for n, p in loss_model.named_parameters() if (n in decay_parameters and p.requires_grad)
-                    ],
-                    "weight_decay": self.args.weight_decay,
-                },
-                {
-                    "params": [
-                        p for n, p in loss_model.named_parameters() if (n not in decay_parameters and p.requires_grad)
-                    ],
-                    "weight_decay": 0.0,
-                },
+        if "model" in optimizer_kwargs or "optimizer_dict" in optimizer_kwargs:
+            if args.learning_rate_mapping:
+                raise ValueError(
+                    "`learning_rate_mapping` is not supported for optimizers that use `model` or `optimizer_dict`."
+                )
+            return optimizer_cls, optimizer_kwargs
+
+        # Optimizer factories and explicit parameter groups control parameter selection.
+        if self._optimizer_cls_and_kwargs is not None and (
+            not inspect.isclass(optimizer_cls)
+            or not issubclass(optimizer_cls, torch.optim.Optimizer)
+            or "params" in optimizer_kwargs
+        ):
+            return optimizer_cls, optimizer_kwargs
+
+        # Custom optimizers only need dataset names for learning rate matching.
+        losses = loss_model if isinstance(loss_model, dict) else {"": loss_model}
+        param_names = {}
+        decay_params = set()
+        for dataset, loss in losses.items():
+            decay_names = set(self.get_decay_parameter_names(loss))
+            for name, param in loss.named_parameters():
+                if not param.requires_grad or param in param_names:
+                    continue
+                param_names[param] = f"{dataset}.{name}" if dataset else name
+                if name in decay_names:
+                    decay_params.add(param)
+
+        def parameter_groups(params, **kwargs):
+            return [
+                {"params": [p for p in params if p in decay_params], "weight_decay": args.weight_decay, **kwargs},
+                {"params": [p for p in params if p not in decay_params], "weight_decay": 0.0, **kwargs},
             ]
 
-        # One of "params", "model", or "optimizer_dict" should be in the optimizer_kwargs
-        for parameter_pattern, learning_rate in args.learning_rate_mapping.items():
-            # Check which optimizer parameter key is present
-            optimizer_param_keys = set(optimizer_kwargs.keys()) & {"params", "model", "optimizer_dict"}
-            optimizer_param_key = optimizer_param_keys.pop() if optimizer_param_keys else "optimizer_dict"
+        if "params" in optimizer_kwargs:
+            groups = optimizer_kwargs["params"]
+        else:
+            groups = parameter_groups(param_names)
+            optimizer_kwargs["optimizer_dict"] = groups
 
-            # Get parameters that match the pattern
-            matching_params = {n: p for n, p in loss_model.named_parameters() if re.search(parameter_pattern, n)}
-
-            if matching_params:
-                # Remove matching parameters from existing optimizer groups
-                for group in optimizer_kwargs[optimizer_param_key]:
-                    if "params" in group:
-                        group["params"] = [
-                            p for p in group["params"] if all(p is not param for param in matching_params.values())
-                        ]
-            else:
+        for pattern, learning_rate in args.learning_rate_mapping.items():
+            matching = {p: name for p, name in param_names.items() if re.search(pattern, name)}
+            if not matching:
                 raise ValueError(
-                    f"No parameters found matching the pattern '{parameter_pattern}' in the model. "
-                    "Please check the pattern and ensure it matches some of the model's parameters."
+                    f"No trainable parameters found matching the pattern '{pattern}' in the model. "
+                    "Please check the pattern or unfreeze the target parameters."
                 )
 
-            # Add new optimizer group with matching parameters
-            # decay_parameters = self.get_decay_parameter_names(loss_model)
-            matching_params_with_decay = {n: p for n, p in matching_params.items() if n in decay_parameters}
-            matching_params_without_decay = {n: p for n, p in matching_params.items() if n not in decay_parameters}
-
-            if matching_params_with_decay:
-                optimizer_kwargs[optimizer_param_key].append(
-                    {
-                        "params": list(matching_params_with_decay.values()),
-                        "lr": learning_rate,
-                        "weight_decay": self.args.weight_decay,
-                    }
-                )
-
-            if matching_params_without_decay:
-                optimizer_kwargs[optimizer_param_key].append(
-                    {
-                        "params": list(matching_params_without_decay.values()),
-                        "lr": learning_rate,
-                        "weight_decay": 0.0,
-                    }
-                )
+            for group in groups:
+                if "params" in group:
+                    group["params"] = [p for p in group["params"] if p not in matching]
+            groups.extend(group for group in parameter_groups(matching, lr=learning_rate) if group["params"])
 
         return optimizer_cls, optimizer_kwargs

@@ -57,6 +57,19 @@ class TestLabelExtraction:
         assert "label" in batch
         assert torch.equal(batch["label"], torch.tensor([0.5]))
 
+    @pytest.mark.parametrize("label_shape", [(), (3,), (2, 3)])
+    def test_tensor_formatted_dataset_labels(self, label_shape):
+        from datasets import Dataset
+
+        labels = torch.randn(2, *label_shape)
+        dataset = Dataset.from_dict({"sentence": ["hello", "world"], "label": labels.tolist()}).with_format(
+            "torch", columns=["label"], output_all_columns=True
+        )
+        batch = make_collator()([dataset[0], dataset[1]])
+
+        torch.testing.assert_close(batch["label"], labels)
+        assert "label_input_ids" not in batch
+
 
 class TestResolveRouterMapping:
     def test_flat_mapping_returned_as_is(self):
@@ -126,6 +139,16 @@ class TestGetPromptForColumn:
 
 
 class TestColumnOrderWarning:
+    def test_warns_once_for_overlapping_names(self, caplog):
+        collator = make_collator()
+        collator([{"text_1": "a", "text_2": "b", "label_text": "c", "label": 1}])
+        assert "overlapping prefixes" not in caplog.text
+
+        for row in ({"text_2": "a", "text": "b"}, {"text": "b", "text_2": "a"}):
+            collator([row])
+        assert caplog.text.count("overlapping prefixes") == 1
+        assert "Column 'text' also receives features from 'text_2'" in caplog.text
+
     def test_warns_on_wrong_order(self, caplog):
         collator = make_collator()
         features = [{"answer": "a", "question": "q"}]

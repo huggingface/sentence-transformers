@@ -1,3 +1,9 @@
+# /// script
+# requires-python = ">=3.10"
+# dependencies = [
+#     "sentence-transformers[train]>=6.3.0",
+# ]
+# ///
 import logging
 
 from datasets import load_dataset
@@ -23,12 +29,12 @@ translation_evaluator = SparseTranslationEvaluator(
 results = translation_evaluator(model)
 """
 Evaluating translation matching Accuracy of the model on the news-commentary-en-nl dataset:
-Accuracy src2trg: 41.40
-Accuracy trg2src: 47.60
+Accuracy src2trg: 42.30
+Accuracy trg2src: 47.00
 Model Sparsity: Active Dimensions: 112.3, Sparsity Ratio: 0.9963
 """
 # Print the results
 print(f"Primary metric: {translation_evaluator.primary_metric}")
 # => Primary metric: news-commentary-en-nl_mean_accuracy
 print(f"Primary metric value: {results[translation_evaluator.primary_metric]:.4f}")
-# => Primary metric value: 0.4450
+# => Primary metric value: 0.4465

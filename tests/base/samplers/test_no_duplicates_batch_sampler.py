@@ -5,6 +5,7 @@ import io
 import logging
 import random
 import wave
+from unittest.mock import patch
 
 import numpy as np
 import pytest
@@ -14,19 +15,14 @@ from torch.utils.data import ConcatDataset
 
 import sentence_transformers.base.sampler as sampler_module
 from sentence_transformers.base.sampler import NoDuplicatesBatchSampler, ProportionalBatchSampler, _sample_value_str
-from sentence_transformers.util import is_datasets_available
 
-if is_datasets_available():
-    import datasets
-    from datasets import Audio, Dataset, Features, Value
+pytest.importorskip("datasets", exc_type=ModuleNotFoundError)
 
-    # datasets < 4.1.0 does not support num_proc=0
-    PRECOMPUTE_NUM_PROC = 0 if parse_version(datasets.__version__) >= parse_version("4.1.0") else 1
-else:
-    pytest.skip(
-        reason='Sentence Transformers was not installed with the `["train"]` extra.',
-        allow_module_level=True,
-    )
+import datasets
+from datasets import Audio, Dataset, Features, Value
+
+# datasets < 4.1.0 does not support num_proc=0
+PRECOMPUTE_NUM_PROC = 0 if parse_version(datasets.__version__) >= parse_version("4.1.0") else 1
 
 
 def _wav_bytes(frequency: int) -> bytes:
@@ -389,6 +385,44 @@ def test_no_duplicates_batch_sampler_caps_resample_passes(caplog) -> None:
 
 
 @pytest.mark.skipif(not is_xxhash_available(), reason="xxhash not installed")
+def test_no_duplicates_batch_sampler_scans_identical_hashes_once() -> None:
+    dataset = Dataset.from_dict({"text": ["shared"] * 12})
+    sampler = NoDuplicatesBatchSampler(
+        dataset, batch_size=3, drop_last=True, precompute_hashes=True, precompute_num_proc=PRECOMPUTE_NUM_PROC
+    )
+    sampler._build_hashes()
+    row_hashes = sampler._row_hashes
+    with patch.object(sampler, "_row_hashes") as hashes:
+        hashes.__getitem__.side_effect = row_hashes.__getitem__
+        assert list(sampler) == []
+        assert hashes.__getitem__.call_count == len(dataset)
+
+
+@pytest.mark.skipif(not is_xxhash_available(), reason="xxhash not installed")
+def test_no_duplicates_batch_sampler_can_fill_a_batch_after_an_incomplete_one() -> None:
+    # The first row blocks both other rows, but those two rows can go together.
+    dataset = Dataset.from_dict({"anchor": ["x", "x", "v"], "positive": ["y", "u", "y"]})
+    sampler = NoDuplicatesBatchSampler(
+        dataset, batch_size=2, drop_last=True, precompute_hashes=True, precompute_num_proc=PRECOMPUTE_NUM_PROC
+    )
+    with patch.object(torch, "randperm", return_value=torch.arange(3)):
+        assert list(sampler) == [[1, 2]]
+
+
+def test_no_duplicates_batch_sampler_unhashed_rows_can_change_between_scans() -> None:
+    seen = set()
+
+    def transform(batch):
+        values = [i if i in seen else -1 for i in batch["id"]]
+        seen.update(batch["id"])
+        return {"value": values}
+
+    dataset = Dataset.from_dict({"id": [0, 1, 2]}).with_transform(transform)
+    sampler = NoDuplicatesBatchSampler(dataset, batch_size=2, drop_last=True)
+    assert [len(batch) for batch in sampler] == [2]
+
+
+@pytest.mark.skipif(not is_xxhash_available(), reason="xxhash not installed")
 def test_no_duplicates_batch_sampler_precomputed_hashes_are_int64(dummy_dataset: Dataset) -> None:
     sampler = NoDuplicatesBatchSampler(
         dataset=dummy_dataset,
@@ -440,10 +474,9 @@ def test_no_duplicates_batch_sampler_list_values_match_between_hash_and_non_hash
     assert len(default_batches[0]) == 2
 
 
+@pytest.mark.parametrize("dataset_format", [None, "torch"])
 @pytest.mark.parametrize("precompute_hashes", [False, True])
-def test_no_duplicates_batch_sampler_deduplicates_images(precompute_hashes: bool) -> None:
-    # PIL images stringify to a fresh object address on every dataset access, so without
-    # content digests every image row looks unique and the dedup silently no-ops.
+def test_no_duplicates_batch_sampler_deduplicates_images(precompute_hashes: bool, dataset_format: str | None) -> None:
     pil_image = pytest.importorskip("PIL.Image")
     sampler_kwargs = {}
     if precompute_hashes:
@@ -458,7 +491,7 @@ def test_no_duplicates_batch_sampler_deduplicates_images(precompute_hashes: bool
     images = [pil_image.new("RGB", (4, 4), color) for color in ("red", "green", "blue", "yellow")]
     dataset = Dataset.from_dict(
         {"query": [f"query_{i}" for i in range(16)], "image": [images[i % 4] for i in range(16)]}
-    )
+    ).with_format(dataset_format)
     sampler = NoDuplicatesBatchSampler(
         dataset=dataset,
         batch_size=8,
@@ -474,7 +507,7 @@ def test_no_duplicates_batch_sampler_deduplicates_images(precompute_hashes: bool
     for batch in batches:
         # Only 4 unique images exist, so a batch of 8 must stop at 4 distinct rows.
         assert len(batch) == 4
-        pixels = {dataset[i]["image"].tobytes() for i in batch}
+        pixels = {np.asarray(dataset[i]["image"]).tobytes() for i in batch}
         assert len(pixels) == len(batch)
 
 
@@ -516,6 +549,16 @@ def test_no_duplicates_batch_sampler_deduplicates_audio(precompute_hashes: bool)
     for batch in batches:
         # Only 4 unique clips exist, so a batch of 8 must stop at 4 distinct rows.
         assert len(batch) == 4
+
+
+def test_sample_value_str_uses_tensor_content() -> None:
+    images = torch.zeros(2, 32, 32, dtype=torch.bfloat16)
+    images[1, 12, 16] = 1
+    image = images[1].T
+    assert _sample_value_str(image) == _sample_value_str(image.contiguous())
+    assert _sample_value_str(image) != _sample_value_str(images[0].T)
+    assert _sample_value_str(image) != _sample_value_str(image.flatten())
+    assert _sample_value_str(image) != _sample_value_str(image.view(torch.int16))
 
 
 def test_sample_value_str_decoder_digest_is_stable_across_accesses() -> None:

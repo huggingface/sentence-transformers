@@ -16,7 +16,9 @@ class BatchHardTripletLossDistanceFunction:
     @staticmethod
     def cosine_distance(embeddings: Tensor) -> Tensor:
         """Compute the 2D matrix of cosine distances (1-cosine_similarity) between all embeddings."""
-        return 1 - pytorch_cos_sim(embeddings, embeddings)
+        distances = (1 - pytorch_cos_sim(embeddings, embeddings)).clamp(min=0.0)
+        distances.fill_diagonal_(0.0)
+        return distances
 
     @staticmethod
     def euclidean_distance(embeddings: Tensor, squared=False) -> Tensor:
@@ -28,9 +30,13 @@ class BatchHardTripletLossDistanceFunction:
                      If false, output is the pairwise euclidean distance matrix.
         Returns:
             pairwise_distances: tensor of shape (batch_size, batch_size)
+                Float16 and bfloat16 inputs are computed in float32, including under autocast.
         """
 
-        dot_product = torch.matmul(embeddings, embeddings.t())
+        with torch.autocast(device_type=embeddings.device.type, enabled=False):
+            if embeddings.dtype in (torch.float16, torch.bfloat16):
+                embeddings = embeddings.float()
+            dot_product = torch.matmul(embeddings, embeddings.t())
 
         # Get squared L2 norm for each embedding. We can just take the diagonal of `dot_product`.
         # This also provides more numerical stability (the diagonal of the result will be exactly 0).
@@ -118,7 +124,8 @@ class BatchHardTripletLoss(nn.Module):
         Example:
             ::
 
-                from sentence_transformers import SentenceTransformer, SentenceTransformerTrainer, losses
+                from sentence_transformers import SentenceTransformer, SentenceTransformerTrainer
+                from sentence_transformers.sentence_transformer.losses import BatchHardTripletLoss
                 from datasets import Dataset
 
                 model = SentenceTransformer("microsoft/mpnet-base")
@@ -130,10 +137,12 @@ class BatchHardTripletLoss(nn.Module):
                         "They won 2-1.",
                         "The last goal was amazing.",
                         "They all voted against the bill.",
+                        "Interest rates went up again.",
+                        "The new law passed last week.",
                     ],
-                    "label": [0, 1, 0, 0, 2],
+                    "label": [0, 1, 0, 0, 2, 1, 2],
                 })
-                loss = losses.BatchHardTripletLoss(model)
+                loss = BatchHardTripletLoss(model)
 
                 trainer = SentenceTransformerTrainer(
                     model=model,
@@ -143,12 +152,17 @@ class BatchHardTripletLoss(nn.Module):
                 trainer.train()
         """
         super().__init__()
-        self.sentence_embedder = model
+        self.model = model
         self.triplet_margin = margin
         self.distance_metric = distance_metric
 
+    @property
+    def sentence_embedder(self) -> SentenceTransformer:
+        """Backward-compatibility alias for :attr:`model`."""
+        return self.model
+
     def forward(self, sentence_features: Iterable[dict[str, Tensor]], labels: Tensor):
-        rep = self.sentence_embedder(sentence_features[0])["sentence_embedding"]
+        rep = self.model(sentence_features[0])["sentence_embedding"]
         return self.compute_loss_from_embeddings([rep], labels)
 
     def compute_loss_from_embeddings(self, embeddings: list[Tensor], labels: Tensor) -> Tensor:
@@ -167,36 +181,24 @@ class BatchHardTripletLoss(nn.Module):
         Returns:
             Label_Sentence_Triplet: scalar tensor containing the triplet loss
         """
-        # Get the pairwise distance matrix
-        pairwise_dist = self.distance_metric(embeddings)
+        hardest_positive, hardest_negative = self._get_hardest_distances(labels, embeddings)
+        return (hardest_positive - hardest_negative + self.triplet_margin).clamp_min(0).mean()
 
-        # For each anchor, get the hardest positive
-        # First, we need to get a mask for every valid positive (they should have same label)
-        mask_anchor_positive = BatchHardTripletLoss.get_anchor_positive_triplet_mask(labels).float()
+    def _get_hardest_distances(self, labels: Tensor, embeddings: Tensor) -> tuple[Tensor, Tensor]:
+        batch_size = embeddings.shape[0]
+        if labels.numel() != batch_size:
+            raise ValueError(
+                f"{self.__class__.__name__} expects {batch_size} labels (one per example), "
+                f"but got {labels.numel()} labels with shape {tuple(labels.shape)}."
+            )
+        labels = labels.view(-1)
 
-        # We put to 0 any element where (a, p) is not valid (valid if a != p and label(a) == label(p))
-        anchor_positive_dist = mask_anchor_positive * pairwise_dist
-
-        # shape (batch_size, 1)
-        hardest_positive_dist, _ = anchor_positive_dist.max(1, keepdim=True)
-
-        # For each anchor, get the hardest negative
-        # First, we need to get a mask for every valid negative (they should have different labels)
-        mask_anchor_negative = BatchHardTripletLoss.get_anchor_negative_triplet_mask(labels).float()
-
-        # We add the maximum value in each row to the invalid negatives (label(a) == label(n))
-        max_anchor_negative_dist, _ = pairwise_dist.max(1, keepdim=True)
-        anchor_negative_dist = pairwise_dist + max_anchor_negative_dist * (1.0 - mask_anchor_negative)
-
-        # shape (batch_size,)
-        hardest_negative_dist, _ = anchor_negative_dist.min(1, keepdim=True)
-
-        # Combine biggest d(a, p) and smallest d(a, n) into final triplet loss
-        tl = hardest_positive_dist - hardest_negative_dist + self.triplet_margin
-        tl[tl < 0] = 0
-        triplet_loss = tl.mean()
-
-        return triplet_loss
+        distances = self.distance_metric(embeddings)
+        positive_mask = self.get_anchor_positive_triplet_mask(labels)
+        negative_mask = self.get_anchor_negative_triplet_mask(labels)
+        hardest_positive = (distances * positive_mask.float()).max(dim=1).values
+        hardest_negative = distances.masked_fill(~negative_mask, torch.inf).min(dim=1).values
+        return hardest_positive, hardest_negative
 
     @staticmethod
     def get_triplet_mask(labels: Tensor) -> Tensor:

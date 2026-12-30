@@ -9,7 +9,7 @@ From the sentence-transformers training overview:
 1. If the loss requires a label, the dataset must have a column named **`label`, `labels`, `score`, or `scores`**. Any column with one of these names is the label.
 2. All other columns are **inputs**. The loss defines how many input columns it expects. Column **names don't matter. Order does**.
 
-Example: `CoSENTLoss` expects 2 inputs + a float label. A dataset with columns `["premise", "hypothesis", "score"]` works. A dataset with `["score", "premise", "hypothesis"]` does not. Reorder first.
+For `CoSENTLoss`, both `["sentence1", "sentence2", "score"]` and `["score", "sentence1", "sentence2"]` work. The default data collator identifies the float label by name and preserves the order of the two text inputs.
 
 ## Per-loss data shapes
 
@@ -28,8 +28,8 @@ If your data doesn't fit the loss's expected shape:
 ### Reorder columns
 
 ```python
-# Columns are ["hypothesis", "premise", "score"] but CoSENTLoss expects premise first.
-dataset = dataset.select_columns(["premise", "hypothesis", "score"])
+# MultipleNegativesRankingLoss expects the anchor first.
+dataset = dataset.select_columns(["anchor", "positive", "negative"])
 ```
 
 ### Rename label column

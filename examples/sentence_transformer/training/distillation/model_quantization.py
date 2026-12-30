@@ -26,7 +26,7 @@ logging.getLogger("httpx").setLevel(logging.WARNING)
 
 # Load some sentences from the STSbenchmark dataset
 train_dataset = load_dataset("sentence-transformers/stsb", split="train")
-sentences = train_dataset["sentence1"] + train_dataset["sentence2"]
+sentences = train_dataset["sentence1"][:] + train_dataset["sentence2"][:]
 sentences = sentences[:10_000]
 test_dataset = load_dataset("sentence-transformers/stsb", split="test")
 

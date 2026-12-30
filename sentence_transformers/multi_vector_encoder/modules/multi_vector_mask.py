@@ -94,10 +94,8 @@ class MultiVectorMask(Module):
 
         Called by :class:`MultiVectorEncoder` after the tokenizer is fully initialised. The skiplist
         is meant to be set at construction: if you change ``skiplist_words`` on a built model, call
-        this again with ``model.tokenizer`` for the change to take effect. Skiplist words that
-        resolve to ``unk_token_id`` (i.e. don't exist as a single vocab token) are dropped with a
-        warning, otherwise they would silently exclude every real ``[UNK]`` document token from
-        MaxSim scoring.
+        this again with ``model.tokenizer`` for the change to take effect. Entries missing from the
+        tokenizer's vocabulary are dropped with a warning.
         """
         if not self.skiplist_words:
             self._skiplist_ids = None
@@ -109,15 +107,14 @@ class MultiVectorMask(Module):
         for word in self.skiplist_words:
             token_id = tokenizer.convert_tokens_to_ids(word)
             # ``word == unk_token`` is the legitimate "user really wants [UNK] in the skiplist" case.
-            if unk_id is not None and token_id == unk_id and word != unk_token:
+            if token_id is None or (token_id == unk_id and word != unk_token):
                 unresolved.append(word)
             else:
                 resolved.append(token_id)
         if unresolved:
             logger.warning_once(
-                f"Skiplist words {unresolved} are not single vocab tokens for this tokenizer "
-                f"(``convert_tokens_to_ids`` returned ``unk_token_id={unk_id}``). Dropping them from the "
-                "skiplist to avoid excluding real [UNK] document tokens from MaxSim scoring."
+                f"Skiplist words {unresolved} are not single vocab tokens for this tokenizer. "
+                "Dropping them from the skiplist."
             )
         self._skiplist_ids = torch.tensor(resolved, dtype=torch.long) if resolved else None
 

@@ -1,3 +1,9 @@
+# /// script
+# requires-python = ">=3.10"
+# dependencies = [
+#     "sentence-transformers[train]>=6.3.0",
+# ]
+# ///
 """
 This example trains a SparseEncoder for the Natural Questions (NQ) dataset.
 The training script fine-tunes a SparseEncoder using the CSR loss function for retrieval.
@@ -100,15 +106,13 @@ def main():
     short_model_name = model_name if "/" not in model_name else model_name.split("/")[-1]
     run_name = f"csr-{short_model_name}-nq"
     training_args = SparseEncoderTrainingArguments(
-        # Required parameter:
         output_dir=f"models/{run_name}",
         # Optional training parameters:
         num_train_epochs=num_epochs,
         per_device_train_batch_size=train_batch_size,
         per_device_eval_batch_size=train_batch_size,
         learning_rate=4e-5,
-        fp16=False,  # Set to False if you get an error that your GPU can't run on FP16
-        bf16=True,  # Set to True if you have a GPU that supports BF16
+        bf16=True,  # Replace with fp16=True if your GPU lacks BF16 support
         batch_sampler=BatchSamplers.NO_DUPLICATES,  # MultipleNegativesRankingLoss benefits from no duplicate samples in a batch
         # Optional tracking/debugging parameters:
         eval_strategy="steps",
@@ -139,7 +143,7 @@ def main():
     model.save_pretrained(final_output_dir)
 
     # 9. (Optional) save the model to the Hugging Face Hub!
-    # It is recommended to run `hf auth login` to log into your Hugging Face account first
+    # Uploading requires a token with write access, provided via `hf auth login` or `HF_TOKEN`.
     try:
         model.push_to_hub(run_name)
     except Exception:

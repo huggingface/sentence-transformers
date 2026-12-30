@@ -1,3 +1,9 @@
+# /// script
+# requires-python = ">=3.10"
+# dependencies = [
+#     "sentence-transformers[train]>=6.3.0",
+# ]
+# ///
 """
 This example shows how to train a bi-encoder on the MS MARCO Passage Ranking dataset
 (https://github.com/microsoft/MSMARCO-Passage-Ranking) with the combined
@@ -119,12 +125,14 @@ def main():
             pos_pid = row["positive"]
             if qid not in ce_scores or pos_pid not in ce_scores[qid]:
                 continue
-            pos_ce_score = ce_scores[qid][pos_pid]
 
             entry = train_data.setdefault(qid, {"qid": qid, "pid": pos_pid, "neg_labels_by_pid": {}})
+            pos_ce_score = ce_scores[qid][entry["pid"]]
             added = 0
             for i in range(1, 51):
                 neg_pid = row[f"negative_{i}"]
+                if neg_pid in (entry["pid"], pos_pid):
+                    continue
                 if neg_pid in entry["neg_labels_by_pid"] or neg_pid not in ce_scores[qid]:
                     continue
                 entry["neg_labels_by_pid"][neg_pid] = pos_ce_score - ce_scores[qid][neg_pid]
@@ -192,16 +200,14 @@ def main():
     # 6. (Optional) Specify training arguments
     run_name = f"{short_model_name}-msmarco-margin-mse-mnrl"
     args = SentenceTransformerTrainingArguments(
-        # Required parameter:
         output_dir=f"models/{run_name}",
         # Optional training parameters:
         num_train_epochs=1,
         per_device_train_batch_size=train_batch_size,
         per_device_eval_batch_size=train_batch_size,
         learning_rate=5e-5,
-        warmup_ratio=0.1,
-        fp16=False,  # Set to False if you get an error that your GPU can't run on FP16
-        bf16=True,  # Set to True if you have a GPU that supports BF16
+        warmup_steps=0.1,
+        bf16=True,
         # Optional tracking/debugging parameters:
         eval_strategy="steps",
         eval_steps=0.1,
@@ -236,7 +242,7 @@ def main():
     model.save_pretrained(final_output_dir)
 
     # 11. (Optional) Push it to the Hugging Face Hub
-    # Run `hf auth login` first if you haven't already.
+    # Uploading requires a token with write access, provided via `hf auth login` or `HF_TOKEN`.
     try:
         model.push_to_hub(run_name)
     except Exception:

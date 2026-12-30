@@ -1,6 +1,12 @@
 from __future__ import annotations
 
 import queue
+import subprocess
+import sys
+from concurrent.futures import ThreadPoolExecutor
+from textwrap import dedent
+from threading import Event
+from unittest.mock import Mock
 
 import numpy as np
 import pytest
@@ -12,6 +18,100 @@ from tests.utils import CrashingModel
 # These tests fail if optimum.intel.openvino is imported, because openvinotoolkit/nncf
 # patches torch._C._nn.gelu in a way that breaks pickling. As a result, we may have issues
 # when running both backend tests and multi-process tests in the same session.
+
+
+def test_encode_rejects_concurrent_calls_to_the_same_pool() -> None:
+    model = SentenceTransformer(modules=[torch.nn.Identity()], device="cpu")
+    waiting_for_result, release_result = Event(), Event()
+
+    class HeldResults(queue.Queue):
+        def get(self, *args, **kwargs):
+            if not waiting_for_result.is_set():
+                waiting_for_result.set()
+                assert release_result.wait(timeout=10)
+            return super().get(*args, **kwargs)
+
+    pool = {"input": queue.Queue(), "output": HeldResults(), "processes": [None]}
+    pool["output"].put([0, torch.tensor([[1.0]])])
+    pool["output"].put([0, torch.tensor([[2.0]])])
+    with ThreadPoolExecutor(max_workers=1) as executor:
+        first = executor.submit(model.encode, ["first"], pool=pool)
+        try:
+            assert waiting_for_result.wait(timeout=10)
+            with pytest.raises(RuntimeError, match="already in use"):
+                model.encode(["second"], pool=pool)
+            assert pool["input"].qsize() == 1
+        finally:
+            release_result.set()
+        np.testing.assert_array_equal(first.result(timeout=10), [[1.0]])
+
+    result = model.encode(["second"], pool=pool)
+    np.testing.assert_array_equal(result, [[2.0]])
+
+
+@pytest.mark.parametrize("interrupt_during", ["submission", "collection"])
+def test_encode_rejects_reuse_after_interrupted_inference(monkeypatch, interrupt_during: str) -> None:
+    model = SentenceTransformer(modules=[torch.nn.Identity()], device="cpu")
+    pool = {"input": queue.Queue(), "output": queue.Queue(), "processes": [None]}
+
+    with monkeypatch.context() as patch:
+        if interrupt_during == "submission":
+            patch.setattr(pool["input"], "put", Mock(side_effect=[None, KeyboardInterrupt]))
+        else:
+            patch.setattr(pool["output"], "get", Mock(side_effect=KeyboardInterrupt))
+        with pytest.raises(KeyboardInterrupt):
+            model.encode(["first", "second"], pool=pool, chunk_size=1)
+
+    pool["output"].put([0, torch.tensor([[1.0]])])
+    submitted = pool["input"].qsize()
+    with pytest.raises(RuntimeError, match="stop the pool and start a new one"):
+        model.encode(["third"], pool=pool.copy(), chunk_size=1)
+    assert pool["input"].qsize() == submitted
+
+
+@pytest.mark.parametrize("failed_worker", [0, 1])
+@pytest.mark.parametrize("failure_stage", ["create", "start"])
+@pytest.mark.parametrize("error_type", [RuntimeError, KeyboardInterrupt])
+def test_multi_process_pool_cleans_up_after_startup_failure(
+    monkeypatch, failed_worker, failure_stage, error_type
+) -> None:
+    model = SentenceTransformer(modules=[torch.nn.Identity()], device="cpu")
+    input_queue, output_queue = Mock(), Mock()
+    context = Mock()
+    context.Queue.side_effect = [input_queue, output_queue]
+    workers = [Mock(), Mock()]
+    error = error_type("startup failed")
+    if failure_stage == "create":
+        context.Process.side_effect = workers[:failed_worker] + [error]
+    else:
+        context.Process.side_effect = workers
+        workers[failed_worker].start.side_effect = error
+    monkeypatch.setattr(torch.multiprocessing, "get_context", lambda method: context)
+
+    with pytest.raises(error_type, match="startup failed"):
+        model.start_multi_process_pool(["cpu", "cpu"])
+
+    for worker in workers[:failed_worker]:
+        worker.terminate.assert_called_once_with()
+        worker.join.assert_called_once_with()
+        worker.close.assert_called_once_with()
+    for worker in workers[failed_worker:]:
+        worker.terminate.assert_not_called()
+    input_queue.close.assert_called_once_with()
+    output_queue.close.assert_called_once_with()
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="Only POSIX tracks named semaphores")
+def test_multi_process_encode_does_not_leak_semaphores() -> None:
+    script = dedent("""
+        from sentence_transformers import SentenceTransformer
+        from sentence_transformers.sentence_transformer.modules import BoW
+
+        model = SentenceTransformer(modules=[BoW(["apple", "pear"])], device="cpu")
+        model.encode(["pear"], device=["cpu"])
+    """)
+    result = subprocess.run([sys.executable, "-c", script], capture_output=True, text=True, check=True, timeout=120)
+    assert "leaked semaphore" not in result.stderr, result.stderr
 
 
 @pytest.mark.parametrize("unpicklable", (False, True))
@@ -90,19 +190,29 @@ def test_encode_multi_process(
 
 
 @pytest.mark.slow
-def test_multi_process_encode_same_as_standard_encode(stsb_bert_tiny_model: SentenceTransformer):
-    model = stsb_bert_tiny_model
+def test_multi_process_encode_same_as_standard_encode(inference_device: str):
+    model = SentenceTransformer("sentence-transformers-testing/stsb-bert-tiny-safetensors", device="cpu")
     # Test that multi-process encoding gives the same result as standard encoding
     texts = ["First sentence.", "Second sentence.", "Third sentence."] * 5
 
     # Standard encode
-    embeddings_standard = model.encode(texts)
+    embeddings_standard = model.encode(texts, device="cpu")
 
-    # Multi-process encode with device=["cpu"] * 2
-    embeddings_multi = model.encode(texts, device=["cpu"] * 2)
+    if inference_device == "cpu":
+        devices = ["cpu"] * 2
+    else:
+        count = getattr(torch, inference_device).device_count()
+        # Spread up to four workers across the visible devices.
+        devices = [f"{inference_device}:{i}" for i in range(0, count, max(1, count // 4))][:4]
+    pool = model.start_multi_process_pool(devices)
+    try:
+        embeddings_multi = model.encode(texts, pool=pool, chunk_size=2, batch_size=2)
+    finally:
+        model.stop_multi_process_pool(pool)
 
     # Should produce the same embeddings
-    assert np.allclose(embeddings_standard, embeddings_multi, atol=1e-6)
+    atol = 1e-3 if inference_device == "neuron" else 1e-6
+    np.testing.assert_allclose(embeddings_standard, embeddings_multi, atol=atol, rtol=1e-5)
 
 
 @pytest.mark.slow
@@ -396,3 +506,15 @@ def test_multi_process_output_tensors_two_devices(stsb_bert_tiny_model: Sentence
     assert len(features) == len(texts)
     for feature in features:
         assert all(value.device.type == "cpu" for value in feature.values() if isinstance(value, torch.Tensor))
+
+
+def test_multi_process_pool_selects_all_xpus(monkeypatch) -> None:
+    model = SentenceTransformer(modules=[torch.nn.Identity()], device="cpu")
+    context = Mock()
+    monkeypatch.setattr(model, "get_device_name", lambda: "xpu")
+    monkeypatch.setattr(torch, "xpu", Mock(device_count=lambda: 2), raising=False)
+    monkeypatch.setattr(torch.multiprocessing, "get_context", lambda method: context)
+
+    model.start_multi_process_pool()
+
+    assert [call.kwargs["args"][0] for call in context.Process.call_args_list] == ["xpu:0", "xpu:1"]

@@ -1,3 +1,9 @@
+# /// script
+# requires-python = ">=3.10"
+# dependencies = [
+#     "sentence-transformers[train]>=6.3.0",
+# ]
+# ///
 """
 The script shows how to train Augmented SBERT (In-Domain) strategy for STSb dataset with Semantic Search Sampling.
 
@@ -88,9 +94,7 @@ word_embedding_model = Transformer(model_name, max_seq_length=max_seq_length, mo
 # Apply mean pooling to get one fixed sized sentence vector
 pooling_model = Pooling(
     word_embedding_model.get_embedding_dimension(),
-    pooling_mode_mean_tokens=True,
-    pooling_mode_cls_token=False,
-    pooling_mode_max_tokens=False,
+    pooling_mode="mean",
 )
 
 bi_encoder = SentenceTransformer(modules=[word_embedding_model, pooling_model])
@@ -122,7 +126,7 @@ ce_args = CrossEncoderTrainingArguments(
     output_dir=cross_encoder_path,
     num_train_epochs=num_epochs,
     per_device_train_batch_size=batch_size,
-    warmup_ratio=0.1,
+    warmup_steps=0.1,
     eval_strategy="epoch",
 )
 ce_trainer = CrossEncoderTrainer(
@@ -134,6 +138,12 @@ ce_trainer = CrossEncoderTrainer(
 )
 ce_trainer.train()
 cross_encoder.save_pretrained(f"{cross_encoder_path}/final")
+
+# Uploading requires a token with write access, provided via `hf auth login` or `HF_TOKEN`.
+try:
+    cross_encoder.push_to_hub(f"{model_name.split('/')[-1]}-augmentation-indomain-semantic-sts-cross-encoder")
+except Exception:
+    logging.exception("Could not upload the model. It is saved locally in %s.", f"{cross_encoder_path}/final")
 
 ############################################################################
 #
@@ -229,7 +239,7 @@ args = SentenceTransformerTrainingArguments(
     num_train_epochs=num_epochs,
     per_device_train_batch_size=batch_size,
     per_device_eval_batch_size=batch_size,
-    warmup_ratio=0.1,
+    warmup_steps=0.1,
     eval_strategy="steps",
     eval_steps=0.1,
     save_strategy="steps",
@@ -264,3 +274,9 @@ test_evaluator = EmbeddingSimilarityEvaluator(
     name="sts-test",
 )
 test_evaluator(bi_encoder, output_path=bi_encoder_path)
+
+# Uploading requires a token with write access, provided via `hf auth login` or `HF_TOKEN`.
+try:
+    bi_encoder.push_to_hub(f"{model_name.split('/')[-1]}-augmentation-indomain-semantic-sts")
+except Exception:
+    logging.exception("Could not upload the model. It is saved locally in %s.", f"{bi_encoder_path}/final")

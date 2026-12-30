@@ -14,6 +14,15 @@ All evaluators live in `sentence_transformers.multi_vector_encoder.evaluation`. 
 
 **Default recommendation for training**: `MultiVectorNanoBEIREvaluator` on a subset of NanoBEIR datasets (e.g. `["msmarco", "nq", "fiqa2018"]`) during training, and the full suite at end-of-run. Cheap, well-calibrated, and the metric key format is stable.
 
+## Compression-aware evaluation (`token_pooling` / `truncate_dim`)
+
+Every MVE evaluator accepts:
+
+- `token_pooling=HierarchicalTokenPooling(pool_factor=4)` to pool document tokens by default.
+- `truncate_dim=64` to truncate and normalize token embeddings.
+
+`MultiVectorNanoBEIREvaluator` includes compression settings in metric names. Pass multiple evaluators to track uncompressed and compressed retrieval, and select checkpoints with the metric for the deployment setting.
+
 ## `MultiVectorNanoBEIREvaluator`
 
 Runs the 13 NanoBEIR sub-datasets and returns nDCG@10 averaged across them.
@@ -83,19 +92,17 @@ Reranks a fixed list of candidates per query. Same shape as the bi-encoder `Rera
 
 Fraction of `(anchor, positive, negative)` triplets where `sim(anchor, positive) > sim(anchor, negative)`. Cheap sanity signal, not what you want to gate a real IR release on.
 
-## Named-evaluator metric key format (universal)
+## Selecting the best checkpoint
 
-If you pass `name="..."` to any of these, the metric key format is:
+Run the evaluator once before building the training arguments. Its `primary_metric` then includes the evaluator name, if set.
 
+```python
+evaluator(model)
+metric_for_best_model = f"eval_{evaluator.primary_metric}"
 ```
-eval_{name}_{primary_metric}
-```
-
-If you don't pass `name`, the key is just `eval_{primary_metric}`. The trainer's `metric_for_best_model=...` must match exactly, or `load_best_model_at_end` selects the wrong checkpoint. **Run the evaluator once before training** to observe the exact key format: `primary_metric` is `None` until the first `evaluator(model)` call, which composes it from the resolved score function and the `ndcg_at_k` you passed, then prefixes `name`. The production template does exactly this before building `TrainingArguments`.
 
 ## Gotchas
 
-- **Metric key mismatch on `metric_for_best_model`**: silent failure. Training runs to completion and `load_best_model_at_end` picks a stale checkpoint. Always print `evaluator(model)` output once before starting the trainer and confirm the key format.
 - **Eval-time OOM**: MaxSim scoring builds `(num_queries, chunk, q_tokens, d_tokens)` intermediates, which `maxsim` bounds by default under its 100M-element budget. If you still OOM, lower `chunk_elements`, then drop `batch_size`. NanoBEIR corpora can be small enough that oversized `batch_size` bites before you'd expect.
 - **`MultiVectorNanoBEIREvaluator` with a Non-English base**: it's English-only. You'll get zero or garbage scores. Use `MultiVectorInformationRetrievalEvaluator` with an in-domain corpus.
 - **Distillation eval on the same data as training**: measures memorization, not generalization. Hold out a separate `(query, doc, teacher_score)` split.

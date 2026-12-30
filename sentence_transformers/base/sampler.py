@@ -21,6 +21,7 @@ except ImportError:  # pragma: no cover - optional dependency
     xxhash = None
 
 from sentence_transformers.util import is_datasets_available
+from sentence_transformers.util.misc import _to_list
 
 if is_datasets_available():
     from datasets import Dataset
@@ -288,11 +289,7 @@ class GroupByLabelBatchSampler(DefaultBatchSampler):
         for sample_idx, label in enumerate(labels):
             groups[label].append(sample_idx)
 
-        # Keep labels with >= 2 samples. Trim each to an even count so every
-        # label contributes complete pairs in the interleaving.
-        self.groups = {
-            label: indices[: len(indices) // 2 * 2] for label, indices in groups.items() if len(indices) >= 2
-        }
+        self.groups = {label: indices for label, indices in groups.items() if len(indices) >= 2}
         if len(self.groups) < 2:
             raise ValueError(
                 "GroupByLabelBatchSampler requires at least 2 distinct labels with >= 2 samples each, "
@@ -308,7 +305,7 @@ class GroupByLabelBatchSampler(DefaultBatchSampler):
     def _determine_labels_to_use(dataset: Dataset, valid_label_columns: list[str] | None) -> list[Any]:
         for column_name in valid_label_columns or []:
             if column_name in dataset.column_names:
-                return dataset[column_name]
+                return _to_list(dataset[column_name])
         raise ValueError(
             f"None of the valid_label_columns {valid_label_columns} are in the dataset, "
             f"which only has these columns: {dataset.column_names}."
@@ -318,11 +315,11 @@ class GroupByLabelBatchSampler(DefaultBatchSampler):
         if self.generator and self.seed is not None:
             self.generator.manual_seed(self.seed + self.epoch)
 
-        # Shuffle samples within each label
+        # Shuffle samples within each label, then trim to complete pairs (e.g. even count).
         queues: dict[Any, deque[int]] = {}
         for label, indices in self.groups.items():
-            perm = torch.randperm(len(indices), generator=self.generator)
-            queues[label] = deque(indices[i] for i in perm)
+            perm = torch.randperm(len(indices), generator=self.generator)[: len(indices) // 2 * 2]
+            queues[label] = deque(indices[i] for i in perm.tolist())
 
         # Round-robin: each label emits 2 samples per round. Stop when < 2 labels remain.
         # The label visit order is reshuffled every round for diverse batches.
@@ -330,9 +327,8 @@ class GroupByLabelBatchSampler(DefaultBatchSampler):
         batch: list[int] = []
         last_label = None
         while len(remaining_labels) >= 2:
-            remaining_labels = [
-                remaining_labels[i] for i in torch.randperm(len(remaining_labels), generator=self.generator)
-            ]
+            order = torch.randperm(len(remaining_labels), generator=self.generator).tolist()
+            remaining_labels = [remaining_labels[i] for i in order]
             # Keep consecutive pairs within a batch from sharing a label.
             if batch and remaining_labels[0] == last_label:
                 remaining_labels[0], remaining_labels[1] = remaining_labels[1], remaining_labels[0]
@@ -378,6 +374,10 @@ def _sample_value_str(value: Any) -> str:
     if encoded is not None:
         value = encoded
     try:
+        if isinstance(value, torch.Tensor) and value.layout == torch.strided and not value.is_quantized:
+            # Pickling a tensor includes its backing storage. A byte view also works for bfloat16.
+            data = value.detach().cpu().contiguous().flatten().view(torch.uint8)
+            value = (value.dtype, tuple(value.shape), data.numpy())
         return hashlib.sha256(pickle.dumps(value)).hexdigest()
     except Exception:
         return str(value)
@@ -391,7 +391,7 @@ def _xxhash_int64(value: str) -> int:
     return hashed
 
 
-def _hash_batch(
+def _hash_batch_values(
     batch: dict[str, list[Any]], columns: list[str], exclude_columns: set[str]
 ) -> dict[str, list[list[int]]]:
     # Must be defined at module scope because datasets.map with num_proc pickles this function.
@@ -500,7 +500,7 @@ class NoDuplicatesBatchSampler(DefaultBatchSampler):
         # Precompute hash values once to avoid repeated string processing per batch.
         # Use num_proc to parallelize hashing across CPU cores.
         hash_ds = self.dataset.map(
-            _hash_batch,
+            _hash_batch_values,
             batched=True,
             batch_size=self.precompute_batch_size,
             num_proc=self.precompute_num_proc,
@@ -637,7 +637,6 @@ class NoDuplicatesBatchSampler(DefaultBatchSampler):
             batch_indices: list[int] = []
             current_position = head_position
             previous_position = -1
-            full_batch = False
             while current_position != -1:
                 next_position = int(next_positions[current_position])
                 index = int(remaining_indices[current_position])
@@ -655,17 +654,18 @@ class NoDuplicatesBatchSampler(DefaultBatchSampler):
                     next_positions[previous_position] = next_position
 
                 if len(batch_indices) == self.batch_size:
-                    full_batch = True
                     yield batch_indices
                     break
 
                 batch_values.update(sample_values)
                 current_position = next_position
-
-            if not full_batch:
-                # NOTE: some indices might still have been ignored here
+            else:
                 if not self.drop_last:
                     yield batch_indices
+                elif self.precompute_hashes and len(batch_values) < self.batch_size:
+                    # len(batch_values) is an upper bound on the size of any later batch in this pass.
+                    # If less than batch_size, we can't make another full batch.
+                    return
 
     def __len__(self) -> int:
         """Return the number of batches advertised to the DataLoader.

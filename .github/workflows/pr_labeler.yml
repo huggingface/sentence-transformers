@@ -1,0 +1,61 @@
+name: Label pull requests
+
+# Every push refreshes file-based labels. The model runs when
+# 1. anyone opens a PR, even as a draft.
+# 2. tomaarsen edits it, reopens it, marks it ready for review or runs the workflow manually.
+# 3. tomaarsen pushes after commenting in the PR discussion, or comments after
+#    contributing a commit as author or committer.
+on:
+  pull_request_target:
+    types: [opened, reopened, ready_for_review, synchronize, edited]
+  issue_comment:
+    types: [created]
+  workflow_dispatch:
+    inputs:
+      pr_number:
+        description: Pull request number
+        required: true
+        type: number
+      dry_run:
+        description: Preview only (uncheck to apply labels to this PR)
+        type: boolean
+        default: true
+
+permissions: {}
+
+jobs:
+  label:
+    if: >-
+      github.repository == 'huggingface/sentence-transformers' &&
+      !github.event.repository.private &&
+      (github.event.action == 'opened' || github.event.action == 'synchronize' || github.actor == 'tomaarsen') &&
+      (github.event_name == 'workflow_dispatch' ||
+       github.event.pull_request.state == 'open' ||
+       (github.event.issue.pull_request && github.event.issue.state == 'open'))
+    concurrency:
+      group: pr-labeler-${{ inputs.pr_number || github.event.pull_request.number || github.event.issue.number }}
+      # A file-only update should not cancel an in-progress model run.
+      cancel-in-progress: ${{ github.event_name != 'issue_comment' && github.event.action != 'synchronize' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: write
+      issues: read
+    steps:
+      # Only the default branch supplies code. PR files are read through the API.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          persist-credentials: false
+          sparse-checkout: .github/scripts
+      - name: Classify PR
+        env:
+          GH_TOKEN: ${{ github.token }}
+          HF_TOKEN: ${{ (github.event.action == 'opened' || github.actor == 'tomaarsen') && secrets.PR_LABELER_HF_TOKEN || '' }}
+          PR_NUMBER: ${{ inputs.pr_number || github.event.pull_request.number || github.event.issue.number }}
+          PR_ACTION: ${{ github.event.action }}
+          APPLY: >-
+            ${{ (github.event_name == 'workflow_dispatch' && !inputs.dry_run) ||
+                (github.event_name != 'workflow_dispatch' && vars.PR_LABELER_APPLY == 'true') }}
+        run: python .github/scripts/label_pr.py "$PR_NUMBER" ${{ env.APPLY == 'true' && '--apply' || '' }}

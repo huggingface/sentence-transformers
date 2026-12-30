@@ -34,7 +34,7 @@ Tiebreakers when the request is ambiguous: "embedding model" / "vector search" /
 
 **[CrossEncoder]**
 - `references/losses_cross_encoder.md`: pointwise / pairwise / listwise / distillation, `pos_weight` derivation, `activation_fn=Identity()` mandatory for non-BCE losses (silent eval-rank collapse otherwise).
-- `references/evaluators_cross_encoder.md`: `CrossEncoderRerankingEvaluator` recipe, named-evaluator key format `eval_{name}_{primary_metric}`.
+- `references/evaluators_cross_encoder.md`: `CrossEncoderRerankingEvaluator` recipe and how to set `metric_for_best_model` after baseline evaluation.
 - `scripts/train_cross_encoder_example.py`: production template. Copy this as your starting point.
 
 **[SparseEncoder]**
@@ -92,7 +92,7 @@ These are non-negotiable contracts. Implementation lives in the production templ
 1. Identify the model type (§1). Ask if ambiguous.
 2. Load the §2 required-reading files for that type.
 3. Open `scripts/train_<type>_example.py` and copy it as your starting point.
-4. Replace `MODEL_NAME`, `DATASET_NAME`, `RUN_NAME`, the loss, and the evaluator with the user's task. Cross-check loss/data-shape match against `references/losses_<type>.md`. Cross-check the `metric_for_best_model` key against `references/evaluators_<type>.md` (named evaluators format the key as `eval_{name}_{primary_metric}`).
+4. Replace `MODEL_NAME`, `DATASET_NAME`, `RUN_NAME`, the loss, and the evaluator with the user's task. Cross-check loss/data-shape match against `references/losses_<type>.md`. Cross-check `metric_for_best_model` against `references/evaluators_<type>.md`.
 5. Smoke-test (`max_steps=1`).
 6. Run.
 7. After the run, append to `logs/experiments.md` and propose iteration if the verdict is weak/marginal.

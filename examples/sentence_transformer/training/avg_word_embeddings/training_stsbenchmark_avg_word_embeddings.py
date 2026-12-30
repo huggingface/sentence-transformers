@@ -1,3 +1,9 @@
+# /// script
+# requires-python = ">=3.10"
+# dependencies = [
+#     "sentence-transformers[train]>=6.3.0",
+# ]
+# ///
 """
 This example uses average word embeddings (for example from GloVe). It adds two fully-connected feed-forward layers (dense layers) to create a Deep Averaging Network (DAN).
 
@@ -64,15 +70,13 @@ dev_evaluator = EmbeddingSimilarityEvaluator(
 
 # 5. Define the training arguments
 args = SentenceTransformerTrainingArguments(
-    # Required parameter:
     output_dir=output_dir,
     # Optional training parameters:
     num_train_epochs=num_train_epochs,
     per_device_train_batch_size=batch_size,
     per_device_eval_batch_size=batch_size,
     warmup_steps=0.1,
-    fp16=True,  # Set to False if you get an error that your GPU can't run on FP16
-    bf16=False,  # Set to True if you have a GPU that supports BF16
+    bf16=True,  # Replace with fp16=True if your GPU lacks BF16 support
     # Optional tracking/debugging parameters:
     eval_strategy="steps",
     eval_steps=100,
@@ -109,7 +113,7 @@ final_output_dir = f"{output_dir}/final"
 model.save(final_output_dir)
 
 # 9. (Optional) save the model to the Hugging Face Hub!
-# It is recommended to run `hf auth login` to log into your Hugging Face account first
+# Uploading requires a token with write access, provided via `hf auth login` or `HF_TOKEN`.
 model_name = "glove-mean-pooling-sts"
 try:
     model.push_to_hub(model_name)

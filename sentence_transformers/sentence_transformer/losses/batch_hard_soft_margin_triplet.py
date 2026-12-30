@@ -62,7 +62,8 @@ class BatchHardSoftMarginTripletLoss(BatchHardTripletLoss):
         Example:
             ::
 
-                from sentence_transformers import SentenceTransformer, SentenceTransformerTrainer, losses
+                from sentence_transformers import SentenceTransformer, SentenceTransformerTrainer
+                from sentence_transformers.sentence_transformer.losses import BatchHardSoftMarginTripletLoss
                 from datasets import Dataset
 
                 model = SentenceTransformer("microsoft/mpnet-base")
@@ -74,10 +75,12 @@ class BatchHardSoftMarginTripletLoss(BatchHardTripletLoss):
                         "They won 2-1.",
                         "The last goal was amazing.",
                         "They all voted against the bill.",
+                        "Interest rates went up again.",
+                        "The new law passed last week.",
                     ],
-                    "label": [0, 1, 0, 0, 2],
+                    "label": [0, 1, 0, 0, 2, 1, 2],
                 })
-                loss = losses.BatchHardSoftMarginTripletLoss(model)
+                loss = BatchHardSoftMarginTripletLoss(model)
 
                 trainer = SentenceTransformerTrainer(
                     model=model,
@@ -87,11 +90,10 @@ class BatchHardSoftMarginTripletLoss(BatchHardTripletLoss):
                 trainer.train()
         """
         super().__init__(model)
-        self.sentence_embedder = model
         self.distance_metric = distance_metric
 
     def forward(self, sentence_features: Iterable[dict[str, Tensor]], labels: Tensor) -> Tensor:
-        rep = self.sentence_embedder(sentence_features[0])["sentence_embedding"]
+        rep = self.model(sentence_features[0])["sentence_embedding"]
         return self.compute_loss_from_embeddings([rep], labels)
 
     def compute_loss_from_embeddings(self, embeddings: list[Tensor], labels: Tensor) -> Tensor:
@@ -108,37 +110,8 @@ class BatchHardSoftMarginTripletLoss(BatchHardTripletLoss):
         Returns:
             Label_Sentence_Triplet: scalar tensor containing the triplet loss
         """
-        # Get the pairwise distance matrix
-        pairwise_dist = self.distance_metric(embeddings)
-
-        # For each anchor, get the hardest positive
-        # First, we need to get a mask for every valid positive (they should have same label)
-        mask_anchor_positive = BatchHardTripletLoss.get_anchor_positive_triplet_mask(labels).float()
-
-        # We put to 0 any element where (a, p) is not valid (valid if a != p and label(a) == label(p))
-        anchor_positive_dist = mask_anchor_positive * pairwise_dist
-
-        # shape (batch_size, 1)
-        hardest_positive_dist, _ = anchor_positive_dist.max(1, keepdim=True)
-
-        # For each anchor, get the hardest negative
-        # First, we need to get a mask for every valid negative (they should have different labels)
-        mask_anchor_negative = BatchHardTripletLoss.get_anchor_negative_triplet_mask(labels).float()
-
-        # We add the maximum value in each row to the invalid negatives (label(a) == label(n))
-        max_anchor_negative_dist, _ = pairwise_dist.max(1, keepdim=True)
-        anchor_negative_dist = pairwise_dist + max_anchor_negative_dist * (1.0 - mask_anchor_negative)
-
-        # shape (batch_size,)
-        hardest_negative_dist, _ = anchor_negative_dist.min(1, keepdim=True)
-
-        # Combine biggest d(a, p) and smallest d(a, n) into final triplet loss with soft margin
-        # tl = hardest_positive_dist - hardest_negative_dist + margin
-        # tl[tl < 0] = 0
-        tl = F.softplus(hardest_positive_dist - hardest_negative_dist)
-        triplet_loss = tl.mean()
-
-        return triplet_loss
+        hardest_positive, hardest_negative = self._get_hardest_distances(labels, embeddings)
+        return F.softplus(hardest_positive - hardest_negative).mean()
 
     def get_config_dict(self) -> dict[str, Any]:
         return {

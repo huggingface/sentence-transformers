@@ -1,3 +1,9 @@
+# /// script
+# requires-python = ">=3.10"
+# dependencies = [
+#     "sentence-transformers[train]>=6.3.0",
+# ]
+# ///
 import logging
 import random
 import traceback
@@ -87,7 +93,7 @@ args = SentenceTransformerTrainingArguments(
     save_strategy="steps",
     save_steps=1000,
     logging_steps=100,
-    fp16=False,  # Set to True, if your GPU has optimized FP16 cores
+    bf16=False,  # Set to True for BF16, or replace with fp16=True on GPUs without BF16 support
     optim="rmsprop",
 )
 
@@ -110,7 +116,7 @@ final_output_dir = f"{output_dir}/final"
 model.save_pretrained(final_output_dir)
 
 # (Optional) save the model to the Hugging Face Hub!
-# It is recommended to run `hf auth login` to log into your Hugging Face account first
+# Uploading requires a token with write access, provided via `hf auth login` or `HF_TOKEN`.
 model_name = model_name if "/" not in model_name else model_name.split("/")[-1]
 try:
     model.push_to_hub(f"{model_name}-stsb-ct")

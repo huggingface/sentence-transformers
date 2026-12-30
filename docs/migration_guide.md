@@ -104,6 +104,8 @@ The v5.4 release restructures the codebase into a shared ``base`` package and re
 
 .. warning::
     If you only use :meth:`SentenceTransformer.encode <sentence_transformers.sentence_transformer.model.SentenceTransformer.encode>` or :meth:`CrossEncoder.predict <sentence_transformers.cross_encoder.model.CrossEncoder.predict>` with text inputs, you likely do not need to make any changes. The sections below cover the specific APIs that have changed.
+
+Since v5.4, ``Transformer`` and ``MLMTransformer`` have preserved surrounding whitespace before tokenization, so a trailing newline can now change the embedding. For unprompted text, ``model.encode(text.strip())`` reproduces the earlier whitespace handling.
 ```
 
 ### Updated import paths
@@ -266,9 +268,9 @@ The ``tokenizer_kwargs`` parameter on :class:`~sentence_transformers.sentence_tr
    * - ``CrossEncoder("model", 1, 512, nn.Sigmoid(), "cuda")``
      - ``CrossEncoder("model", num_labels=1, max_length=512, activation_fn=nn.Sigmoid(), device="cuda")``
 
-       ``num_labels``, ``max_length``, ``activation_fn``, and ``device`` are now keyword-only arguments.
+       All arguments after ``model_name_or_path`` are now keyword-only.
 
-       Passing them positionally still works but emits a deprecation warning.
+       Arguments accepted positionally in v5.3 still work in their original order but emit deprecation warnings.
 
 .. list-table:: Other CrossEncoder changes
    :widths: 50 50
@@ -761,34 +763,25 @@ The :meth:`~sentence_transformers.sentence_transformer.model.SentenceTransformer
       * - v4.x
         - v5.x (recommended)
       * - .. code-block:: python
-           :emphasize-lines: 4
+           :emphasize-lines: 3
 
-           from sentence_transformers import SentenceTransformer
            import torch
 
            class MyModule(torch.nn.Module):
-               def __init__(self):
-                   super().__init__()
-                   # Custom code here
-
-           model = SentenceTransformer(modules=[MyModule()])
+               ...
         - .. code-block:: python
-           :emphasize-lines: 4-9
+           :emphasize-lines: 3,8
 
-           from sentence_transformers import SentenceTransformer
-           from sentence_transformers.base.models import Module, InputModule
+           from sentence_transformers.models import Module, InputModule
 
-           # The new Module and InputModule superclasses provide convenience methods
-           # like 'load', 'load_file_path', 'load_dir_path', 'load_torch_weights',
-           # 'save_config', 'save_torch_weights', 'get_config_dict'
-           # InputModule is meant to be used as the first module, is requires the
-           # 'tokenize' method to be implemented
            class MyModule(Module):
-               def __init__(self):
-                   super().__init__()
-                   # Custom initialization code here
+               # Implement forward and save. Module provides helpers
+               # such as save_config and save_torch_weights.
+               ...
 
-           model = SentenceTransformer(modules=[MyModule()])
+           class MyInputModule(InputModule):
+               # Also implement tokenize (v5.0 to v5.3) or preprocess (v5.4+).
+               ...
 
 .. collapse:: Custom batch samplers via class or function
 
@@ -985,8 +978,8 @@ The :meth:`~sentence_transformers.sentence_transformer.model.SentenceTransformer
            # mapping regular expressions of parameter names to learning rates
            # Matching is done with 'search', not just 'match' or 'fullmatch'
            learning_rate_mapping = {
-               "SparseStaticEmbedding": 1e-4,
-               "linear_.*": 1e-5,
+               r"sub_modules\.query\.": 1e-4,
+               r"\.linear\.": 1e-5,
            }
 
            args = SentenceTransformerTrainingArguments(
@@ -1706,14 +1699,13 @@ The v4 Sentence Transformers release refactored the training of :class:`~sentenc
                use_amp=True,
            )
         - .. code-block:: python
-           :emphasize-lines: 5, 6
+           :emphasize-lines: 5
 
            ...
 
            # Prepare the Training Arguments
            args = CrossEncoderTrainingArguments(
-               fp16=True,
-               bf16=False, # If your GPU supports it, you can also use bf16 instead
+               fp16=True,  # Matches use_amp=True. Replace with bf16=True if your GPU supports BF16
            )
 
            # Finetune the model
@@ -2398,14 +2390,13 @@ The v3 Sentence Transformers release refactored the training of :class:`~sentenc
                use_amp=True,
            )
         - .. code-block:: python
-           :emphasize-lines: 5, 6
+           :emphasize-lines: 5
 
            ...
 
            # Prepare the Training Arguments
            args = SentenceTransformerTrainingArguments(
-               fp16=True,
-               bf16=False, # If your GPU supports it, you can also use bf16 instead
+               fp16=True,  # Matches use_amp=True. Replace with bf16=True if your GPU supports BF16
            )
 
            # Finetune the model

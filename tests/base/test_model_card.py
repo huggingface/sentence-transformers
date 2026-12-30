@@ -6,14 +6,21 @@ import io
 import os
 import tempfile
 from contextlib import contextmanager
-from unittest.mock import PropertyMock, patch
+from copy import deepcopy
+from functools import partial
+from unittest.mock import Mock, PropertyMock, patch
 
 import numpy as np
 import pytest
 import torch
+from huggingface_hub import ModelCard, ModelCardData
+from transformers.trainer_utils import speed_metrics
 
-from sentence_transformers import SentenceTransformer
+from sentence_transformers import SentenceTransformer, SentenceTransformerTrainer, SentenceTransformerTrainingArguments
+from sentence_transformers.base.evaluation import BaseEvaluator
 from sentence_transformers.base.model_card import BaseModelCardData, generate_model_card
+from sentence_transformers.base.modules import Router
+from sentence_transformers.sentence_transformer.losses import MultipleNegativesRankingLoss
 from sentence_transformers.util import is_datasets_available, is_training_available
 
 try:
@@ -57,6 +64,194 @@ def _make_model_card_data(cls=BaseModelCardData, **kwargs) -> BaseModelCardData:
     """Create a BaseModelCardData instance with common defaults for testing."""
     data = cls(**kwargs)
     return data
+
+
+@pytest.mark.parametrize(
+    ("job_id", "job_flavor"),
+    [
+        (None, None),
+        (None, "a10g-small"),
+        ("", "a10g-small"),
+        ("test-job", None),
+        ("test-job", ""),
+        ("test-job", "a10g-small"),
+    ],
+)
+def test_hf_jobs_metadata(word_embeddings_model, tmp_path, monkeypatch, job_id, job_flavor) -> None:
+    for name, value in {"HF_JOB_ID": job_id, "HF_JOB_FLAVOR": job_flavor}.items():
+        if value is None:
+            monkeypatch.delenv(name, raising=False)
+        else:
+            monkeypatch.setenv(name, value)
+
+    model = word_embeddings_model
+    assert "hf_jobs" not in model.model_card_data.tags
+    args = SentenceTransformerTrainingArguments(output_dir=str(tmp_path), report_to=[])
+    SentenceTransformerTrainer(model=model, args=args)
+
+    monkeypatch.delenv("HF_JOB_ID", raising=False)
+    monkeypatch.delenv("HF_JOB_FLAVOR", raising=False)
+    card = ModelCard(generate_model_card(model))
+    assert ("hf_jobs" in card.data.tags) == bool(job_id)
+    assert ("### Training Hardware" in card.text) == bool(job_id and job_flavor)
+    assert "### Environmental Impact" not in card.text
+    if job_id and job_flavor:
+        assert f"- **Hugging Face Jobs**: `{job_flavor}`" in card.text
+    else:
+        assert "Hugging Face Jobs" not in card.text
+    assert "test-job" not in card.content
+
+
+@pytest.mark.parametrize(
+    "model_type", ["base", "sentence_transformer", "cross_encoder", "sparse_encoder", "multi_vector_encoder"]
+)
+@pytest.mark.parametrize("job_flavor", [None, "a10g-small"])
+@pytest.mark.parametrize("with_codecarbon", [False, True])
+def test_hf_jobs_hardware_templates(model_type, job_flavor, with_codecarbon) -> None:
+    template_path = BaseModelCardData().template_path.parent.parent / model_type / "model_card_template.md"
+    emissions = {
+        "energy_consumed": 1.5,
+        "emissions": 250,
+        "on_cloud": True,
+        "hardware_used": "NVIDIA A10G",
+        "cpu_model": "Test CPU",
+        "ram_total_size": 32,
+    }
+    card = ModelCard.from_template(
+        ModelCardData(),
+        template_path=template_path,
+        hf_job_flavor=job_flavor,
+        co2_eq_emissions=emissions if with_codecarbon else None,
+        train_datasets=[],
+        eval_datasets=[],
+        version={},
+        citations={},
+        model_num_labels=1,
+        training_time=None,
+    )
+    assert card.text.count("### Training Hardware") == int(bool(job_flavor or with_codecarbon))
+    assert ("Hugging Face Jobs" in card.text) == bool(job_flavor)
+    assert ("### Environmental Impact" in card.text) == with_codecarbon
+    if job_flavor:
+        assert f"- **Hugging Face Jobs**: `{job_flavor}`\n" in card.text
+    if with_codecarbon:
+        assert "- **Energy Consumed**: 1.500 kWh\n" in card.text
+        assert "- **Carbon Emitted**: 0.250 kg of CO2\n\n### Training Hardware" in card.text
+        assert "- **On Cloud**: Yes\n" in card.text
+        assert "- **GPU Model**: NVIDIA A10G\n" in card.text
+        assert "- **CPU Model**: Test CPU\n" in card.text
+        assert "- **RAM Size**: 32.00 GB\n" in card.text
+    else:
+        assert "- **GPU Model**" not in card.text
+        assert "- **CPU Model**" not in card.text
+        assert "- **RAM Size**" not in card.text
+
+
+def test_training_duration(word_embeddings_model, tmp_path, monkeypatch) -> None:
+    model = word_embeddings_model.requires_grad_(True)
+    dataset = Dataset.from_dict({"left": ["hello", "world"], "right": ["world", "hello"], "label": [0.2, 0.8]})
+    trainer = SentenceTransformerTrainer(
+        model=model,
+        args=SentenceTransformerTrainingArguments(
+            output_dir=str(tmp_path),
+            max_steps=1,
+            eval_strategy="epoch",
+            save_strategy="epoch",
+            disable_tqdm=True,
+            use_cpu=True,
+            report_to=[],
+        ),
+        train_dataset=dataset,
+        eval_dataset=DatasetDict({"first": dataset, "second": dataset}),
+    )
+
+    def fixed_speed_metrics(*args, **kwargs):
+        metrics = speed_metrics(*args, **kwargs)
+        runtimes = {"eval_runtime": 1.0, "eval_first_runtime": 3.0, "eval_second_runtime": 7.0}
+        return {key: runtimes.get(key, value) for key, value in metrics.items()}
+
+    monkeypatch.setattr("transformers.trainer.speed_metrics", fixed_speed_metrics)
+    trainer.evaluate(dataset)
+    assert model.model_card_data.evaluation_duration == 0.0
+    assert "### Training Time" not in generate_model_card(model)
+
+    with patch("sentence_transformers.base.model_card.perf_counter", side_effect=[100.0, 140.0, 150.0]):
+        trainer.train()
+
+    checkpoint_card = (tmp_path / "checkpoint-1" / "README.md").read_text(encoding="utf-8")
+    finished_card = generate_model_card(model)
+    trainer.evaluate(dataset)
+    model.save_pretrained(tmp_path / "final")
+    saved_card = (tmp_path / "final" / "README.md").read_text(encoding="utf-8")
+    for card, training, total in ((checkpoint_card, 30, 40), (finished_card, 40, 50), (saved_card, 40, 50)):
+        assert (
+            "### Training Time\n"
+            f"- **Training**: {training}.0 seconds\n"
+            "- **Evaluation**: 10.0 seconds\n"
+            f"- **Total**: {total}.0 seconds\n"
+        ) in card
+
+    trainer.args.eval_strategy = "no"
+    trainer.args.save_strategy = "no"
+    with patch("sentence_transformers.base.model_card.perf_counter", side_effect=[200.0, 220.0]):
+        trainer.train()
+    assert model.model_card_data.get_training_duration_data() == {
+        "training_time": "20.0 seconds",
+        "evaluation_time": None,
+        "total_time": None,
+    }
+
+
+@pytest.mark.parametrize(
+    ("load_best", "load_fails", "expected_step", "expected_score"),
+    [
+        pytest.param(True, False, 2, 0.9, id="best-checkpoint-restored"),
+        pytest.param(True, True, None, 0.5, id="checkpoint-load-failed"),
+        pytest.param(False, False, None, 0.5, id="restoration-disabled"),
+    ],
+)
+def test_load_best_model_at_end_card_metrics(
+    word_embeddings_model, tmp_path, monkeypatch, load_best, load_fails, expected_step, expected_score
+) -> None:
+    class ScriptedEvaluator(BaseEvaluator):
+        def __init__(self) -> None:
+            super().__init__()
+            self.primary_metric = "score"
+
+        def evaluate(self, model, output_path=None, epoch=-1, steps=-1) -> dict[str, float]:
+            return {"score": {1: 0.6, 2: 0.9, 3: 0.5}[steps]}
+
+    model = word_embeddings_model.requires_grad_(True)
+    dataset = Dataset.from_dict({"left": ["hello", "world"], "right": ["world", "hello"], "label": [0.2, 0.8]})
+    evaluator = ScriptedEvaluator()
+    trainer = SentenceTransformerTrainer(
+        model=model,
+        args=SentenceTransformerTrainingArguments(
+            output_dir=str(tmp_path),
+            max_steps=3,
+            per_device_train_batch_size=1,
+            eval_strategy="steps",
+            eval_steps=1,
+            save_strategy="steps",
+            save_steps=1,
+            load_best_model_at_end=load_best,
+            metric_for_best_model="eval_score",
+            disable_tqdm=True,
+            use_cpu=True,
+            report_to=[],
+        ),
+        train_dataset=dataset,
+        evaluator=evaluator,
+    )
+    if load_fails:
+        monkeypatch.setattr(trainer, "_load_from_checkpoint", Mock(side_effect=OSError("Could not read checkpoint")))
+    trainer.train()
+
+    assert model.model_card_data.best_model_step == expected_step
+    assert model.model_card_data.eval_results_dict[evaluator] == {"score": expected_score}
+    model_card = generate_model_card(model)
+    metrics_section = model_card[model_card.index("### Metrics") : model_card.index("## Training Details")]
+    assert f"**{expected_score}**" in metrics_section
 
 
 def _make_pil_image(width: int = 64, height: int = 64) -> PILModule.Image:
@@ -131,17 +326,41 @@ class TestSetWidgetExamples:
         all_texts = " ".join([*data.usage_examples, *widget_texts])
         assert not any(f"row{i}" in all_texts for i in (5, 6, 7))
 
-    def test_generates_examples_for_plain_text_dataset(self) -> None:
-        # A plain text dataset (no transform) must still produce widget examples: the skip above is targeted.
+    @pytest.mark.parametrize("empty_column", ["anchor", "positive"])
+    @pytest.mark.parametrize("as_dict", [False, True])
+    def test_widget_examples_skip_empty_texts(self, empty_column, as_dict) -> None:
+        columns = {key: [f"{key} sentence {i}" for i in range(10)] for key in ("anchor", "positive")}
+        columns[empty_column][0] = ""
+        if as_dict:
+            columns = {key: [{key: text} for text in texts] for key, texts in columns.items()}
+        data = _make_model_card_data()
+        with patch(
+            "sentence_transformers.base.model_card.random.sample",
+            side_effect=lambda population, k: list(population)[:k],
+        ):
+            data.set_widget_examples(Dataset.from_dict(columns))
+        assert data.widget
+        assert all(entry["source_sentence"] and all(entry["sentences"]) for entry in data.widget)
+        assert "" not in data.usage_examples
+
+    def test_widget_examples_all_empty(self) -> None:
+        data = _make_model_card_data()
+        data.set_widget_examples(Dataset.from_dict({"text": [""] * 10}))
+        assert data.widget == []
+        assert data.usage_examples is None
+
+    @pytest.mark.parametrize("generate_widget_examples", [True, False])
+    def test_plain_text_dataset(self, generate_widget_examples: bool) -> None:
         dataset = Dataset.from_dict(
             {
                 "anchor": [f"anchor sentence {i}" for i in range(10)],
                 "positive": [f"positive sentence {i}" for i in range(10)],
             }
         )
-        data = _make_model_card_data()
+        data = _make_model_card_data(generate_widget_examples=generate_widget_examples)
         data.set_widget_examples(dataset)
-        assert data.widget
+        assert bool(data.widget) is generate_widget_examples
+        assert bool(data.usage_examples) is generate_widget_examples
 
 
 class TestIsTypedMediaDict:
@@ -604,17 +823,25 @@ class TestSetMultimodalPredictExample:
         # Should be raw images, NOT dicts, CLIP can't process combined inputs
         assert not isinstance(model.model_card_data.usage_examples[0], dict)
 
-    def test_image_only_model(self, stsb_bert_tiny_model: SentenceTransformer) -> None:
-        """Image-only model: usage_examples is a list of images, not dicts."""
-        model = stsb_bert_tiny_model
-        dd = self._make_image_dataset()
+    @pytest.mark.parametrize("generate_widget_examples", [True, False])
+    @pytest.mark.parametrize("with_dataset_name", [False, True])
+    def test_image_only_model(
+        self, word_embeddings_model: SentenceTransformer, generate_widget_examples: bool, with_dataset_name: bool
+    ) -> None:
+        model = word_embeddings_model
+        data = model.model_card_data
+        data.generate_widget_examples = generate_widget_examples
+        dd = self._make_image_dataset(n=10).shuffle(seed=12)
+        if with_dataset_name:
+            dd.set_transform(partial(SentenceTransformerTrainer.add_dataset_name_transform, dataset_name="train"))
 
         with patch.object(type(model), "modalities", new_callable=PropertyMock, return_value=["image"]):
-            model.model_card_data._set_multimodal_usage_examples(dd)
+            data.set_widget_examples(dd)
 
-        assert model.model_card_data.usage_examples is not None
-        assert len(model.model_card_data.usage_examples) == 3
-        assert not isinstance(model.model_card_data.usage_examples[0], dict)
+        assert data.widget == []
+        assert data.usage_examples is not None
+        assert len(data.usage_examples) == 3
+        assert all(isinstance(example, PILModule.Image) for example in data.usage_examples)
 
     def test_text_only_model_skips(self, stsb_bert_tiny_model: SentenceTransformer) -> None:
         """Text-only model does not produce multimodal usage_examples."""
@@ -748,6 +975,56 @@ class TestComputeDatasetMetricsNonText:
             # 3 example rows, 1 image column, all distinct = 3 images saved
             for i in range(3):
                 assert os.path.isfile(os.path.join(tmpdir, "assets", f"example_image_{i}.jpg"))
+
+
+def test_model_card_with_numpy_formatted_text(word_embeddings_model, tmp_path) -> None:
+    model = word_embeddings_model
+    model.model_card_data.generate_widget_examples = True
+    dataset = Dataset.from_dict({"anchor": ["hello", "hello world"] * 5, "positive": ["world"] * 10})
+    args = SentenceTransformerTrainingArguments(output_dir=tmp_path, report_to="none", use_cpu=True)
+    SentenceTransformerTrainer(model=model, args=args, train_dataset=dataset.with_format("numpy"))
+
+    card = ModelCard(generate_model_card(model))
+    assert card.data.widget
+    assert "mean: 1.5 tokens" in card.text
+
+
+@pytest.mark.parametrize("dataset_type", ["train", "eval"])
+@pytest.mark.parametrize("mapping_type", ["single", "shared", "per_dataset"])
+def test_dataset_metrics_respect_router_mapping(word_embeddings_model, tmp_path, dataset_type, mapping_type):
+    left_modules = deepcopy(list(word_embeddings_model))
+    left_modules[0].max_seq_length = 1
+    router = Router({"left": left_modules, "right": list(word_embeddings_model)}, allow_empty_key=False)
+    model = SentenceTransformer(modules=[router])
+    model.model_card_data.generate_widget_examples = False
+    dataset = Dataset.from_dict({"anchor": ["hello", "hello world"], "positive": ["world", "world hello"]})
+    router_mapping = {"anchor": "left", "positive": "right"}
+    short_stats = {"min": "1 tokens", "mean": "1.0 tokens", "max": "1 tokens"}
+    long_stats = {"min": "1 tokens", "mean": "1.5 tokens", "max": "2 tokens"}
+    expected_stats = [{"anchor": short_stats, "positive": long_stats}]
+    if mapping_type != "single":
+        dataset = DatasetDict(first=dataset, second=dataset)
+        if mapping_type == "per_dataset":
+            router_mapping = {"first": router_mapping, "second": {"anchor": "right", "positive": "left"}}
+            expected_stats.append({"anchor": long_stats, "positive": short_stats})
+        else:
+            expected_stats *= 2
+
+    args = SentenceTransformerTrainingArguments(
+        output_dir=tmp_path, router_mapping=router_mapping, report_to="none", use_cpu=True
+    )
+    SentenceTransformerTrainer(
+        model=model,
+        args=args,
+        loss=MultipleNegativesRankingLoss(model),
+        **{f"{dataset_type}_dataset": dataset},
+    )
+
+    metadata = getattr(model.model_card_data, f"{dataset_type}_datasets")
+    assert [
+        {column: dataset_info["stats"][column]["data"] for column in ("anchor", "positive")}
+        for dataset_info in metadata
+    ] == expected_stats
 
 
 class TestComputeDatasetMetricsStringMediaPath:

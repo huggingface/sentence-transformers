@@ -4,7 +4,8 @@ import torch
 from torch import Tensor, nn
 
 from sentence_transformers.cross_encoder import CrossEncoder
-from sentence_transformers.util import batch_to_device, fullname
+from sentence_transformers.cross_encoder.losses.pair_scoring import score_pairs
+from sentence_transformers.util import fullname
 
 
 class PListMLELambdaWeight(nn.Module):
@@ -15,8 +16,9 @@ class PListMLELambdaWeight(nn.Module):
         Initialize a lambda weight for PListMLE loss.
 
         Args:
-            rank_discount_fn: Function that computes a discount for each rank position.
-                              If None, uses default discount of 2^(num_docs - rank) - 1.
+            rank_discount_fn: Function mapping a boolean mask of valid positions with shape
+                [batch_size, num_docs] to position weights of the same shape. The function must
+                return zero weights for padded positions. If None, uses 2^(num_docs - rank) - 1.
         """
         super().__init__()
         self.rank_discount_fn = rank_discount_fn
@@ -29,17 +31,20 @@ class PListMLELambdaWeight(nn.Module):
             mask: A boolean mask indicating valid positions [batch_size, num_docs]
 
         Returns:
-            Tensor: Weights for each position [batch_size, num_docs]
+            Tensor: Weights for each position [batch_size, num_docs]. With the default weighting,
+            long lists are rescaled by a common factor to keep the weights and their sum finite
+            without changing their relative values.
         """
         if self.rank_discount_fn is not None:
             return self.rank_discount_fn(mask)
 
-        # Apply default rank discount: 2^(num_docs - rank) - 1
+        # Apply default rank discount: 2^(num_docs - rank) - 1, with ranks starting at 1.
         num_docs_per_query = mask.sum(dim=1, keepdim=True)
-        ranks = torch.arange(mask.size(1), device=mask.device).expand_as(mask)
-        weights = torch.pow(2.0, num_docs_per_query - ranks) - 1.0
-        weights = weights * mask
-        return weights
+        ranks = torch.arange(1, mask.size(1) + 1, device=mask.device).expand_as(mask)
+        # Rescale each row to keep its sum at most 2^127 without changing normalized weights.
+        scale = (num_docs_per_query - 127).clamp_min(0)
+        weights = torch.pow(2.0, num_docs_per_query - ranks - scale) - torch.pow(2.0, -scale)
+        return weights * mask
 
 
 class PListMLELoss(nn.Module):
@@ -70,14 +75,8 @@ class PListMLELoss(nn.Module):
                 positions. Default is None (standard PListMLE).
             activation_fn (:class:`~torch.nn.Module`): Activation function applied to the logits before computing the
                 loss. Defaults to :class:`~torch.nn.Identity`.
-            mini_batch_size (int, optional): Number of samples to process in each forward pass. This has a significant
-                impact on the memory consumption and speed of the training process. Three cases are possible:
-
-                - If ``mini_batch_size`` is None, the ``mini_batch_size`` is set to the batch size.
-                - If ``mini_batch_size`` is greater than 0, the batch is split into mini-batches of size ``mini_batch_size``.
-                - If ``mini_batch_size`` is <= 0, the entire batch is processed at once.
-
-                Defaults to None.
+            mini_batch_size (int, optional): Number of query-document pairs per forward pass. Pairs are grouped
+                by length to reduce padding. Defaults to the batch size. Set a negative value to score all pairs at once.
             respect_input_order (bool): Whether to respect the original input order of documents.
                 If True, assumes the input documents are already ordered by relevance (most relevant first).
                 If False, sorts documents by label values. Defaults to True.
@@ -113,7 +112,10 @@ class PListMLELoss(nn.Module):
         Example:
             ::
 
-                from sentence_transformers.cross_encoder import CrossEncoder, CrossEncoderTrainer, losses
+                import torch
+
+                from sentence_transformers.cross_encoder import CrossEncoder, CrossEncoderTrainer
+                from sentence_transformers.cross_encoder.losses import PListMLELambdaWeight, PListMLELoss
                 from datasets import Dataset
 
                 model = CrossEncoder("microsoft/mpnet-base")
@@ -127,14 +129,16 @@ class PListMLELoss(nn.Module):
                 })
 
                 # Either: Position-Aware ListMLE with default weighting
-                lambda_weight = losses.PListMLELambdaWeight()
-                loss = losses.PListMLELoss(model, lambda_weight=lambda_weight)
+                lambda_weight = PListMLELambdaWeight()
+                loss = PListMLELoss(model, lambda_weight=lambda_weight)
 
                 # or: Position-Aware ListMLE with custom weighting function
-                def custom_discount(ranks): # e.g. ranks: [1, 2, 3, 4, 5]
-                    return 1.0 / torch.log1p(ranks)
-                lambda_weight = losses.PListMLELambdaWeight(rank_discount_fn=custom_discount)
-                loss = losses.PListMLELoss(model, lambda_weight=lambda_weight)
+                def custom_discount(mask):
+                    ranks = mask.cumsum(dim=-1)
+                    return (1.0 / torch.log1p(ranks)).masked_fill(~mask, 0)
+
+                lambda_weight = PListMLELambdaWeight(rank_discount_fn=custom_discount)
+                loss = PListMLELoss(model, lambda_weight=lambda_weight)
 
                 trainer = CrossEncoderTrainer(
                     model=model,
@@ -170,6 +174,8 @@ class PListMLELoss(nn.Module):
         Args:
             inputs: List of (queries, documents_list)
             labels: Ground truth relevance scores, shape (batch_size, num_documents)
+            prompt: Optional prompt passed to the model's preprocessing of the (query, document) pairs.
+            task: Optional task passed to the model's preprocessing of the (query, document) pairs.
 
         Returns:
             Tensor: Mean PListMLE loss over the batch
@@ -196,22 +202,8 @@ class PListMLELoss(nn.Module):
 
         pairs = [(query, document) for query, docs in zip(queries, docs_list) for document in docs]
 
-        mini_batch_size = self.mini_batch_size or batch_size
-        if mini_batch_size <= 0:
-            mini_batch_size = len(pairs)
-
-        logits_list = []
-        for i in range(0, len(pairs), mini_batch_size):
-            mini_batch_pairs = pairs[i : i + mini_batch_size]
-
-            tokens = self.model.preprocess(mini_batch_pairs, prompt=prompt, task=task)
-            tokens = batch_to_device(tokens, self.model.device)
-
-            logits = self.model(tokens)["scores"].view(-1)
-            logits_list.append(logits)
-
-        logits = torch.cat(logits_list, dim=0).float()
-        logits = self.activation_fn(logits)
+        logits = score_pairs(self.model, pairs, self.mini_batch_size or batch_size, prompt, task)
+        logits = self.activation_fn(logits.float())
 
         # Create output tensor filled with a very small value for padded logits
         logits_matrix = torch.full((batch_size, max_docs), 1e-16, device=self.model.device)
@@ -233,8 +225,8 @@ class PListMLELoss(nn.Module):
             return torch.tensor(0.0, device=self.model.device, requires_grad=True)
 
         if not self.respect_input_order:
-            # Sort by labels in descending order if not respecting input order.
-            sorted_labels, indices = labels_matrix.sort(descending=True, dim=1)
+            # Keep tied documents in input order regardless of padding.
+            _, indices = labels_matrix.sort(descending=True, dim=1, stable=True)
             sorted_logits = torch.gather(logits_matrix, 1, indices)
             sorted_mask = torch.gather(mask, 1, indices)
         else:

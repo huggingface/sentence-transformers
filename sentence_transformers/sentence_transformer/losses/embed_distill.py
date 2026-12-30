@@ -11,6 +11,7 @@ from torch import Tensor, nn
 
 from sentence_transformers.base.losses.merged_forward import embed_columns
 from sentence_transformers.sentence_transformer.model import SentenceTransformer
+from sentence_transformers.util.decorators import deprecated_kwargs
 
 
 class EmbedDistillLoss(nn.Module):
@@ -77,7 +78,8 @@ class EmbedDistillLoss(nn.Module):
         Example:
             Pre-compute teacher embeddings for a single text column, then train::
 
-                from sentence_transformers import SentenceTransformer, SentenceTransformerTrainer, losses
+                from sentence_transformers import SentenceTransformer, SentenceTransformerTrainer
+                from sentence_transformers.sentence_transformer.losses import EmbedDistillLoss
                 from datasets import Dataset
 
                 student_model = SentenceTransformer("microsoft/mpnet-base")
@@ -92,7 +94,7 @@ class EmbedDistillLoss(nn.Module):
 
                 train_dataset = train_dataset.map(add_teacher_embeddings, batched=True)
 
-                loss = losses.EmbedDistillLoss(student_model, distance_metric="cosine")
+                loss = EmbedDistillLoss(student_model, distance_metric="cosine")
 
                 trainer = SentenceTransformerTrainer(
                     model=student_model,
@@ -104,7 +106,8 @@ class EmbedDistillLoss(nn.Module):
             Per-column teacher embeddings (e.g. query + positive)::
 
                 import numpy as np
-                from sentence_transformers import SentenceTransformer, SentenceTransformerTrainer, losses
+                from sentence_transformers import SentenceTransformer, SentenceTransformerTrainer
+                from sentence_transformers.sentence_transformer.losses import EmbedDistillLoss
                 from datasets import Dataset
 
                 student_model = SentenceTransformer("microsoft/mpnet-base")
@@ -122,11 +125,11 @@ class EmbedDistillLoss(nn.Module):
 
                 train_dataset = train_dataset.map(add_teacher_embeddings, batched=True)
 
-                loss = losses.EmbedDistillLoss(student_model, distance_metric="cosine")
+                loss = EmbedDistillLoss(student_model, distance_metric="cosine")
 
             Cross-dimensional distillation (student 384, teacher 1024)::
 
-                loss = losses.EmbedDistillLoss(
+                loss = EmbedDistillLoss(
                     student_model,            # outputs 384-dim
                     distance_metric="cosine",
                     projection_dim=1024,      # teacher dim
@@ -135,7 +138,7 @@ class EmbedDistillLoss(nn.Module):
             Two-stage training (reuse the stage-1 projection in stage 2)::
 
                 # Stage 1
-                loss_stage1 = losses.EmbedDistillLoss(
+                loss_stage1 = EmbedDistillLoss(
                     student_model,
                     distance_metric="cosine",
                     projection_dim=1024,
@@ -144,7 +147,7 @@ class EmbedDistillLoss(nn.Module):
                 loss_stage1.save_projection("output/projection.safetensors")
 
                 # Stage 2
-                loss_stage2 = losses.EmbedDistillLoss(
+                loss_stage2 = EmbedDistillLoss(
                     student_model,
                     distance_metric="cosine",
                     projection_dim=1024,
@@ -160,59 +163,57 @@ class EmbedDistillLoss(nn.Module):
         self.projection_dim = projection_dim
         self.projection: nn.Linear | None = None
         if projection_dim is not None:
-            student_dim = model.get_embedding_dimension()
+            get_embedding_dim = getattr(model, "_get_untruncated_embedding_dimension", model.get_embedding_dimension)
+            student_dim = get_embedding_dim()
             self.projection = nn.Linear(student_dim, projection_dim, device=model.device)
 
     def forward(self, sentence_features: Iterable[dict[str, Tensor]], labels: Tensor | None) -> Tensor:
+        embeddings = embed_columns(self.model, sentence_features)
+        return self.compute_loss_from_embeddings(embeddings, labels)
+
+    @deprecated_kwargs(teacher_embeddings="labels")
+    def compute_loss_from_embeddings(self, embeddings: list[Tensor], labels: Tensor | list[Tensor] | None) -> Tensor:
+        """Compute the mean distillation loss across input columns.
+
+        Args:
+            embeddings: One student embedding tensor per input column.
+            labels: Teacher embeddings of shape ``(batch_size, teacher_dim)`` shared across columns
+                or ``(batch_size, num_columns, teacher_dim)`` for per-column targets. Tensor labels
+                are detached. A list of one teacher tensor per column is also accepted.
+        """
         if labels is None:
             raise ValueError(
                 "EmbedDistillLoss requires pre-computed teacher embeddings as labels. "
                 "Compute them once with the teacher and add them via `dataset.map(...)`."
             )
 
-        embeddings = embed_columns(self.model, sentence_features)
-
-        labels = labels.detach()
-        if labels.dim() == 2:
-            # Same teacher embedding targeted by every input column (broadcast).
-            teacher_embeddings = [labels for _ in embeddings]
-        elif labels.dim() == 3:
-            num_columns = labels.size(1)
-            if num_columns != len(embeddings):
+        if isinstance(labels, Tensor):
+            labels = labels.detach()
+            if labels.ndim == 2:
+                labels = [labels] * len(embeddings)
+            elif labels.ndim == 3:
+                labels = list(labels.unbind(dim=1))
+            else:
                 raise ValueError(
-                    f"Number of label columns ({num_columns}) does not match number of input "
-                    f"text columns ({len(embeddings)}). Either pass 3D labels with shape "
-                    f"(batch_size, {len(embeddings)}, teacher_dim), or pass 2D labels of shape "
-                    f"(batch_size, teacher_dim) to broadcast a single label across all columns."
+                    f"Expected labels to be 2D (batch_size, teacher_dim) or "
+                    f"3D (batch_size, num_columns, teacher_dim). Got {labels.ndim}D."
                 )
-            teacher_embeddings = [labels[:, i] for i in range(num_columns)]
-        else:
+
+        if len(labels) != len(embeddings):
             raise ValueError(
-                f"Expected labels to be 2D (batch_size, teacher_dim) or "
-                f"3D (batch_size, num_columns, teacher_dim); got {labels.dim()}D."
+                f"Number of label columns ({len(labels)}) does not match number of "
+                f"input text columns ({len(embeddings)}). Pass one tensor per column or 3D labels of shape "
+                f"(batch_size, {len(embeddings)}, teacher_dim). To share targets across columns, "
+                "pass 2D labels of shape (batch_size, teacher_dim)."
             )
 
-        return self.compute_loss_from_embeddings(embeddings, teacher_embeddings)
-
-    def compute_loss_from_embeddings(self, embeddings: list[Tensor], teacher_embeddings: list[Tensor]) -> Tensor:
-        """Compute the embedding-distillation loss from already-computed embedding lists.
-
-        Exposed so subclasses (or callers composing this with another loss) can reuse the
-        per-metric reduction without re-deriving teacher embeddings.
-
-        Args:
-            embeddings: One student embedding tensor per input text column.
-            teacher_embeddings: One teacher embedding tensor per input text column.
-
-        Returns:
-            Scalar loss: the mean of the per-column distance losses.
-        """
         losses = []
-        for student_emb, teacher_emb in zip(embeddings, teacher_embeddings):
-            teacher_emb = teacher_emb.to(device=student_emb.device, dtype=student_emb.dtype)
+        for student_emb, teacher_emb in zip(embeddings, labels):
+            dtype = self.projection.weight.dtype if self.projection is not None else student_emb.dtype
+            teacher_emb = teacher_emb.to(device=student_emb.device, dtype=dtype)
 
             if self.projection is not None:
-                student_emb = self.projection(student_emb)
+                student_emb = self.projection(student_emb.to(dtype))
 
             if self.distance_metric == "mse":
                 loss = nn.functional.mse_loss(student_emb, teacher_emb)
@@ -265,7 +266,10 @@ class EmbedDistillLoss(nn.Module):
         out_features, in_features = state_dict["weight"].shape
 
         if self.projection is None:
-            student_dim = self.model.get_embedding_dimension()
+            get_embedding_dim = getattr(
+                self.model, "_get_untruncated_embedding_dimension", self.model.get_embedding_dimension
+            )
+            student_dim = get_embedding_dim()
             if in_features != student_dim:
                 raise ValueError(
                     f"Saved projection expects student embeddings of dim {in_features}, "

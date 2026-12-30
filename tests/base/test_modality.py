@@ -432,8 +432,9 @@ class TestInputFormatterInit:
 
 
 class TestInferFormat:
-    def test_known_model_type(self):
-        fmt = InputFormatter(model_type="apertus", message_format="structured")
+    @pytest.mark.parametrize("model_type", ["apertus", "minicpm3"])
+    def test_known_model_type(self, model_type):
+        fmt = InputFormatter(model_type=model_type, message_format="structured")
         assert fmt._infer_format(None) == "flat"
 
     def test_structured_template_with_type_pattern(self):
@@ -926,6 +927,22 @@ class TestParseInputs:
         assert modality == "message"
         assert "message" in inputs
         assert len(inputs["message"]) == 2
+
+    @pytest.mark.parametrize(
+        "message_format, chat",
+        [
+            ("flat", [{"role": "user", "content": "hello"}, {"role": "assistant", "content": "hi"}]),
+            ("structured", [{"role": "user", "content": [{"type": "text", "text": "hello"}]}]),
+        ],
+    )
+    def test_mixed_batch_preserves_chat_and_pair_roles(self, message_format, chat):
+        fmt = InputFormatter(model_type="test", message_format=message_format)
+        pair = ("query", "document")
+
+        modality, inputs, _ = fmt.parse_inputs([{"text": pair}, chat])
+
+        assert modality == "message"
+        assert inputs["message"] == [fmt.pair_to_messages(pair), chat]
 
     def test_mixed_single_and_multimodal_dict(self):
         """Image + text+image dict should produce valid structured messages for both."""
@@ -1426,6 +1443,15 @@ class TestPairToMessages:
         assert result[1]["role"] == "document"
         # The content should reference the unwrapped image, not the wrapping dict
         assert result[1]["content"] == [{"type": "image", "image": img}]
+
+    def test_media_urls_respect_supported_modalities(self):
+        fmt = InputFormatter(model_type="test", supported_modalities=["text", "image", "message"])
+        image_url = "https://example.com/photo.jpg"
+        video_url = "https://example.com/clip.mp4"
+
+        query, document = fmt.pair_to_messages((image_url, video_url))
+        assert query["content"] == [{"type": "image", "image": image_url}]
+        assert document["content"] == [{"type": "text", "text": video_url}]
 
 
 class TestParseInputsPairs:

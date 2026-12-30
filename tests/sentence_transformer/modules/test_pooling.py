@@ -6,17 +6,20 @@ from typing import Any, cast
 
 import pytest
 import torch
-from packaging.version import parse as parse_version
-from transformers import __version__ as transformers_version
 
 from sentence_transformers import SentenceTransformer
 from sentence_transformers.sentence_transformer.modules import Pooling
 from sentence_transformers.sentence_transformer.modules.pooling import _convert_legacy_pooling_kwargs
 
-requires_transformers_v5 = pytest.mark.skipif(
-    parse_version(transformers_version) < parse_version("5.0.0"),
-    reason="Flattened inputs require transformers >= 5.0",
+
+@pytest.fixture(
+    params=[
+        "cpu",
+        pytest.param("cuda", marks=pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA not available")),
+    ]
 )
+def device(request: pytest.FixtureRequest) -> str:
+    return request.param
 
 
 @pytest.mark.parametrize("padding_side", ["right", "left"])
@@ -130,11 +133,7 @@ def test_pooling_forward_all_strategies(pooling_mode: str) -> None:
 
 
 @pytest.mark.parametrize("pooling_mode", Pooling.POOLING_MODES)
-@pytest.mark.parametrize(
-    "flattened",
-    [False, pytest.param(True, marks=requires_transformers_v5)],
-    ids=["padded", "flattened"],
-)
+@pytest.mark.parametrize("flattened", [False, True], ids=["padded", "flattened"])
 def test_pooling_gradient_flow(pooling_mode: str, flattened: bool) -> None:
     """Verify that gradients flow through every pooling mode in both padded and flattened paths."""
     embedding_dimension = 8
@@ -181,7 +180,6 @@ def test_pooling_cls_uses_cls_token_embeddings() -> None:
     assert torch.allclose(sentence_embedding, cls_token_embeddings)
 
 
-@requires_transformers_v5
 def test_pooling_flattened_cls_uses_cls_token_embeddings() -> None:
     dim = 4
     pooling = Pooling(embedding_dimension=dim, pooling_mode="cls")
@@ -207,6 +205,22 @@ def test_pooling_flattened_cls_uses_cls_token_embeddings() -> None:
     sentence_embedding = outputs["sentence_embedding"]
 
     assert torch.allclose(sentence_embedding, cls_token_embeddings)
+
+
+@pytest.mark.parametrize("prompt_length, expected", [(2, [[1.0], [5.0], [7.0]]), (3, [[1.0], [6.0], [7.0]])])
+def test_pooling_flattened_cls_falls_back_when_prompt_covers_sequence(
+    prompt_length: int, expected: list[list[float]], device: str
+) -> None:
+    pooling = Pooling(embedding_dimension=1, pooling_mode="cls", include_prompt=False)
+    features = {
+        "token_embeddings": torch.arange(1, 9, dtype=torch.float32, device=device).reshape(1, 8, 1),
+        "cu_seq_lens_q": torch.tensor([0, 2, 6, 8], dtype=torch.int32, device=device),
+        "prompt_length": prompt_length,
+    }
+
+    output = pooling(features)["sentence_embedding"]
+
+    torch.testing.assert_close(output, torch.tensor(expected, device=device))
 
 
 def test_pooling_cls_right_padded_uses_position_zero() -> None:
@@ -257,7 +271,8 @@ def test_pooling_max_respects_attention_mask() -> None:
     assert torch.allclose(sentence_embedding, torch.tensor([[5.0]]))
 
 
-def test_pooling_mean_and_mean_sqrt_len_tokens() -> None:
+@pytest.mark.parametrize("dtype", [torch.float32, torch.int64])
+def test_pooling_mean_and_mean_sqrt_len_tokens(dtype: torch.dtype) -> None:
     dim = 1
     # Enable both mean and mean_sqrt_len at once to test that the
     # output dimension doubles and that both values are correct.
@@ -268,8 +283,9 @@ def test_pooling_mean_and_mean_sqrt_len_tokens() -> None:
 
     token_embeddings = torch.tensor(
         [
-            [[1.0], [3.0], [5.0]],
-        ]
+            [[1.0], [2.0], [5.0]],
+        ],
+        dtype=dtype,
     )
     attention_mask = torch.tensor([[1, 1, 0]], dtype=torch.int64)
 
@@ -279,8 +295,8 @@ def test_pooling_mean_and_mean_sqrt_len_tokens() -> None:
     # Implementation uses: sum_embeddings / sqrt(len) for the
     # `mean_sqrt_len_tokens` component, where len is the number of
     # attended tokens.
-    expected_mean = (1.0 + 3.0) / 2.0
-    expected_mean_sqrt = (1.0 + 3.0) / (2.0**0.5)
+    expected_mean = (1.0 + 2.0) / 2.0
+    expected_mean_sqrt = (1.0 + 2.0) / (2.0**0.5)
 
     assert sentence_embedding.shape == (1, 2 * dim)
     assert torch.allclose(
@@ -353,6 +369,33 @@ def test_pooling_lasttoken_all_padding_returns_zero_vector() -> None:
     assert torch.all(sentence_embedding == 0)
 
 
+@pytest.mark.parametrize("pooling_mode", ["max", "lasttoken"])
+def test_padded_pooling_preserves_mask_cast_and_gradients(pooling_mode: str) -> None:
+    pooling = Pooling(embedding_dimension=2, pooling_mode=pooling_mode)
+    token_embeddings = torch.tensor(
+        [[[9.0, 9.0], [1.0, 2.0], [3.0, 4.0]], [[32768.0, 32768.0], [7.0, 8.0], [9.0, 10.0]]],
+        dtype=torch.float16,
+        requires_grad=True,
+    )
+    attention_mask = torch.tensor([[1e-20, 0.5, 0.5], [0.0, 0.0, 0.0]], requires_grad=True)
+    output = pooling({"token_embeddings": token_embeddings, "attention_mask": attention_mask})["sentence_embedding"]
+    output.backward(torch.ones_like(output))
+
+    # The first mask weight rounds to zero when cast to the embedding dtype.
+    if pooling_mode == "max":
+        expected = [[3.0, 4.0], [float("-inf"), float("-inf")]]
+        expected_gradient = 1.0
+    else:
+        expected = [[1.5, 2.0], [0.0, 0.0]]
+        expected_gradient = 0.5
+        torch.testing.assert_close(attention_mask.grad, torch.tensor([[0.0, 0.0, 7.0], [65536.0, 0.0, 0.0]]))
+    torch.testing.assert_close(output, token_embeddings.new_tensor(expected))
+
+    expected_gradient_tensor = torch.zeros_like(token_embeddings)
+    expected_gradient_tensor[0, 2] = expected_gradient
+    torch.testing.assert_close(token_embeddings.grad, expected_gradient_tensor)
+
+
 @pytest.mark.parametrize("padding_side", ["right", "left"])
 @pytest.mark.parametrize(
     "prompt_length_value",
@@ -421,6 +464,17 @@ def test_pooling_excludes_prompt_tokens_directly(padding_side: str, prompt_lengt
     assert torch.allclose(outputs["sentence_embedding"], expected, atol=1e-6)
 
 
+def test_pooling_compiles_with_prompt_exclusion() -> None:
+    pooling = Pooling(embedding_dimension=1, pooling_mode="mean", include_prompt=False)
+    compiled_pooling = torch.compile(pooling, backend="eager", fullgraph=True)
+    features = {
+        "token_embeddings": torch.arange(8, dtype=torch.float32).reshape(2, 4, 1),
+        "attention_mask": torch.tensor([[1, 1, 1, 0], [0, 1, 1, 1]]),
+        "prompt_length": 1,
+    }
+    torch.testing.assert_close(compiled_pooling(features)["sentence_embedding"], torch.tensor([[1.5], [6.5]]))
+
+
 # Shared test fixtures: two sequences with different lengths and a mix of padding.
 # seq 0: 3 real tokens + 1 pad, seq 1: 4 real tokens, no pad
 _DIM = 2
@@ -448,6 +502,7 @@ _EXPECTED_BY_MODE: dict[str, torch.Tensor] = {
 }
 
 _EXPECTED_BY_MODE_WITH_PROMPT_EXCLUDED: dict[str, torch.Tensor] = {
+    "cls": torch.tensor([[3.0, 4.0], [30.0, 40.0]]),
     "max": torch.tensor([[5.0, 6.0], [70.0, 80.0]]),
     "mean": torch.tensor([[4.0, 5.0], [50.0, 60.0]]),
     "mean_sqrt_len_tokens": torch.tensor([[8.0, 10.0], [150.0, 180.0]])
@@ -466,7 +521,7 @@ def _build_flattened_features(token_embeddings: torch.Tensor, attention_mask: to
     samples = [{"input_ids": torch.zeros(int(length.item()), dtype=torch.long)} for length in seq_lengths]
     collated = collator(samples)
 
-    flat = torch.cat([token_embeddings[i, : int(length.item())] for i, length in enumerate(seq_lengths)], dim=0)
+    flat = token_embeddings[attention_mask.bool()]
     collated["token_embeddings"] = flat.unsqueeze(0)
     collated.pop("input_ids", None)
     collated.pop("labels", None)
@@ -474,11 +529,7 @@ def _build_flattened_features(token_embeddings: torch.Tensor, attention_mask: to
 
 
 @pytest.mark.parametrize("pooling_mode", Pooling.POOLING_MODES)
-@pytest.mark.parametrize(
-    "flattened",
-    [False, pytest.param(True, marks=requires_transformers_v5)],
-    ids=["padded", "flattened"],
-)
+@pytest.mark.parametrize("flattened", [False, True], ids=["padded", "flattened"])
 def test_pooling_exact_values(pooling_mode: str, flattened: bool) -> None:
     """Verify each pooling mode produces the expected exact values."""
     pooling = Pooling(embedding_dimension=_DIM, pooling_mode=pooling_mode)
@@ -500,11 +551,7 @@ def test_pooling_exact_values(pooling_mode: str, flattened: bool) -> None:
         ("cls", "max", "mean", "mean_sqrt_len_tokens", "weightedmean", "lasttoken"),
     ],
 )
-@pytest.mark.parametrize(
-    "flattened",
-    [False, pytest.param(True, marks=requires_transformers_v5)],
-    ids=["padded", "flattened"],
-)
+@pytest.mark.parametrize("flattened", [False, True], ids=["padded", "flattened"])
 def test_pooling_multi_mode(modes: tuple[str, ...], flattened: bool) -> None:
     """Verify multiple pooling modes are concatenated in the correct order."""
     pooling = Pooling(embedding_dimension=_DIM, pooling_mode=modes)
@@ -518,30 +565,81 @@ def test_pooling_multi_mode(modes: tuple[str, ...], flattened: bool) -> None:
     assert torch.allclose(output, expected, atol=1e-5)
 
 
+@pytest.mark.parametrize("padding_side", ["left", "right"])
+@pytest.mark.parametrize("include_prompt", [False, True])
+def test_weightedmean_padding_invariance(padding_side: str, include_prompt: bool, device: str) -> None:
+    embeddings = _TOKEN_EMBEDDINGS.clone().to(device)
+    mask = _ATTENTION_MASK.clone().to(device)
+    weights = torch.tensor([[1.0, 2.0, 3.0, 0.0], [1.0, 2.0, 3.0, 4.0]], device=device)
+    if padding_side == "left":
+        embeddings[0] = embeddings[0].roll(1, dims=0)
+        mask[0] = mask[0].roll(1)
+        weights[0] = weights[0].roll(1)
+    if not include_prompt:
+        weights[weights == 1] = 0
+    embeddings.requires_grad_()
+    features = {"token_embeddings": embeddings, "attention_mask": mask, "prompt_length": 1}
+    pooling = Pooling(embedding_dimension=_DIM, pooling_mode="weightedmean", include_prompt=include_prompt)
+    output = pooling(features)["sentence_embedding"]
+    expected = _EXPECTED_BY_MODE if include_prompt else _EXPECTED_BY_MODE_WITH_PROMPT_EXCLUDED
+    torch.testing.assert_close(output, expected["weightedmean"].to(device))
+    (gradient,) = torch.autograd.grad(output.sum(), embeddings)
+    expected_gradient = (weights / weights.sum(dim=1, keepdim=True)).unsqueeze(-1).expand_as(embeddings)
+    torch.testing.assert_close(gradient, expected_gradient)
+
+    flat_features = _build_flattened_features(_TOKEN_EMBEDDINGS, _ATTENTION_MASK)
+    flat_features = {
+        key: value.to(device) if isinstance(value, torch.Tensor) else value for key, value in flat_features.items()
+    }
+    flat_features["prompt_length"] = 1
+    torch.testing.assert_close(pooling(flat_features)["sentence_embedding"], output)
+
+
+@pytest.mark.parametrize("attention_mask", [None, torch.tensor([[0, 1]])])
+def test_weightedmean_missing_or_mismatched_mask(attention_mask: torch.Tensor | None) -> None:
+    pooling = Pooling(embedding_dimension=1, pooling_mode="weightedmean")
+    features = {"token_embeddings": torch.tensor([[[1.0], [3.0], [7.0]]])}
+    if attention_mask is not None:
+        features["attention_mask"] = attention_mask
+    output = pooling(features)["sentence_embedding"]
+    torch.testing.assert_close(output, torch.tensor([[(1.0 + 2 * 3.0 + 3 * 7.0) / 6]]))
+
+
+def test_weightedmean_empty_sequence() -> None:
+    pooling = Pooling(embedding_dimension=2, pooling_mode="weightedmean")
+    features = {"token_embeddings": torch.empty(1, 0, 2), "attention_mask": torch.empty(1, 0, dtype=torch.long)}
+    torch.testing.assert_close(pooling(features)["sentence_embedding"], torch.zeros(1, 2))
+
+
 @pytest.mark.parametrize(
     "pooling_mode",
-    ["max", "mean", "mean_sqrt_len_tokens", "weightedmean", "lasttoken"],
+    [*Pooling.POOLING_MODES, ("cls", "mean", "weightedmean")],
 )
-@pytest.mark.parametrize(
-    "flattened",
-    [False, pytest.param(True, marks=requires_transformers_v5)],
-    ids=["padded", "flattened"],
-)
-def test_pooling_excludes_prompt_tokens_for_padded_and_flattened_inputs(pooling_mode: str, flattened: bool) -> None:
+@pytest.mark.parametrize("padding_side", ["left", "right"])
+@pytest.mark.parametrize("flattened", [False, True], ids=["padded", "flattened"])
+def test_pooling_excludes_prompt_tokens_for_padded_and_flattened_inputs(
+    pooling_mode: str | tuple[str, ...], flattened: bool, padding_side: str
+) -> None:
     pooling = Pooling(embedding_dimension=_DIM, pooling_mode=pooling_mode, include_prompt=False)
+    token_embeddings = _TOKEN_EMBEDDINGS.clone()
+    attention_mask = _ATTENTION_MASK.clone()
+    if padding_side == "left":
+        token_embeddings[0] = token_embeddings[0].roll(1, dims=0)
+        attention_mask[0] = attention_mask[0].roll(1)
 
     features: dict[str, Any]
     if flattened:
-        features = cast(dict[str, Any], _build_flattened_features(_TOKEN_EMBEDDINGS, _ATTENTION_MASK))
+        features = cast(dict[str, Any], _build_flattened_features(token_embeddings, attention_mask))
     else:
         features = {
-            "token_embeddings": _TOKEN_EMBEDDINGS,
-            "attention_mask": _ATTENTION_MASK.clone(),
+            "token_embeddings": token_embeddings,
+            "attention_mask": attention_mask,
         }
     features["prompt_length"] = 1
 
     output = pooling(features)["sentence_embedding"]
-    expected = _EXPECTED_BY_MODE_WITH_PROMPT_EXCLUDED[pooling_mode]
+    modes = (pooling_mode,) if isinstance(pooling_mode, str) else pooling_mode
+    expected = torch.cat([_EXPECTED_BY_MODE_WITH_PROMPT_EXCLUDED[mode] for mode in modes], dim=-1)
 
     assert output.shape == expected.shape
     assert torch.allclose(output, expected, atol=1e-5)
@@ -614,12 +712,118 @@ def test_pooling_config_round_trip(tmp_path: Path) -> None:
         assert loaded.include_prompt == pooling.include_prompt
 
 
+@pytest.mark.parametrize("pooling_mode", ["mean", "mean_sqrt_len_tokens", "weightedmean"])
+@pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16, torch.float32, torch.float64])
+@pytest.mark.parametrize("prompt_length", [0, 5])
+@pytest.mark.parametrize("flattened", [False, True])
+def test_pooling_long_sequences_preserve_precision(
+    pooling_mode: str, dtype: torch.dtype, prompt_length: int, flattened: bool, device: str
+) -> None:
+    positions = torch.arange(1024, device=device)
+    values = torch.stack((100 + positions % 13, -100 - positions % 7, positions % 11 / 32), dim=-1)
+    token_embeddings = values.to(dtype).unsqueeze(0).repeat(2, 1, 1).requires_grad_(True)
+    attention_mask = positions.unsqueeze(0) < torch.tensor([257, 1024], device=device).unsqueeze(1)
+    pooling = Pooling(embedding_dimension=3, pooling_mode=pooling_mode, include_prompt=False)
+    features = (
+        _build_flattened_features(token_embeddings, attention_mask)
+        if flattened
+        else {
+            "token_embeddings": token_embeddings,
+            "attention_mask": attention_mask,
+        }
+    )
+    features = {key: value.to(device) if isinstance(value, torch.Tensor) else value for key, value in features.items()}
+    features["prompt_length"] = prompt_length
+    output = pooling(features)["sentence_embedding"]
+    reference_input = token_embeddings.detach().double().requires_grad_()
+    expected = pooling(
+        {
+            "token_embeddings": reference_input,
+            "attention_mask": attention_mask,
+            "prompt_length": prompt_length,
+        }
+    )["sentence_embedding"]
+
+    assert output.dtype == dtype
+    torch.testing.assert_close(output, expected.to(dtype))
+    output.sum().backward()
+    expected.sum().backward()
+    torch.testing.assert_close(token_embeddings.grad, reference_input.grad.to(dtype))
+
+
+@pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16, torch.float32, torch.float64])
+@pytest.mark.parametrize("flattened", [False, True])
+@pytest.mark.parametrize("scenario", ["constant", "large_product", "varying", "empty_prompt"])
+def test_pooling_weightedmean_low_precision(dtype: torch.dtype, flattened: bool, scenario: str, device: str) -> None:
+    length = {"constant": 512, "large_product": 16, "varying": 512, "empty_prompt": 8}[scenario]
+    positions = torch.arange(length, dtype=torch.float64, device=device)
+    values = torch.ones(length, 3, dtype=torch.float64, device=device)
+    if scenario == "large_product":
+        values *= 4096
+    elif scenario == "varying":
+        values[:, 0] = positions.remainder(5) / 4
+        values[:, 1] = -positions.remainder(7) / 4
+        values[:, 2] = positions.remainder(3) + 1
+    token_embeddings = values.to(dtype).unsqueeze(0).requires_grad_()
+    original = token_embeddings.detach().clone()
+    attention_mask = torch.ones(1, length, dtype=torch.long, device=device)
+    features = {"token_embeddings": token_embeddings, "attention_mask": attention_mask}
+    if flattened:
+        features["cu_seq_lens_q"] = torch.tensor([0, length], dtype=torch.int32, device=device)
+    if scenario == "empty_prompt":
+        features["prompt_length"] = length
+    pooling = Pooling(embedding_dimension=3, pooling_mode="weightedmean", include_prompt=False)
+    output = pooling(features)["sentence_embedding"]
+
+    reference_input = original.double().requires_grad_()
+    weights = torch.arange(1, length + 1, dtype=torch.float64, device=device).view(1, length, 1)
+    if scenario == "empty_prompt":
+        weights = torch.zeros_like(weights)
+    expected = (reference_input * weights).sum(dim=1) / weights.sum(dim=1).clamp_min(1e-9)
+    assert output.dtype == dtype
+    torch.testing.assert_close(output, expected.to(dtype))
+    output.sum().backward()
+    expected.sum().backward()
+    torch.testing.assert_close(token_embeddings.grad, reference_input.grad.to(dtype))
+    assert torch.equal(token_embeddings.detach(), original)
+    assert torch.equal(attention_mask, torch.ones_like(attention_mask))
+
+
+@pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16, torch.float32, torch.float64])
+@pytest.mark.parametrize("weight_dtype", [torch.float16, torch.bfloat16, torch.float32, torch.float64])
+@pytest.mark.parametrize(
+    ("pooling_mode", "empty_prompt"),
+    [("mean", False), ("mean_sqrt_len_tokens", False), ("weightedmean", False), ("weightedmean", True)],
+)
+def test_pooling_mean_external_normalizer_dtype(
+    dtype: torch.dtype, weight_dtype: torch.dtype, empty_prompt: bool, pooling_mode: str, device: str
+) -> None:
+    length = 16
+    token_embeddings = torch.ones(1, length, 3, dtype=dtype, device=device, requires_grad=True)
+    weight_sum = length * (length + 1) / 2 if pooling_mode == "weightedmean" else length
+    normalizer = torch.tensor([0 if empty_prompt else weight_sum], dtype=weight_dtype, device=device)
+    features = {
+        "token_embeddings": token_embeddings,
+        "attention_mask": torch.ones(1, length, dtype=torch.long, device=device),
+        "token_weights_sum": normalizer,
+    }
+    if empty_prompt:
+        features["prompt_length"] = length
+    pooling = Pooling(embedding_dimension=3, pooling_mode=pooling_mode, include_prompt=False)
+    output = pooling(features)["sentence_embedding"]
+    assert output.dtype == torch.promote_types(dtype, weight_dtype)
+    expected_value = 0 if empty_prompt else (length**0.5 if pooling_mode == "mean_sqrt_len_tokens" else 1)
+    expected = torch.full_like(output, expected_value)
+    torch.testing.assert_close(output, expected, rtol=0, atol=0)
+    output.sum().backward()
+    assert torch.isfinite(token_embeddings.grad).all()
+
+
 def test_pooling_invalid_mode_raises() -> None:
     with pytest.raises(ValueError, match="Invalid pooling mode"):
         Pooling(embedding_dimension=8, pooling_mode="nonexistent")
 
 
-@requires_transformers_v5
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA not available")
 @pytest.mark.parametrize("pooling_mode", Pooling.POOLING_MODES)
 def test_pooling_flattened_live_flash_attention(pooling_mode: str) -> None:
@@ -628,10 +832,7 @@ def test_pooling_flattened_live_flash_attention(pooling_mode: str) -> None:
     Loads a real SentenceTransformer with flash_attention_2, runs inference, and compares
     the sentence embeddings against the same model without flash attention.
     """
-    try:
-        import kernels  # noqa: F401
-    except ImportError:
-        pytest.skip("kernels library not available")
+    pytest.importorskip("kernels", reason="kernels library not available", exc_type=ImportError)
 
     sentences = ["This is a test sentence.", "Another one that is a bit longer for variety."]
 

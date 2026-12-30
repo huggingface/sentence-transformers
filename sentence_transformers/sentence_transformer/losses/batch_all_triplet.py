@@ -60,7 +60,8 @@ class BatchAllTripletLoss(nn.Module):
         Example:
             ::
 
-                from sentence_transformers import SentenceTransformer, SentenceTransformerTrainer, losses
+                from sentence_transformers import SentenceTransformer, SentenceTransformerTrainer
+                from sentence_transformers.sentence_transformer.losses import BatchAllTripletLoss
                 from datasets import Dataset
 
                 model = SentenceTransformer("microsoft/mpnet-base")
@@ -72,10 +73,12 @@ class BatchAllTripletLoss(nn.Module):
                         "They won 2-1.",
                         "The last goal was amazing.",
                         "They all voted against the bill.",
+                        "Interest rates went up again.",
+                        "The new law passed last week.",
                     ],
-                    "label": [0, 1, 0, 0, 2],
+                    "label": [0, 1, 0, 0, 2, 1, 2],
                 })
-                loss = losses.BatchAllTripletLoss(model)
+                loss = BatchAllTripletLoss(model)
 
                 trainer = SentenceTransformerTrainer(
                     model=model,
@@ -86,12 +89,17 @@ class BatchAllTripletLoss(nn.Module):
 
         """
         super().__init__()
-        self.sentence_embedder = model
+        self.model = model
         self.triplet_margin = margin
         self.distance_metric = distance_metric
 
+    @property
+    def sentence_embedder(self) -> SentenceTransformer:
+        """Backward-compatibility alias for :attr:`model`."""
+        return self.model
+
     def forward(self, sentence_features: Iterable[dict[str, Tensor]], labels: Tensor) -> Tensor:
-        rep = self.sentence_embedder(sentence_features[0])["sentence_embedding"]
+        rep = self.model(sentence_features[0])["sentence_embedding"]
         return self.compute_loss_from_embeddings([rep], labels)
 
     def compute_loss_from_embeddings(self, embeddings: list[Tensor], labels: Tensor) -> Tensor:
@@ -106,7 +114,14 @@ class BatchAllTripletLoss(nn.Module):
         Returns:
             Label_Sentence_Triplet: scalar tensor containing the triplet loss
         """
-        # Get the pairwise distance matrix
+        batch_size = embeddings.shape[0]
+        if labels.numel() != batch_size:
+            raise ValueError(
+                f"{self.__class__.__name__} expects {batch_size} labels (one per example), "
+                f"but got {labels.numel()} labels with shape {tuple(labels.shape)}."
+            )
+        labels = labels.view(-1)
+
         pairwise_dist = self.distance_metric(embeddings)
 
         # Only valid anchor-positive pairs need to be compared with the negatives. With K
@@ -120,18 +135,11 @@ class BatchAllTripletLoss(nn.Module):
         # A negative must have a different label from the anchor (and therefore the positive).
         mask = labels[anchor_indices].unsqueeze(1) != labels.unsqueeze(0)
         triplet_loss = mask.float() * triplet_loss
-
-        # Remove negative losses (i.e. the easy triplets)
         triplet_loss[triplet_loss < 0] = 0
 
-        # Count number of positive triplets (where triplet_loss > 0)
-        valid_triplets = triplet_loss[triplet_loss > 1e-16]
-        num_positive_triplets = valid_triplets.size(0)
-
-        # Get final mean triplet loss over the positive valid triplets
-        triplet_loss = triplet_loss.sum() / (num_positive_triplets + 1e-16)
-
-        return triplet_loss
+        num_positive_triplets = (triplet_loss > 1e-16).sum()
+        # Clamp to 1 to avoid division by zero.
+        return triplet_loss.sum() / num_positive_triplets.clamp_min(1)
 
     def get_config_dict(self) -> dict[str, Any]:
         return {

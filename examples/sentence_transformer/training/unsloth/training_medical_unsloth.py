@@ -1,3 +1,10 @@
+# /// script
+# requires-python = ">=3.10"
+# dependencies = [
+#     "sentence-transformers[train]>=6.3.0",
+#     "unsloth",
+# ]
+# ///
 import logging
 import traceback
 
@@ -72,7 +79,7 @@ args = SentenceTransformerTrainingArguments(
     gradient_accumulation_steps=2,  # Use GA to mimic a larger batch size, although the loss doesn't benefit from it
     learning_rate=2e-5,
     logging_steps=0.01,
-    warmup_ratio=0.03,
+    warmup_steps=0.03,
     prompts={  # Map training column names to model prompts
         "question": model.prompts["query"],
         "passage_text": model.prompts["document"],
@@ -148,7 +155,7 @@ final_output_dir = f"models/{run_name}/final"
 model.save_pretrained(final_output_dir)
 
 # 10. (Optional) Save the model to the Hugging Face Hub (adapters only). Use push_to_hub_merged to push a full model.
-# It is recommended to run `hf auth login` to log into your Hugging Face account first
+# Uploading requires a token with write access, provided via `hf auth login` or `HF_TOKEN`.
 try:
     model.push_to_hub(run_name)
 except Exception:

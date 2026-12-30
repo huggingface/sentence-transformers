@@ -10,8 +10,6 @@ from contextlib import nullcontext
 
 import pytest
 import torch
-from packaging.version import Version
-from transformers import __version__ as transformers_version
 from transformers.models.auto.modeling_auto import MODEL_FOR_SEQUENCE_CLASSIFICATION_MAPPING_NAMES
 
 try:
@@ -32,10 +30,11 @@ from .conftest import (
     EXPECT_IMAGE_VIDEO_FAILURE,
     EXPECT_MULTIMODAL_FAILURE,
     EXPECT_MULTIMODAL_SUCCESS,
+    EXPECT_SAVE_LOAD_FAIL,
     FAULTY_CHECKPOINTS,
     REQUIRES_CUDA,
     TINY_MODEL_MAPPING,
-    TRANSFORMERS_V4_XFAIL_ARCHITECTURES,
+    UNSUPPORTED_PAIR_TEMPLATES,
     XFAIL_ARCHITECTURES,
     create_modality_pair_samples,
     create_modality_samples,
@@ -58,7 +57,6 @@ def _get_seq_cls_archs() -> list[str]:
         if value is not None
         and key not in XFAIL_ARCHITECTURES
         and key not in XFAIL_SEQUENCE_CLASSIFICATION
-        and (key not in TRANSFORMERS_V4_XFAIL_ARCHITECTURES or Version(transformers_version) >= Version("5.0.0"))
         and key not in FAULTY_CHECKPOINTS
         and key in MODEL_FOR_SEQUENCE_CLASSIFICATION_MAPPING_NAMES
         and key in MODEL_KEYS  # Ensure we also have a base model
@@ -98,13 +96,17 @@ class TestSequenceClassificationArchitectures:
         assert isinstance(dim, int)
         assert dim > 0
 
-    def test_save_load(self, arch_model, tmp_path):
+    def test_save_load(self, arch_model, tmp_path, request):
         """Test saving and loading the model."""
         arch, model = arch_model
+        if arch in EXPECT_SAVE_LOAD_FAIL:
+            request.node.add_marker(pytest.mark.xfail(reason=EXPECT_SAVE_LOAD_FAIL[arch], raises=ValueError))
         save_path = tmp_path / "model"
         save_path.mkdir(exist_ok=True)
         model.save(str(save_path))
-        loaded_model = Transformer(str(save_path))
+        loaded_model = Transformer.load(str(save_path))
+        assert type(loaded_model.model) is type(model.model)
+        assert loaded_model.get_config_dict() == model.get_config_dict()
         assert loaded_model.get_embedding_dimension() == model.get_embedding_dimension()
 
     def test_module_output_name(self, arch_model):
@@ -146,24 +148,7 @@ class TestSequenceClassificationArchitectures:
                     context = pytest.raises(ValueError)
 
                 with context:
-                    try:
-                        features = model.preprocess(inputs)
-                    except ValueError as exc:
-                        if (
-                            "Could not make a flat list of images from" in str(exc)
-                            and "image" in modality_desc
-                            and ("url" in modality_desc or "path" in modality_desc)
-                        ):
-                            pytest.skip(
-                                f"The {arch!r} architecture with an older transformers version doesn't support image URLs, skipping this modality format."
-                            )
-                        raise
-                    except KeyError as exc:
-                        if "'height'" in str(exc) and "image" in modality_desc:
-                            pytest.skip(
-                                f"The {arch!r} architecture with an older transformers version doesn't yet nicely extract the size of image inputs, skipping this modality format."
-                            )
-                        raise
+                    features = model.preprocess(inputs)
 
                     if arch in REQUIRES_CUDA:
                         features = batch_to_device(features, torch.device("cuda"))
@@ -194,6 +179,10 @@ class TestSequenceClassificationArchitectures:
 
         for pair_desc, pairs in test_pairs.items():
             with subtests.test(msg=f"Testing {pair_desc}"):
+                if arch in UNSUPPORTED_PAIR_TEMPLATES:
+                    with pytest.raises(ValueError, match="cannot carry a 'query'/'document' pair"):
+                        model.preprocess(pairs)
+                    continue
                 context = nullcontext()
                 if arch in EXPECT_FORWARD_FAIL and EXPECT_FORWARD_FAIL[arch] is None:
                     context = pytest.raises(Exception)

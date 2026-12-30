@@ -1,18 +1,26 @@
 from __future__ import annotations
 
 import tempfile
+from unittest.mock import patch
 
 import pytest
 import torch
 from datasets import Dataset
+from PIL import Image
 
+import sentence_transformers.multi_vector_encoder.losses.multiple_negatives_ranking as mnrl_module
 from sentence_transformers import (
     MultiVectorEncoder,
     MultiVectorEncoderTrainer,
     MultiVectorEncoderTrainingArguments,
 )
-from sentence_transformers.multi_vector_encoder import losses as mve_losses
 from sentence_transformers.multi_vector_encoder.data_collator import MultiVectorEncoderDataCollator
+from sentence_transformers.multi_vector_encoder.losses import (
+    CachedMultiVectorMultipleNegativesRankingLoss,
+    MultiVectorDistillKLDivLoss,
+    MultiVectorMarginMSELoss,
+    MultiVectorMultipleNegativesRankingLoss,
+)
 from sentence_transformers.util import is_training_available
 
 if not is_training_available():
@@ -20,14 +28,6 @@ if not is_training_available():
         reason='Sentence Transformers was not installed with the `["train"]` extra.',
         allow_module_level=True,
     )
-
-
-TEST_MODEL = "sentence-transformers-testing/stsb-bert-tiny-safetensors"
-
-
-@pytest.fixture
-def model() -> MultiVectorEncoder:
-    return MultiVectorEncoder(TEST_MODEL)
 
 
 @pytest.fixture
@@ -83,29 +83,45 @@ def _train(model: MultiVectorEncoder, dataset: Dataset, loss: torch.nn.Module) -
         trainer.train()
 
 
-def test_default_loss_is_mnr(model: MultiVectorEncoder, triplet_dataset: Dataset) -> None:
+def test_default_loss_is_mnr(mve_bert_tiny_model: MultiVectorEncoder, triplet_dataset: Dataset) -> None:
+    model = mve_bert_tiny_model
     with tempfile.TemporaryDirectory() as tmpdir:
         args = MultiVectorEncoderTrainingArguments(output_dir=tmpdir, report_to=[], save_strategy="no")
         trainer = MultiVectorEncoderTrainer(model=model, args=args, train_dataset=triplet_dataset)
-        assert isinstance(trainer.loss, mve_losses.MultiVectorMultipleNegativesRankingLoss)
+        assert isinstance(trainer.loss, MultiVectorMultipleNegativesRankingLoss)
 
 
-def test_train_with_mnr(model: MultiVectorEncoder, triplet_dataset: Dataset) -> None:
-    loss = mve_losses.MultiVectorMultipleNegativesRankingLoss(model)
+def test_train_with_mnr(mve_bert_tiny_model: MultiVectorEncoder, triplet_dataset: Dataset) -> None:
+    model = mve_bert_tiny_model
+    loss = MultiVectorMultipleNegativesRankingLoss(model)
     _train(model, triplet_dataset, loss)
 
 
-def test_train_with_cached_mnr(model: MultiVectorEncoder, triplet_dataset: Dataset) -> None:
-    loss = mve_losses.CachedMultiVectorMultipleNegativesRankingLoss(model, mini_batch_size=2)
+def test_train_with_image_pairs() -> None:
+    model = MultiVectorEncoder("huggingface-mic/vit-mic")
+    images = [Image.new("RGB", (30, 30), color) for color in ("black", "white", "red", "blue")]
+    dataset = Dataset.from_dict({"query": images[:2], "positive": images[2:]})
+    with patch.object(mnrl_module, "all_gather_padded", wraps=mnrl_module.all_gather_padded) as gather:
+        _train(model, dataset, MultiVectorMultipleNegativesRankingLoss(model, gather_across_devices=True))
+    _, mask = gather.call_args.args
+    assert mask.is_contiguous()
+    assert mask.all()
+
+
+def test_train_with_cached_mnr(mve_bert_tiny_model: MultiVectorEncoder, triplet_dataset: Dataset) -> None:
+    model = mve_bert_tiny_model
+    loss = CachedMultiVectorMultipleNegativesRankingLoss(model, mini_batch_size=2)
     _train(model, triplet_dataset, loss)
 
 
-def test_train_with_distill_kl(model: MultiVectorEncoder, kd_dataset: Dataset) -> None:
-    loss = mve_losses.MultiVectorDistillKLDivLoss(model)
+def test_train_with_distill_kl(mve_bert_tiny_model: MultiVectorEncoder, kd_dataset: Dataset) -> None:
+    model = mve_bert_tiny_model
+    loss = MultiVectorDistillKLDivLoss(model)
     _train(model, kd_dataset, loss)
 
 
-def test_train_with_margin_mse(model: MultiVectorEncoder) -> None:
+def test_train_with_margin_mse(mve_bert_tiny_model: MultiVectorEncoder) -> None:
+    model = mve_bert_tiny_model
     dataset = Dataset.from_dict(
         {
             "query": ["What is AI?", "Capital of France?"],
@@ -114,17 +130,56 @@ def test_train_with_margin_mse(model: MultiVectorEncoder) -> None:
             "label": [2.5, 3.0],
         }
     )
-    loss = mve_losses.MultiVectorMarginMSELoss(model)
+    loss = MultiVectorMarginMSELoss(model)
     _train(model, dataset, loss)
 
 
-def test_collator_pads_to_batch_longest_not_model_max_length(model: MultiVectorEncoder) -> None:
+class _WrappedModel(torch.nn.Module):
+    """Minimal DDP-like wrapper that forwards calls without exposing BaseModel attributes."""
+
+    def __init__(self, module: torch.nn.Module) -> None:
+        super().__init__()
+        self.module = module
+
+    def forward(self, *args, **kwargs):
+        return self.module(*args, **kwargs)
+
+
+@pytest.mark.parametrize(
+    "loss_class, dataset_fixture",
+    [
+        (MultiVectorMultipleNegativesRankingLoss, "triplet_dataset"),
+        (MultiVectorDistillKLDivLoss, "kd_dataset"),
+    ],
+)
+def test_losses_with_wrapped_model(mve_bert_tiny_model, tmp_path, request, loss_class, dataset_fixture) -> None:
+    model = mve_bert_tiny_model.to("cpu")
+    dataset = request.getfixturevalue(dataset_fixture)
+    trainer = MultiVectorEncoderTrainer(
+        model=model,
+        args=MultiVectorEncoderTrainingArguments(output_dir=str(tmp_path), use_cpu=True, report_to=[]),
+        loss=loss_class(model),
+    )
+    trainer.model_wrapped = _WrappedModel(model)
+    value = trainer.compute_loss(trainer.model_wrapped, trainer.data_collator(list(dataset)))
+    value.backward()
+
+    assert trainer.loss.model is trainer.model_wrapped
+    assert torch.isfinite(value)
+    assert any(param.grad is not None and param.grad.abs().sum() > 0 for param in model.parameters())
+
+
+def test_collator_pads_to_batch_longest_not_model_max_length(mve_bert_tiny_model: MultiVectorEncoder) -> None:
     """A fresh MVE has ``document_length=None``. Before the fix the collator forced
     ``padding="max_length"`` which silently padded every batch to ``tokenizer.model_max_length``
     (e.g. 512). The collator now defers to the tokenizer default (``longest``) so a batch of short
     sequences stays short, and ``stack_padded_token_embeddings`` handles cross-column ragged T
     inside the losses.
     """
+    model = mve_bert_tiny_model
+    model[0].query_length = None
+    model[0].document_length = None
+    model[0].query_expansion = None
     collator = MultiVectorEncoderDataCollator(preprocess_fn=model.preprocess)
     features = [
         {"query": "short q", "positive": "short positive", "negative": "n"},
@@ -145,11 +200,15 @@ def test_collator_pads_to_batch_longest_not_model_max_length(model: MultiVectorE
         )
 
 
-def test_collator_within_column_rectangular_across_ragged_columns(model: MultiVectorEncoder) -> None:
+def test_collator_within_column_rectangular_across_ragged_columns(mve_bert_tiny_model: MultiVectorEncoder) -> None:
     """Within each column every row shares ``T`` (the loss reshapes per-column on ``dim=0``), but
     columns are independently padded to their own batch-longest. Cross-column ragged ``T`` is
     expected and handled downstream by ``stack_padded_token_embeddings``.
     """
+    model = mve_bert_tiny_model
+    model[0].query_length = None
+    model[0].document_length = None
+    model[0].query_expansion = None
     collator = MultiVectorEncoderDataCollator(preprocess_fn=model.preprocess)
     features = [
         {"query": "q", "positive": "this positive is appreciably longer than the query", "negative": "n"},
@@ -172,12 +231,13 @@ def test_collator_within_column_rectangular_across_ragged_columns(model: MultiVe
     assert positive_T > negative_T
 
 
-def test_collator_assigns_task_by_position_regardless_of_name(model: MultiVectorEncoder) -> None:
+def test_collator_assigns_task_by_position_regardless_of_name(mve_bert_tiny_model: MultiVectorEncoder) -> None:
     """The collator assigns ``task`` by column POSITION (column 0 = query, the rest = document) to
     match the losses, which score positionally. Column names are not consulted, so a dataset whose
     first column is named "answer" still gets ``task="query"``, matching the loss. ``router_mapping``
     is the explicit override path.
     """
+    model = mve_bert_tiny_model
     seen_tasks: list[str | None] = []
     original_preprocess = model.preprocess
 
@@ -195,8 +255,9 @@ def test_collator_assigns_task_by_position_regardless_of_name(model: MultiVector
     assert seen_tasks == ["query", "document", "document"], f"positional task assignment broken: {seen_tasks}"
 
 
-def test_collator_router_mapping_overrides_positional_default(model: MultiVectorEncoder) -> None:
+def test_collator_router_mapping_overrides_positional_default(mve_bert_tiny_model: MultiVectorEncoder) -> None:
     """``router_mapping`` overrides the positional default per column."""
+    model = mve_bert_tiny_model
     seen_tasks: list[str | None] = []
     original_preprocess = model.preprocess
 
@@ -214,10 +275,11 @@ def test_collator_router_mapping_overrides_positional_default(model: MultiVector
     assert seen_tasks == ["document", "query"], f"router_mapping override broken: {seen_tasks}"
 
 
-def test_collator_stamps_resolved_task_into_batch(model: MultiVectorEncoder) -> None:
+def test_collator_stamps_resolved_task_into_batch(mve_bert_tiny_model: MultiVectorEncoder) -> None:
     """The collator stamps the task each column was tokenized with as ``{column}_task`` so the
     losses re-run the model under the same task (instead of re-deriving it positionally), also when
     ``router_mapping`` overrides the positional default."""
+    model = mve_bert_tiny_model
     collator = MultiVectorEncoderDataCollator(
         preprocess_fn=model.preprocess,
         router_mapping={"answer": "document", "question": "query"},

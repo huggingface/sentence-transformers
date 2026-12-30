@@ -1,3 +1,9 @@
+# /// script
+# requires-python = ">=3.10"
+# dependencies = [
+#     "sentence-transformers[train]>=6.3.0",
+# ]
+# ///
 import logging
 from datetime import datetime
 
@@ -52,9 +58,7 @@ word_embedding_model = Transformer(model_name, max_seq_length=max_seq_length)
 # Apply mean pooling
 pooling_model = Pooling(
     word_embedding_model.get_embedding_dimension(),
-    pooling_mode_mean_tokens=True,
-    pooling_mode_cls_token=False,
-    pooling_mode_max_tokens=False,
+    pooling_mode="mean",
 )
 model = SentenceTransformer(modules=[word_embedding_model, pooling_model])
 
@@ -74,13 +78,13 @@ args = SentenceTransformerTrainingArguments(
     output_dir=output_path,
     num_train_epochs=num_epochs,
     per_device_train_batch_size=batch_size,
-    warmup_ratio=0.1,
+    warmup_steps=0.1,
     eval_strategy="steps",
     eval_steps=0.1,
     logging_steps=0.01,
     learning_rate=5e-5,
     save_strategy="no",
-    fp16=True,  # If your GPU does not have FP16 cores, set fp16=False
+    bf16=True,  # Replace with fp16=True if your GPU lacks BF16 support
 )
 
 # Train the model
@@ -103,7 +107,7 @@ latest_output_path = output_path + "-latest"
 model.save_pretrained(latest_output_path)
 
 # (Optional) save the model to the Hugging Face Hub!
-# It is recommended to run `hf auth login` to log into your Hugging Face account first
+# Uploading requires a token with write access, provided via `hf auth login` or `HF_TOKEN`.
 model_name = model_name if "/" not in model_name else model_name.split("/")[-1]
 try:
     model.push_to_hub(f"{model_name}-askubuntu-simcse")

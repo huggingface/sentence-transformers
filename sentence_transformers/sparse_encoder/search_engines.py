@@ -3,10 +3,13 @@ from __future__ import annotations
 import logging
 import time
 from typing import TYPE_CHECKING, Any
+from uuid import uuid4
 
 import numpy as np
 import torch
 from tqdm import tqdm
+
+from sentence_transformers.util.tensor import _tensor_to_numpy
 
 logger = logging.getLogger(__name__)
 
@@ -29,12 +32,25 @@ if TYPE_CHECKING:
         pass
 
 
+def _sparse_coo_batch(embeddings: torch.Tensor, name: str) -> torch.Tensor:
+    if embeddings.layout != torch.sparse_coo:
+        raise ValueError(f"{name} embeddings must be a sparse COO tensor")
+    if embeddings.ndim == 1:
+        # Encoding an empty list yields a tensor of shape (0,).
+        return embeddings.unsqueeze(0) if embeddings.numel() else embeddings
+    if embeddings.ndim != 2:
+        raise ValueError(f"{name} embeddings must be a 1D or 2D sparse tensor, got {embeddings.ndim}D")
+    return embeddings
+
+
 def semantic_search_qdrant(
     query_embeddings: torch.Tensor,
     corpus_embeddings: torch.Tensor | None = None,
     corpus_index: tuple[QdrantClient, str] | None = None,
     top_k: int = 10,
     output_index: bool = False,
+    *,
+    query_batch_size: int = 32,
     **kwargs: Any,
 ) -> (
     tuple[list[list[dict[str, int | float]]], float]
@@ -51,6 +67,8 @@ def semantic_search_qdrant(
             If provided, uses this existing index for search
         top_k: Number of top results to retrieve
         output_index: Whether to return the Qdrant client and collection name
+        query_batch_size: Maximum number of queries per Qdrant request. Defaults to 32.
+        **kwargs: Additional keyword arguments passed to ``QdrantClient`` when creating a new client.
 
     Returns:
         A tuple containing:
@@ -64,25 +82,20 @@ def semantic_search_qdrant(
     except ImportError:
         raise ImportError("Please install the Qdrant client with `pip install qdrant-client` to use this function.")
 
-    # Validate input sparse tensors
-    if not query_embeddings.is_sparse or query_embeddings.layout != torch.sparse_coo:
-        raise ValueError("Query embeddings must be a sparse COO tensor")
+    if query_batch_size < 1:
+        raise ValueError("query_batch_size must be positive")
 
-    if query_embeddings.ndim == 1:
-        query_embeddings = query_embeddings.unsqueeze(0)
-    elif query_embeddings.ndim != 2:
-        raise ValueError(f"Query embeddings must be a 1D or 2D sparse tensor, got {query_embeddings.ndim}D")
-
+    query_embeddings = _sparse_coo_batch(query_embeddings, "Query")
     if corpus_index is None:
         if corpus_embeddings is None:
             raise ValueError("Either corpus_embeddings or corpus_index must be provided")
-
-        if not corpus_embeddings.is_sparse or corpus_embeddings.layout != torch.sparse_coo:
-            raise ValueError("Corpus embeddings must be a sparse COO tensor")
+        corpus_embeddings = _sparse_coo_batch(corpus_embeddings, "Corpus")
 
         # Create new Qdrant client and collection
-        client = QdrantClient(url="http://localhost:6333", **kwargs)
-        collection_name = f"sparse_collection_{int(time.time())}"
+        if {"url", "host", "location", "path"}.isdisjoint(kwargs):
+            kwargs["url"] = "http://localhost:6333"
+        client = QdrantClient(**kwargs)
+        collection_name = f"sparse_collection_{uuid4().hex}"
 
         client.create_collection(
             collection_name=f"{collection_name}",
@@ -92,7 +105,7 @@ def semantic_search_qdrant(
 
         corpus = corpus_embeddings.coalesce()
         indices_arr = corpus.indices().cpu().numpy()
-        values_arr = corpus.values().cpu().numpy()
+        values_arr = _tensor_to_numpy(corpus.values())
         num_vectors = corpus_embeddings.size(0)
         batch_size = 10000
         vectors_batch = []
@@ -118,6 +131,7 @@ def semantic_search_qdrant(
                     collection_name=collection_name,
                     vectors=vectors_batch,
                     ids=range(insert_idx, insert_idx + len(vectors_batch)),
+                    wait=True,
                 )
                 insert_idx += len(vectors_batch)
                 vectors_batch = []
@@ -131,27 +145,21 @@ def semantic_search_qdrant(
     all_results = []
     search_start_time = time.time()
 
-    # Process each query
     query_embeddings = query_embeddings.coalesce()
     query_indices = query_embeddings.indices().cpu().numpy()
-    query_values = query_embeddings.values().cpu().numpy()
-    for q_idx in range(query_embeddings.size(0)):
-        # Extract query vector
-        mask = query_indices[0] == q_idx
-        q_indices = query_indices[1][mask].tolist()
-        q_values = query_values[mask].tolist()
-
-        # Perform search
-        search_results = client.query_points(
-            collection_name=collection_name,
-            query=models.SparseVector(indices=q_indices, values=q_values),
-            limit=top_k,
-            using="text",
-        ).points
-
-        # Format results
-        formatted_results = [{"corpus_id": hit.id, "score": hit.score} for hit in search_results]
-        all_results.append(formatted_results)
+    query_values = _tensor_to_numpy(query_embeddings.values())
+    num_queries = query_embeddings.size(0)
+    offsets = np.searchsorted(query_indices[0], np.arange(num_queries + 1))
+    for start in range(0, num_queries, query_batch_size):
+        requests = []
+        for row in range(start, min(start + query_batch_size, num_queries)):
+            lo, hi = offsets[row : row + 2]
+            vector = models.SparseVector(indices=query_indices[1, lo:hi].tolist(), values=query_values[lo:hi].tolist())
+            requests.append(models.QueryRequest(query=models.NearestQuery(nearest=vector), using="text", limit=top_k))
+        responses = client.query_batch_points(collection_name=collection_name, requests=requests)
+        all_results.extend(
+            [{"corpus_id": hit.id, "score": hit.score} for hit in response.points] for response in responses
+        )
 
     search_time = time.time() - search_start_time
 
@@ -161,9 +169,19 @@ def semantic_search_qdrant(
         return all_results, search_time
 
 
+def _decoded_batch(embeddings: list, name: str) -> list[list[tuple[str, float]]]:
+    if isinstance(embeddings, list) and embeddings and isinstance(embeddings[0], tuple):
+        embeddings = [embeddings]
+    if not isinstance(embeddings, list) or not all(
+        isinstance(row, list) and all(isinstance(pair, tuple) and len(pair) == 2 for pair in row) for row in embeddings
+    ):
+        raise ValueError(f"{name} embeddings must be a list of (token, weight) pairs or a list of such lists")
+    return embeddings
+
+
 def semantic_search_elasticsearch(
-    query_embeddings_decoded: list[list[tuple[str, float]]],
-    corpus_embeddings_decoded: list[list[tuple[str, float]]] | None = None,
+    query_embeddings_decoded: list[tuple[str, float]] | list[list[tuple[str, float]]],
+    corpus_embeddings_decoded: list[tuple[str, float]] | list[list[tuple[str, float]]] | None = None,
     corpus_index: tuple[Elasticsearch, str] | None = None,
     top_k: int = 10,
     output_index: bool = False,
@@ -176,20 +194,21 @@ def semantic_search_elasticsearch(
     Performs semantic search using sparse embeddings with Elasticsearch.
 
     Args:
-        query_embeddings_decoded: List of query embeddings in format [[("token": value), ...], ...]
+        query_embeddings_decoded: A list of ``(token, weight)`` pairs for one query or a list of such lists.
             Example: To get this format from a SparseEncoder model::
 
                 model = SparseEncoder('my-sparse-model')
                 query_texts = ["your query text"]
                 query_embeddings = model.encode(query_texts)
                 query_embeddings_decoded = model.decode(query_embeddings)
-        corpus_embeddings_decoded: List of corpus embeddings in format [[("token": value), ...], ...]
+        corpus_embeddings_decoded: Decoded corpus embeddings, with one list of ``(token, weight)`` pairs per document.
             Only used if corpus_index is None
             Can be obtained using the same decode method as query embeddings
         corpus_index: Tuple of (Elasticsearch, collection_name)
             If provided, uses this existing index for search
         top_k: Number of top results to retrieve
         output_index: Whether to return the Elasticsearch client and collection name
+        **kwargs: Additional keyword arguments passed to ``Elasticsearch`` when creating a new client.
 
     Returns:
         A tuple containing:
@@ -204,28 +223,16 @@ def semantic_search_elasticsearch(
             "Please install the Elasticsearch client with `pip install elasticsearch` to use this function."
         )
 
-    # Validate input sparse tensors
-    if not isinstance(query_embeddings_decoded, list) or not all(
-        isinstance(item, list) and all(isinstance(t, tuple) and len(t) == 2 for t in item)
-        for item in query_embeddings_decoded
-    ):
-        raise ValueError("Query embeddings must be a list of lists in the format [[('token', value), ...], ...]")
-
+    query_embeddings_decoded = _decoded_batch(query_embeddings_decoded, "Query")
     if corpus_index is None:
         if corpus_embeddings_decoded is None:
             raise ValueError("Either corpus_embeddings_decoded or corpus_index must be provided")
+        corpus_embeddings_decoded = _decoded_batch(corpus_embeddings_decoded, "Corpus")
 
-        if not isinstance(corpus_embeddings_decoded, list) or not all(
-            isinstance(item, list) and all(isinstance(t, tuple) and len(t) == 2 for t in item)
-            for item in corpus_embeddings_decoded
-        ):
-            raise ValueError("Corpus embeddings must be a list of lists in the format [[('token', value), ...], ...]")
-
-        es = Elasticsearch("http://localhost:9200", **kwargs)
-        index_name = f"sparse_index_{int(time.time())}"
-
-        if es.indices.exists(index=index_name):
-            es.indices.delete(index=index_name)
+        if kwargs.get("cloud_id") is None:
+            kwargs.setdefault("hosts", "http://localhost:9200")
+        es = Elasticsearch(**kwargs)
+        index_name = f"sparse_index_{uuid4().hex}"
 
         es.indices.create(
             index=index_name,
@@ -301,8 +308,8 @@ def semantic_search_elasticsearch(
 
 
 def semantic_search_seismic(
-    query_embeddings_decoded: list[list[tuple[str, float]]],
-    corpus_embeddings_decoded: list[list[tuple[str, float]]] | None = None,
+    query_embeddings_decoded: list[tuple[str, float]] | list[list[tuple[str, float]]],
+    corpus_embeddings_decoded: list[tuple[str, float]] | list[list[tuple[str, float]]] | None = None,
     corpus_index: SeismicIndex | None = None,
     top_k: int = 10,
     output_index: bool = False,
@@ -313,14 +320,14 @@ def semantic_search_seismic(
     Performs semantic search using sparse embeddings with Seismic.
 
     Args:
-        query_embeddings_decoded: List of query embeddings in format [[("token": value), ...], ...]
+        query_embeddings_decoded: A list of ``(token, weight)`` pairs for one query or a list of such lists.
             Example: To get this format from a SparseEncoder model::
 
                 model = SparseEncoder('my-sparse-model')
                 query_texts = ["your query text"]
                 query_embeddings = model.encode(query_texts)
                 query_embeddings_decoded = model.decode(query_embeddings)
-        corpus_embeddings_decoded: List of corpus embeddings in format [[("token": value), ...], ...]
+        corpus_embeddings_decoded: Decoded corpus embeddings, with one list of ``(token, weight)`` pairs per document.
             Only used if corpus_index is None
             Can be obtained using the same decode method as query embeddings
         corpus_index: An existing SeismicIndex
@@ -351,22 +358,11 @@ def semantic_search_seismic(
 
     string_type = get_seismic_string()
 
-    # Validate input sparse tensors
-    if not isinstance(query_embeddings_decoded, list) or not all(
-        isinstance(item, list) and all(isinstance(t, tuple) and len(t) == 2 for t in item)
-        for item in query_embeddings_decoded
-    ):
-        raise ValueError("Query embeddings must be a list of lists in the format [[('token', value), ...], ...]")
-
+    query_embeddings_decoded = _decoded_batch(query_embeddings_decoded, "Query")
     if corpus_index is None:
         if corpus_embeddings_decoded is None:
             raise ValueError("Either corpus_embeddings_decoded or corpus_index must be provided")
-
-        if not isinstance(corpus_embeddings_decoded, list) or not all(
-            isinstance(item, list) and all(isinstance(t, tuple) and len(t) == 2 for t in item)
-            for item in corpus_embeddings_decoded
-        ):
-            raise ValueError("Corpus embeddings must be a list of lists in the format [[('token', value), ...], ...]")
+        corpus_embeddings_decoded = _decoded_batch(corpus_embeddings_decoded, "Corpus")
 
         # Create new Seismic dataset
         dataset = SeismicDataset()
@@ -429,8 +425,8 @@ def semantic_search_seismic(
 
 
 def semantic_search_opensearch(
-    query_embeddings_decoded: list[list[tuple[str, float]]],
-    corpus_embeddings_decoded: list[list[tuple[str, float]]] | None = None,
+    query_embeddings_decoded: list[tuple[str, float]] | list[list[tuple[str, float]]],
+    corpus_embeddings_decoded: list[tuple[str, float]] | list[list[tuple[str, float]]] | None = None,
     corpus_index: tuple[OpenSearch, str] | None = None,
     top_k: int = 10,
     output_index: bool = False,
@@ -443,21 +439,21 @@ def semantic_search_opensearch(
     Performs semantic search using sparse embeddings with OpenSearch.
 
     Args:
-        query_embeddings_decoded: List of query embeddings in format [[("token": value), ...], ...]
+        query_embeddings_decoded: A list of ``(token, weight)`` pairs for one query or a list of such lists.
             Example: To get this format from a SparseEncoder model::
 
                 model = SparseEncoder('my-sparse-model')
                 query_texts = ["your query text"]
                 query_embeddings = model.encode(query_texts)
                 query_embeddings_decoded = model.decode(query_embeddings)
-        corpus_embeddings_decoded: List of corpus embeddings in format [[("token": value), ...], ...]
+        corpus_embeddings_decoded: Decoded corpus embeddings, with one list of ``(token, weight)`` pairs per document.
             Only used if corpus_index is None
             Can be obtained using the same decode method as query embeddings
         corpus_index: Tuple of (OpenSearch, collection_name)
             If provided, uses this existing index for search
         top_k: Number of top results to retrieve
         output_index: Whether to return the OpenSearch client and collection name
-        vocab: The dict to transform tokens into token ids
+        **kwargs: Additional keyword arguments passed to ``OpenSearch`` when creating a new client.
 
     Returns:
         A tuple containing:
@@ -472,28 +468,15 @@ def semantic_search_opensearch(
             "Please install the OpenSearch client with `pip install opensearch-py` to use this function."
         )
 
-    # Validate input sparse tensors
-    if not isinstance(query_embeddings_decoded, list) or not all(
-        isinstance(item, list) and all(isinstance(t, tuple) and len(t) == 2 for t in item)
-        for item in query_embeddings_decoded
-    ):
-        raise ValueError("Query embeddings must be a list of lists in the format [[('token', value), ...], ...]")
-
+    query_embeddings_decoded = _decoded_batch(query_embeddings_decoded, "Query")
     if corpus_index is None:
         if corpus_embeddings_decoded is None:
             raise ValueError("Either corpus_embeddings_decoded or corpus_index must be provided")
+        corpus_embeddings_decoded = _decoded_batch(corpus_embeddings_decoded, "Corpus")
 
-        if not isinstance(corpus_embeddings_decoded, list) or not all(
-            isinstance(item, list) and all(isinstance(t, tuple) and len(t) == 2 for t in item)
-            for item in corpus_embeddings_decoded
-        ):
-            raise ValueError("Corpus embeddings must be a list of lists in the format [[('token', value), ...], ...]")
-
-        os_client = OpenSearch("http://localhost:9200", **kwargs)
-        index_name = f"sparse_index_{int(time.time())}"
-
-        if os_client.indices.exists(index=index_name):
-            os_client.indices.delete(index=index_name)
+        kwargs.setdefault("hosts", "http://localhost:9200")
+        os_client = OpenSearch(**kwargs)
+        index_name = f"sparse_index_{uuid4().hex}"
 
         os_client.indices.create(
             index=index_name,

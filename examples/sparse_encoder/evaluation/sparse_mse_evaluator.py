@@ -1,3 +1,9 @@
+# /// script
+# requires-python = ">=3.10"
+# dependencies = [
+#     "sentence-transformers[train]>=6.3.0",
+# ]
+# ///
 import logging
 
 from datasets import load_dataset
@@ -14,9 +20,8 @@ teacher_model = SparseEncoder("naver/splade-cocondenser-ensembledistil")
 
 # Load any dataset with some texts
 dataset = load_dataset("sentence-transformers/stsb", split="validation")
-sentences = dataset["sentence1"] + dataset["sentence2"]
+sentences = dataset["sentence1"][:] + dataset["sentence2"][:]
 
-# Given queries, a corpus and a mapping with relevant documents, the SparseMSEEvaluator computes different MSE metrics.
 mse_evaluator = SparseMSEEvaluator(
     source_sentences=sentences,
     target_sentences=sentences,

@@ -1,11 +1,12 @@
 from __future__ import annotations
 
+import operator
 from typing import Any, overload
 
 import numpy as np
 import torch
 from scipy.sparse import coo_matrix
-from torch import Tensor, device
+from torch import Tensor
 
 
 def _wrap_numpy(a: np.ndarray) -> Tensor:
@@ -38,9 +39,11 @@ def _convert_to_tensor(a: list | np.ndarray | Tensor) -> Tensor:
     """
     if isinstance(a, list):
         # Check if list contains sparse tensors
-        if all(isinstance(x, Tensor) and x.is_sparse for x in a):
+        if a and all(isinstance(x, Tensor) and x.is_sparse for x in a):
             # Stack sparse tensors while preserving sparsity
             return torch.stack([x.coalesce().to(dtype=torch.float32) for x in a])
+        elif a and all(isinstance(x, Tensor) for x in a):
+            return torch.stack(a)
         elif a and all(isinstance(x, np.ndarray) for x in a):
             # torch.tensor reads a list of arrays one element at a time, two orders of magnitude
             # slower than viewing each and stacking once. Ragged lists fail either way.
@@ -108,33 +111,57 @@ def _convert_to_batch_tensor(a: list | np.ndarray | Tensor) -> Tensor:
     return a
 
 
+def _tensor_to_numpy(tensor: Tensor) -> np.ndarray:
+    """Convert a tensor to NumPy, upcasting bfloat16 to the supported float32 dtype."""
+    if tensor.dtype == torch.bfloat16:
+        tensor = tensor.float()
+    return tensor.cpu().numpy()
+
+
 def normalize_embeddings(embeddings: Tensor) -> Tensor:
     """
     Normalizes the embeddings matrix, so that each sentence embedding has unit length.
 
     Args:
-        embeddings (Tensor): The input embeddings matrix.
+        embeddings (Tensor): A dense or sparse embedding vector or embeddings matrix.
 
     Returns:
-        Tensor: The normalized embeddings matrix.
+        Tensor: The normalized embeddings, with the same shape as the input.
     """
+    # The default eps of 1e-12 rounds to zero in float16.
+    eps = 2**-24 if embeddings.dtype == torch.float16 else 1e-12
     if not embeddings.is_sparse:
-        return torch.nn.functional.normalize(embeddings, p=2, dim=1)
+        return torch.nn.functional.normalize(embeddings, p=2, dim=-1, eps=eps)
 
     embeddings = embeddings.coalesce()
     indices, values = embeddings.indices(), embeddings.values()
 
-    # Compute row norms efficiently
-    row_norms = torch.zeros(embeddings.size(0), device=embeddings.device)
-    row_norms.index_add_(0, indices[0], values**2)
-    row_norms = torch.sqrt(row_norms).index_select(0, indices[0])
+    if embeddings.dim() == 1:
+        normalized_values = torch.nn.functional.normalize(values, p=2, dim=0, eps=eps)
+        return torch.sparse_coo_tensor(indices, normalized_values, embeddings.size(), is_coalesced=True)
 
-    # Normalize values where norm > 0
-    mask = row_norms > 0
-    normalized_values = values.clone()
-    normalized_values[mask] /= row_norms[mask]
+    if values.dtype in (torch.float16, torch.bfloat16):
+        values = values.float()
 
-    return torch.sparse_coo_tensor(indices, normalized_values, embeddings.size())
+    rows = indices[0]
+    row_norms_sq = values.new_zeros(embeddings.size(0))
+    row_norms_sq.index_add_(0, rows, values.square())
+    # Use 1 for all-zero rows to avoid the infinite gradient of sqrt at zero.
+    row_norms = torch.where(row_norms_sq > 0, row_norms_sq, 1.0).sqrt()
+    normalized_values = values / row_norms.index_select(0, rows)
+
+    return torch.sparse_coo_tensor(
+        indices, normalized_values.to(embeddings.dtype), embeddings.size(), is_coalesced=True
+    )
+
+
+def _validate_truncate_dim(truncate_dim: int | None) -> int | None:
+    if truncate_dim is None:
+        return None
+    truncate_dim = operator.index(truncate_dim)
+    if truncate_dim <= 0:
+        raise ValueError(f"truncate_dim must be a positive integer or None, got {truncate_dim}.")
+    return truncate_dim
 
 
 @overload
@@ -151,7 +178,8 @@ def truncate_embeddings(embeddings: np.ndarray | torch.Tensor, truncate_dim: int
 
     Args:
         embeddings (Union[np.ndarray, torch.Tensor]): Embeddings to truncate.
-        truncate_dim (Optional[int]): The dimension to truncate sentence embeddings to. `None` does no truncation.
+        truncate_dim (Optional[int]): Maximum number of embedding dimensions to keep. Must be positive.
+            `None` keeps all dimensions.
 
     Example:
         >>> from sentence_transformers import SentenceTransformer
@@ -174,6 +202,7 @@ def truncate_embeddings(embeddings: np.ndarray | torch.Tensor, truncate_dim: int
     Returns:
         Union[np.ndarray, torch.Tensor]: Truncated embeddings.
     """
+    truncate_dim = _validate_truncate_dim(truncate_dim)
     return embeddings[..., :truncate_dim]
 
 
@@ -214,8 +243,7 @@ def select_max_active_dims(
     if max_active_dims <= 0:
         raise ValueError(f"max_active_dims must be a positive integer, got {max_active_dims}.")
 
-    if isinstance(embeddings, np.ndarray):
-        embeddings = torch.tensor(embeddings)
+    embeddings = _convert_to_tensor(embeddings)
 
     embedding_dim = embeddings.shape[-1]
 
@@ -262,6 +290,21 @@ def repad_flattened_features(features: dict[str, Any]) -> dict[str, Any]:
     return features
 
 
+def _unpad_token_embeddings(features: dict[str, Any]) -> list[Tensor]:
+    embeddings = features["token_embeddings"]
+    mask = features.get("attention_mask")
+    if mask is not None:
+        keep = mask.bool()
+        tokens = embeddings[keep]
+        if len(embeddings) == 1:
+            return [tokens]
+        lengths = keep.sum(dim=1).tolist()
+        return list(torch.split_with_sizes_copy(tokens, lengths))
+    if "cu_seq_lens_q" in features:
+        return list(embeddings.squeeze(0).split(features["cu_seq_lens_q"].diff().tolist()))
+    return list(embeddings.unbind())
+
+
 def stack_padded_token_embeddings(embeddings: list[Tensor], masks: list[Tensor]) -> tuple[Tensor, Tensor]:
     """Stack a list of ``(B, T_i, D)`` token embeddings and their ``(B, T_i)`` masks along
     ``dim=1``, padding each column up to the batch-wide max token count.
@@ -301,28 +344,26 @@ def cat_padded_token_embeddings(embeddings: list[Tensor], masks: list[Tensor]) -
     return torch.cat(embeddings, dim=0), torch.cat(masks, dim=0)
 
 
-def batch_to_device(batch: dict[str, Any], target_device: device) -> dict[str, Any]:
+def batch_to_device(batch: dict[str, Any], target_device: str | torch.device) -> dict[str, Any]:
     """
-    Send a PyTorch batch (i.e., a dictionary of string keys to Tensors) to a device (e.g. "cpu", "cuda", "mps").
+    Move the tensors in a batch to a device, including tensors nested in lists, tuples, and dictionaries.
 
     Args:
-        batch (Dict[str, Tensor]): The batch to send to the device.
-        target_device (torch.device): The target device (e.g. "cpu", "cuda", "mps").
+        batch: The batch to update in place.
+        target_device: The target device (e.g. "cpu", "cuda", "mps").
 
     Returns:
-        Dict[str, Tensor]: The batch with tensors sent to the target device.
+        The same batch with its tensors on the target device.
     """
-    for key in batch:
-        if isinstance(batch[key], Tensor):
-            batch[key] = batch[key].to(target_device)
+    for key, value in batch.items():
+        batch[key] = _move_tensors_to_device(value, target_device)
     return batch
 
 
-def _move_tensors_to_device(value: Any, target_device: str | device) -> Any:
+def _move_tensors_to_device(value: Any, target_device: str | torch.device) -> Any:
     """Move nested tensors to a device, preserving lists, tuples, dictionaries, and non-tensor values."""
-    target_device = device(target_device)
     if isinstance(value, Tensor):
-        if target_device.type == "cpu":
+        if torch.device(target_device).type == "cpu":
             return value.cpu() if value.device.type != "cpu" else value
         return value.to(target_device)
     if isinstance(value, dict):
@@ -363,10 +404,11 @@ def to_scipy_coo(x: Tensor) -> coo_matrix:
 
     Returns:
         scipy.sparse.coo_matrix: A SciPy COO matrix with the same shape, indices and values as the input tensor.
+        Floating-point values with fewer than 32 bits are promoted to float32.
     """
     x = x.coalesce()
     indices = x.indices().cpu().numpy()
-    values = x.values().cpu().numpy()
+    values = _convert_to_float_tensor(x.values().cpu()).numpy()
     return coo_matrix((values, (indices[0], indices[1])), shape=x.shape)
 
 

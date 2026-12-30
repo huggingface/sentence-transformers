@@ -1,3 +1,9 @@
+# /// script
+# requires-python = ">=3.10"
+# dependencies = [
+#     "sentence-transformers[train]>=6.3.0",
+# ]
+# ///
 """
 This script contains an example how to extend an existent sentence embedding model to new languages.
 
@@ -138,7 +144,7 @@ column_names = list(train_dataset_dict.values())[0].column_names
 train_dataset_dict = train_dataset_dict.map(
     prepare_dataset, batched=True, batch_size=30000, remove_columns=column_names
 )
-logging.info("Prepared datasets for training:", train_dataset_dict)
+logging.info("Prepared datasets for training: %s", train_dataset_dict)
 
 # 3. Define our training loss
 # MSELoss (https://sbert.net/docs/package_reference/sentence_transformer/losses.html#mseloss) needs one text columns and one
@@ -198,15 +204,13 @@ eval_dataset_dict = eval_dataset_dict.map(prepare_dataset, batched=True, batch_s
 
 # 5. Define the training arguments
 args = SentenceTransformerTrainingArguments(
-    # Required parameter:
     output_dir=output_dir,
     # Optional training parameters:
     num_train_epochs=num_train_epochs,
     per_device_train_batch_size=train_batch_size,
     per_device_eval_batch_size=train_batch_size,
     warmup_steps=0.1,
-    fp16=True,  # Set to False if you get an error that your GPU can't run on FP16
-    bf16=False,  # Set to True if you have a GPU that supports BF16
+    bf16=True,  # Replace with fp16=True if your GPU lacks BF16 support
     learning_rate=2e-5,
     # Optional tracking/debugging parameters:
     eval_strategy="steps",
@@ -234,7 +238,7 @@ final_output_dir = f"{output_dir}/final"
 student_model.save(final_output_dir)
 
 # 8. (Optional) save the model to the Hugging Face Hub!
-# It is recommended to run `hf auth login` to log into your Hugging Face account first
+# Uploading requires a token with write access, provided via `hf auth login` or `HF_TOKEN`.
 model_name = student_model_name if "/" not in student_model_name else student_model_name.split("/")[-1]
 try:
     student_model.push_to_hub(f"{model_name}-multilingual-{'-'.join(source_languages)}-{'-'.join(target_languages)}")

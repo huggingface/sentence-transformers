@@ -1,6 +1,6 @@
 """
 This script tests the approach on the BUCC 2018 shared task on finding parallel sentences:
-https://comparable.limsi.fr/bucc2018/bucc2018-task.html
+https://comparable.lisn.upsaclay.fr/bucc2018/bucc2018-task.html
 
 You can download the necessary files from there.
 
