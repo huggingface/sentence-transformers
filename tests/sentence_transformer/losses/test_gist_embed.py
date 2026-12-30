@@ -18,7 +18,6 @@ def _make_loss(margin: float) -> GISTEmbedLoss:
     obj = GISTEmbedLoss.__new__(GISTEmbedLoss)
     torch.nn.Module.__init__(obj)
     obj.temperature = 0.01
-    obj.similarity_fct = torch.nn.CosineSimilarity(dim=-1)
     obj.margin_strategy = "absolute"
     obj.margin = margin
     obj.contrast_anchors = True
@@ -137,7 +136,6 @@ def _make_relative_loss(margin: float) -> GISTEmbedLoss:
     obj = GISTEmbedLoss.__new__(GISTEmbedLoss)
     torch.nn.Module.__init__(obj)
     obj.temperature = 0.01
-    obj.similarity_fct = torch.nn.CosineSimilarity(dim=-1)
     obj.margin_strategy = "relative"
     obj.margin = margin
     obj.contrast_anchors = False
@@ -201,3 +199,41 @@ def test_self_pairs_are_excluded_when_guide_scores_tie(loss_class, stsb_bert_tin
     loss.backward()
 
     assert loss.item() == 0.0
+
+
+@pytest.mark.parametrize("loss_class", [GISTEmbedLoss, CachedGISTEmbedLoss])
+def test_sim_matrix_does_not_expand_embeddings_per_pair(loss_class, stsb_bert_tiny_model) -> None:
+    """Every (row, candidate) pair must share the embeddings: expanding them to (rows, candidates, dim)
+    makes the similarities take ``dim`` times the memory of the score matrix itself."""
+    loss_fn = loss_class(stsb_bert_tiny_model, guide=stsb_bert_tiny_model)
+    generator = torch.Generator().manual_seed(12)
+    rows = torch.randn(8, 32, generator=generator, requires_grad=True)
+    candidates = torch.randn(24, 32, generator=generator, requires_grad=True)
+
+    saved_sizes = []
+
+    def pack(tensor: torch.Tensor) -> torch.Tensor:
+        saved_sizes.append(tensor.numel())
+        return tensor
+
+    with torch.autograd.graph.saved_tensors_hooks(pack, lambda tensor: tensor):
+        scores = loss_fn.sim_matrix(rows, candidates)
+
+    assert max(saved_sizes) <= candidates.numel()
+    expected = torch.nn.functional.cosine_similarity(rows.unsqueeze(1), candidates.unsqueeze(0), dim=-1)
+    torch.testing.assert_close(scores, expected)
+
+
+@pytest.mark.parametrize("loss_class", [GISTEmbedLoss, CachedGISTEmbedLoss])
+def test_sim_matrix_keeps_float32_precision_under_autocast(loss_class, stsb_bert_tiny_model) -> None:
+    """The guide's thresholds and the 0.01 temperature need more precision than a bfloat16 matmul has."""
+    loss_fn = loss_class(stsb_bert_tiny_model, guide=stsb_bert_tiny_model)
+    generator = torch.Generator().manual_seed(12)
+    rows = torch.randn(8, 32, generator=generator)
+    candidates = torch.randn(24, 32, generator=generator)
+    expected = loss_fn.sim_matrix(rows, candidates)
+
+    with torch.autocast(device_type="cpu", dtype=torch.bfloat16):
+        scores = loss_fn.sim_matrix(rows, candidates)
+
+    torch.testing.assert_close(scores, expected)

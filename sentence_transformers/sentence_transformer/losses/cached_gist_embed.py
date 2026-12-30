@@ -19,7 +19,7 @@ from sentence_transformers.base.losses.gradcache import (
     has_static_embedding_input,
 )
 from sentence_transformers.sentence_transformer.model import SentenceTransformer
-from sentence_transformers.util import all_gather_with_grad, batch_to_device, get_rank
+from sentence_transformers.util import all_gather_with_grad, batch_to_device, cos_sim, get_rank
 
 
 class CachedGISTEmbedLoss(nn.Module):
@@ -147,7 +147,6 @@ class CachedGISTEmbedLoss(nn.Module):
         self.model = model
         self.guide = guide
         self.temperature = temperature
-        self.similarity_fct = nn.CosineSimilarity(dim=-1)
         if not hasattr(model, "tokenizer") or not hasattr(guide, "tokenizer"):
             raise ValueError("Both the training model and the guiding model must have a tokenizer attribute.")
         if not isinstance(model.tokenizer, PreTrainedTokenizerBase) or not isinstance(
@@ -180,7 +179,9 @@ class CachedGISTEmbedLoss(nn.Module):
                 parameter.requires_grad_(False)
 
     def sim_matrix(self, embed1: Tensor, embed2: Tensor) -> Tensor:
-        return self.similarity_fct(embed1.unsqueeze(1), embed2.unsqueeze(0))
+        # Autocast would run the matmul in half precision, which is too coarse for the guide's thresholds
+        with torch.autocast(device_type=embed1.device.type, enabled=False):
+            return cos_sim(embed1.float(), embed2.float())
 
     def embed_minibatch(
         self,
