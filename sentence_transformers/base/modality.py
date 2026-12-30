@@ -55,6 +55,8 @@ PAIR_ROLES = ("query", "document")
 # A baseline pair, then one probe per role varying only that role's content. Varied values differ from
 # their baseline in first character and in length, so even a render that truncates hard still moves.
 PAIR_ROLE_PROBES = (("alpha", "bravo"), ("charlie", "bravo"), ("alpha", "foxtrot"))
+# Two system prompts differing in first character and in length, for the same reason as above.
+SYSTEM_PROMPT_PROBES = ("alpha", "charlie")
 
 
 def _looks_like_url(text: str) -> bool:
@@ -300,6 +302,7 @@ class InputFormatter:
         self.processor = processor
         self.supported_modalities = supported_modalities
         self._pair_role_probe: tuple[tuple[Any, dict[str, Any]], str | None] | None = None
+        self._system_prompt_probe: tuple[tuple[Any, dict[str, Any], str], str | None] | None = None
         if message_format == "auto":
             self.message_format = self._infer_format(processor) if processor else "structured"
         else:
@@ -478,6 +481,49 @@ class InputFormatter:
                 failure = None
         logger.debug(f"Pair-role probe for the chat template: {failure or 'pair content survives'}")
         self._pair_role_probe = (copy.deepcopy(key), failure)
+        return failure
+
+    def system_prompt_failure(self, chat_template_kwargs: dict[str, Any] | None = None) -> str | None:
+        """Why the chat template cannot carry a ``system`` prompt, or None when it can.
+
+        Decided by rendering two probe conversations that differ only in their ``system`` message
+        and diffing the outputs, never by reading the template source: templates can drop the
+        ``system`` role silently (e.g. GritLM) or reject it with an exception (e.g. Gemma 2), and
+        may transform content when rendering, so only comparing rendered outputs proves the prompt
+        reaches the model. The verdict is cached against a snapshot of the template, kwargs, and
+        ``message_format``, so fixing any of them on a loaded model takes effect.
+
+        Args:
+            chat_template_kwargs: The ``apply_chat_template`` kwargs the real render passes. These can
+                select between named templates or supply an inline template, so the probe must render
+                with them.
+        """
+        template = getattr(self.processor, "chat_template", None)
+        chat_template_kwargs = chat_template_kwargs or {}
+        if self.processor is None or (template is None and not chat_template_kwargs.get("chat_template")):
+            return "the model has no chat template"
+        key = (template, chat_template_kwargs, self.message_format)
+        if self._system_prompt_probe is not None and self._system_prompt_probe[0] == key:
+            return self._system_prompt_probe[1]
+
+        user_message = self.to_message({"text": "bravo"})
+        try:
+            base, varied = [
+                str(
+                    self.processor.apply_chat_template(
+                        self.prepend_prompt_to_messages([user_message], probe)[0],
+                        tokenize=False,
+                        **chat_template_kwargs,
+                    )
+                )
+                for probe in SYSTEM_PROMPT_PROBES
+            ]
+        except Exception as exc:
+            failure = f"it raised {type(exc).__name__}: {exc}"
+        else:
+            failure = None if varied != base else "the 'system' content does not reach the rendered prompt"
+        logger.debug(f"System-prompt probe for the chat template: {failure or 'system content survives'}")
+        self._system_prompt_probe = (copy.deepcopy(key), failure)
         return failure
 
     def has_pair_roles(self, messages_batch: list[list[dict[str, Any]]]) -> bool:
