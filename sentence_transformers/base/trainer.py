@@ -7,7 +7,6 @@ import os
 import re
 import shutil
 from abc import ABC, abstractmethod
-from collections import OrderedDict
 from collections.abc import Callable
 from functools import partial
 from typing import Any
@@ -1288,10 +1287,13 @@ class BaseTrainer(Trainer, ABC):
         self, args: BaseTrainingArguments, model: BaseModel | None = None
     ) -> tuple[Any, Any]:
         """Include trainable parameters owned by the loss, such as the SoftmaxLoss classifier."""
-        loss_model = self.loss
         if self._optimizer_cls_and_kwargs is None:
-            if isinstance(loss_model, dict):
-                loss_model = nn.Sequential(OrderedDict(loss_model))
+            loss_model = self.loss
+            if isinstance(self.loss, dict):
+                # Dataset names can be any string, but nn.Sequential rejects names like "ms_marco-v1.1" or "train"
+                loss_model = nn.Module()
+                for dataset, loss in self.loss.items():
+                    setattr(loss_model, dataset, loss)
             optimizer_cls, optimizer_kwargs = super().get_optimizer_cls_and_kwargs(args, loss_model)
         else:
             optimizer_cls, optimizer_kwargs = self._optimizer_cls_and_kwargs
@@ -1312,8 +1314,8 @@ class BaseTrainer(Trainer, ABC):
         ):
             return optimizer_cls, optimizer_kwargs
 
-        # Custom optimizers only need dataset names for learning rate matching.
-        losses = loss_model if isinstance(loss_model, dict) else {"": loss_model}
+        # Checked per loss, so a dataset name with e.g. "bias" in it doesn't turn off the weight decay
+        losses = self.loss if isinstance(self.loss, dict) else {"": self.loss}
         param_names = {}
         decay_params = set()
         for dataset, loss in losses.items():
