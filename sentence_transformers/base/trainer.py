@@ -458,6 +458,10 @@ class BaseTrainer(Trainer, ABC):
             self.loss = self.prepare_loss(self.loss_init, model)
         else:
             self.loss = self.override_model_in_loss(self.loss, model)
+
+        for callback in self.callback_handler.callbacks:
+            if isinstance(callback, BaseModelCardCallback):
+                callback.on_init_end(self.args, self.state, self.control, model=model, trainer=self)
         return model
 
     def override_model_in_loss(self, loss: torch.nn.Module, model: BaseModel) -> torch.nn.Module:
