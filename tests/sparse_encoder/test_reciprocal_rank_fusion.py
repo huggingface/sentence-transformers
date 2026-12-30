@@ -134,6 +134,13 @@ def test_complementary_retrievers() -> None:
     assert results["ndcg@10"] == pytest.approx((1 / log2(3) + 0.5) / (1 + 1 / log2(3)))
 
 
+def test_rrf_rejects_empty_samples(tmp_path):
+    evaluator = ReciprocalRankFusionEvaluator([], [])
+    with pytest.raises(ValueError, match="at least one sample"):
+        evaluator(output_path=str(tmp_path))
+    assert not (tmp_path / evaluator.csv_file).exists()
+
+
 @pytest.mark.parametrize("num_positives, expected_ap", [(None, 0.5), (2, 0.25)])
 def test_tied_scores(num_positives: int | None, expected_ap: float) -> None:
     evaluator = ReciprocalRankFusionEvaluator([], [], at_k=1, write_csv=False)
