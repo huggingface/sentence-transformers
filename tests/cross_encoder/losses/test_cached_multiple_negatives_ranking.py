@@ -246,7 +246,6 @@ def test_cached_ce_mnrl_with_a_wrapped_model(reranker_bert_tiny_model_v54: Cross
     model = reranker_bert_tiny_model_v54
     loss_fn = CachedMultipleNegativesRankingLoss(model, mini_batch_size=2)
     wrapped = torch.nn.Sequential(model)
-    wrapped.device = model.device
     trainer = CrossEncoderTrainer.__new__(CrossEncoderTrainer)
     trainer.override_model_in_loss(loss_fn, wrapped)
 
