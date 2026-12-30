@@ -311,6 +311,35 @@ def test_model_init_uses_current_preprocessing(stsb_bert_tiny_model, tmp_path):
     assert seeds == [123, 123, 123]
 
 
+def test_model_init_populates_model_card_data(stsb_bert_tiny_model, tmp_path):
+    dataset = Dataset.from_dict({"anchor": ["how to learn python code"], "positive": ["python tutorial"]})
+    trainer = SentenceTransformerTrainer(
+        model_init=lambda: deepcopy(stsb_bert_tiny_model),
+        loss=MultipleNegativesRankingLoss,
+        train_dataset=dataset,
+        eval_dataset=dataset,
+        args=SentenceTransformerTrainingArguments(
+            output_dir=str(tmp_path),
+            use_cpu=True,
+            report_to=[],
+            max_steps=1,
+            per_device_train_batch_size=1,
+            save_strategy="no",
+        ),
+    )
+    initial_card = trainer.model.model_card_data
+    trainer.train()
+    trained_card = trainer.model.model_card_data
+
+    assert trained_card is not initial_card
+    assert trained_card.train_datasets
+    assert trained_card.eval_datasets
+    assert trained_card.citations
+    assert "generated_from_trainer" in trained_card.tags
+    assert "loss:MultipleNegativesRankingLoss" in trained_card.tags
+    assert trained_card.tags == initial_card.tags
+
+
 @pytest.mark.parametrize("as_dict", [False, True])
 @pytest.mark.parametrize("loss_class", [CosineSimilarityLoss, ContrastiveTensionLoss, DenoisingAutoEncoderLoss])
 def test_model_init_rejects_loss_instances(stsb_bert_tiny_model, tmp_path, as_dict, loss_class):
