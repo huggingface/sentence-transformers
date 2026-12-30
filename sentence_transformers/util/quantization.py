@@ -534,6 +534,7 @@ def quantize_embeddings(
         # Either use the 1. provided ranges, 2. the calibration dataset or 3. the provided embeddings
         if ranges is None:
             ranges = _get_quantization_ranges(embeddings, precision, calibration_embeddings)
+        upper = ranges[1]
         ranges = ranges.astype(np.float32, copy=False)
         starts = ranges[0, :]
         steps = (ranges[1, :] - starts) / 255
@@ -541,6 +542,9 @@ def quantize_embeddings(
 
         q_vals = embeddings - starts
         q_vals /= steps
+        # Division by the rounded step can put the upper endpoint just below 255.
+        # Constant dimensions have no span and must stay in the first bucket.
+        np.copyto(q_vals, 255, where=(embeddings >= upper) & (ranges[1] > starts))
         np.floor(q_vals, out=q_vals)
         np.clip(q_vals, 0, 255, out=q_vals)
         if precision == "int8":
