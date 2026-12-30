@@ -96,6 +96,21 @@ def test_tied_scores_have_attainable_metrics(duplicate_pair: tuple[str, str]) ->
     assert metrics["f1"] == pytest.approx(0.5)
 
 
+@pytest.mark.parametrize("corpus_chunk_size", [1, 2, 4])
+def test_tied_top_k_across_chunks(corpus_chunk_size: int, inference_device: str) -> None:
+    model = SentenceTransformer(modules=[BoW(["red", "car", "apple", "automobile", "blue"])], device=inference_device)
+    texts = {"a": "red car", "b": "red apple", "c": "red automobile", "d": "blue automobile"}
+    evaluator = ParaphraseMiningEvaluator(
+        texts, [("a", "c")], top_k=1, query_chunk_size=2, corpus_chunk_size=corpus_chunk_size, write_csv=False
+    )
+
+    # Each sentence picks its earliest equally similar neighbour. The pairs are ab, ac and cd.
+    metrics = evaluator(model)
+    assert metrics["recall"] == 1.0
+    assert metrics["average_precision"] == pytest.approx(1 / 3)
+    assert metrics["f1"] == pytest.approx(0.5)
+
+
 def test_evaluation_does_not_store_unlabeled_pairs() -> None:
     model = SentenceTransformer(modules=[BoW(["red", "blue"])], device="cpu")
     texts = {"a": "red", "b": "red", "c": "blue"}

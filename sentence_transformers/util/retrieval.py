@@ -89,6 +89,38 @@ def paraphrase_mining(
     )
 
 
+def _topk_for_paraphrase_mining(
+    scores: Tensor, k: int, num_sentences: int, small_chunks: bool, sentence_ids: Tensor | None = None
+) -> tuple[Tensor, Tensor]:
+    """Keep the k highest scores, preferring earlier sentences when the cutoff splits a tie."""
+    # A stable sort avoids synchronizing CUDA for every small tile to find tied rows.
+    if small_chunks and scores.is_cuda:
+        values, indices = scores.sort(dim=1, descending=True, stable=True)
+        return values[:, :k], indices[:, :k]
+
+    values, indices = scores.topk(min(k + 1, scores.size(1)), dim=1)
+    if values.size(1) <= k:
+        return values, indices
+
+    tied_rows = (values[:, k - 1] == values[:, k]).nonzero(as_tuple=True)[0]
+    values, indices = values[:, :k], indices[:, :k]
+    if len(tied_rows):
+        # Limit each block of int64 tie-break keys to about 32 MB, or one row for very wide chunks.
+        for rows in tied_rows.split(max(1, 4_000_000 // scores.size(1))):
+            tied_scores = scores if len(rows) == len(scores) else scores[rows]
+            cutoff = values[rows, -1:]
+            # Chunk columns are already in sentence order. Merged candidates carry their original IDs.
+            ids = torch.arange(scores.size(1), device=scores.device) if sentence_ids is None else sentence_ids[rows]
+            # Keep every score above the cutoff, then fill the remaining slots by sentence index.
+            keys = torch.where(tied_scores <= cutoff, ids, -1)
+            keys.masked_fill_(tied_scores < cutoff, num_sentences)
+            positions = keys.topk(k, dim=1, largest=False, sorted=False).indices
+            indices[rows] = positions
+            values[rows] = tied_scores.gather(1, positions)
+            del keys, tied_scores
+    return values, indices
+
+
 def paraphrase_mining_embeddings(
     embeddings: Tensor,
     query_chunk_size: int = 5000,
@@ -107,7 +139,8 @@ def paraphrase_mining_embeddings(
         query_chunk_size (int): Search for most similar pairs for #query_chunk_size at the same time. Decrease, to lower memory footprint (increases run-time).
         corpus_chunk_size (int): Compare a sentence simultaneously against #corpus_chunk_size other sentences. Decrease, to lower memory footprint (increases run-time).
         max_pairs (int): Maximal number of text pairs returned.
-        top_k (int): For each sentence, we retrieve up to top_k other sentences
+        top_k (int): For each sentence, we retrieve up to top_k other sentences.
+            Ties are broken by earlier position in the input.
         score_function (Callable[[Tensor, Tensor], Tensor]): Function for computing scores. Assumed to be symmetric,
             since only one direction's score is kept for each pair. By default, cosine similarity.
         show_progress_bar (bool, optional): Show progress over query chunks. Defaults to False.
@@ -116,7 +149,11 @@ def paraphrase_mining_embeddings(
         List[List[Union[float, int]]]: Returns a list of triplets with the format [score, id1, id2]
     """
 
-    # Mine for duplicates
+    # Use the same selection for every chunk and merge. Stable sorting preserves input order
+    # among ties because each new chunk follows all earlier candidates. Bound both sort dimensions.
+    n, k = len(embeddings), top_k + 1  # Reserve one slot for a self-match.
+    small_chunks = max(query_chunk_size, corpus_chunk_size, 2 * k) <= 1024
+
     pairs = []  # Min-heap of (score, i, j) with i < j, capped at max_pairs entries
     queued_pairs = set()  # The (i, j) of every pair currently in `pairs`
     min_score = float("-inf")
@@ -132,7 +169,7 @@ def paraphrase_mining_embeddings(
             scores = score_function(
                 query_embeddings, embeddings[corpus_start_idx : corpus_start_idx + corpus_chunk_size]
             ).detach()
-            chunk_values, chunk_idx = torch.topk(scores, min(top_k + 1, len(scores[0])), dim=1, largest=True)
+            chunk_values, chunk_idx = _topk_for_paraphrase_mining(scores, k, n, small_chunks)
             del scores
             chunk_idx = chunk_idx + corpus_start_idx
 
@@ -141,7 +178,7 @@ def paraphrase_mining_embeddings(
             else:
                 values = torch.cat([scores_top_k_values, chunk_values], dim=1)
                 idx = torch.cat([scores_top_k_idx, chunk_idx], dim=1)
-                scores_top_k_values, top_pos = torch.topk(values, min(top_k + 1, len(values[0])), dim=1)
+                scores_top_k_values, top_pos = _topk_for_paraphrase_mining(values, k, n, small_chunks, idx)
                 scores_top_k_idx = torch.gather(idx, 1, top_pos)
 
         scores_top_k_values = scores_top_k_values.cpu().tolist()
@@ -149,12 +186,15 @@ def paraphrase_mining_embeddings(
 
         for query_itr in range(len(scores_top_k_values)):
             i = query_start_idx + query_itr
+            # Sort just the shortlist by descending score and then ascending sentence index.
             neighbours = [
-                (j, score) for j, score in zip(scores_top_k_idx[query_itr], scores_top_k_values[query_itr]) if i != j
-            ][:top_k]
-            for j, score in neighbours:
+                (-score, j) for j, score in zip(scores_top_k_idx[query_itr], scores_top_k_values[query_itr]) if i != j
+            ]
+            neighbours.sort()
+            for neg_score, j in neighbours[:top_k]:
+                score = -neg_score
                 if score <= min_score:
-                    continue
+                    break
 
                 pair = (i, j) if i < j else (j, i)
                 if pair in queued_pairs:
