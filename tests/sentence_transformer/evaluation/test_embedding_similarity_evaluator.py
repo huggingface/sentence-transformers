@@ -65,6 +65,26 @@ def test_embedding_similarity_evaluator_shared_quantization_ranges(precision: st
     assert reversed_evaluator(model) == pytest.approx(metrics)
 
 
+@pytest.mark.parametrize("precision", ["int8", "uint8"])
+def test_scalar_similarity_uses_calibrated_values(precision: str) -> None:
+    model = SentenceTransformer(modules=[BoW(["red", "blue", "green"])], device="cpu")
+    left = ["red", "red blue", "red green", "red blue green"]
+    right = ["red", "red", "red blue", "red green"]
+    scores = [1.0, 0.7, 0.5, 0.8]
+
+    # Red has a nonzero minimum and a smaller range than blue and green.
+    # Both storage formats represent the same 256 levels per dimension.
+    embeddings = model.encode(left + right, normalize_embeddings=True)
+    codes = model.encode(left + right, normalize_embeddings=True, precision="uint8")
+    minimum = embeddings.min(axis=0)
+    restored = minimum + codes * ((embeddings.max(axis=0) - minimum) / 255)
+    a, b = np.split(restored, 2)
+    expected = np.corrcoef((a * b).sum(axis=1), scores)[0, 1]
+
+    evaluator = EmbeddingSimilarityEvaluator(left, right, scores, main_similarity="dot", precision=precision)
+    assert evaluator(model)["pearson_dot"] == pytest.approx(expected)
+
+
 @pytest.mark.parametrize("evaluator_cls", [EmbeddingSimilarityEvaluator, SparseEmbeddingSimilarityEvaluator])
 @pytest.mark.parametrize(
     ("sentences1", "sentences2", "scores", "message"),

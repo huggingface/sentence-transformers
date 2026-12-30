@@ -13,7 +13,9 @@ from sentence_transformers.util import (
     pairwise_dot_score,
     pairwise_euclidean_sim,
     pairwise_manhattan_sim,
+    quantize_embeddings,
 )
+from sentence_transformers.util.quantization import _dequantize_embeddings, _get_quantization_ranges
 from sentence_transformers.util.similarity import SimilarityFunction
 
 if TYPE_CHECKING:
@@ -165,8 +167,12 @@ class EmbeddingSimilarityEvaluator(BaseEvaluator):
         self, model: SentenceTransformer, output_path: str | None = None, epoch: int = -1, steps: int = -1
     ) -> dict[str, float]:
         if self.precision in ("int8", "uint8"):
-            # Calibrate both sides together so the same sentence has the same quantized embedding.
-            embeddings = self.embed_inputs(model, [*self.sentences1, *self.sentences2])
+            # Calibrate both sides together and retain the ranges to score the values represented
+            # by each bucket. The raw codes have a different scale and offset per dimension.
+            embeddings = self.embed_inputs(model, [*self.sentences1, *self.sentences2], precision="float32")
+            ranges = _get_quantization_ranges(embeddings, self.precision, calibration_embeddings=None)
+            embeddings = quantize_embeddings(embeddings, self.precision, ranges=ranges)
+            embeddings = _dequantize_embeddings(embeddings, self.precision, ranges).astype(np.float32)
             embeddings1 = embeddings[: len(self.sentences1)]
             embeddings2 = embeddings[len(self.sentences1) :]
         else:
@@ -178,12 +184,8 @@ class EmbeddingSimilarityEvaluator(BaseEvaluator):
             embeddings1 = embeddings1.astype(np.int16) + 128
             embeddings2 = embeddings2.astype(np.int16) + 128
         if self.precision in ("ubinary", "binary"):
-            embeddings1 = np.unpackbits(embeddings1.astype(np.uint8), axis=1)
-            embeddings2 = np.unpackbits(embeddings2.astype(np.uint8), axis=1)
-        if self.precision in ("int8", "uint8", "ubinary", "binary"):
-            # Integers break the similarity functions, which normalize, subtract and square their inputs
-            embeddings1 = embeddings1.astype(np.float32)
-            embeddings2 = embeddings2.astype(np.float32)
+            embeddings1 = np.unpackbits(embeddings1.astype(np.uint8), axis=1).astype(np.float32)
+            embeddings2 = np.unpackbits(embeddings2.astype(np.uint8), axis=1).astype(np.float32)
 
         labels = self.scores
 
@@ -238,7 +240,7 @@ class EmbeddingSimilarityEvaluator(BaseEvaluator):
             batch_size=self.batch_size,
             show_progress_bar=self.show_progress_bar,
             convert_to_numpy=True,
-            precision=self.precision,
+            precision=kwargs.pop("precision", self.precision),
             normalize_embeddings=bool(self.precision),
             truncate_dim=self.truncate_dim,
             **kwargs,
