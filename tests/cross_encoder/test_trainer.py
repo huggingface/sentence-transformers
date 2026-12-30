@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import os
 import tempfile
+from collections import Counter
 from contextlib import nullcontext
 from copy import deepcopy
 from datetime import timedelta
@@ -15,6 +16,7 @@ from torch.nn.utils import parameters_to_vector
 from torch.utils.data import BatchSampler, DataLoader, SequentialSampler
 
 from sentence_transformers.base.evaluation import BaseEvaluator
+from sentence_transformers.base.modules import Router
 from sentence_transformers.cross_encoder import CrossEncoder, CrossEncoderTrainer, CrossEncoderTrainingArguments
 from sentence_transformers.cross_encoder.data_collator import CrossEncoderDataCollator
 from sentence_transformers.cross_encoder.evaluation import CrossEncoderCorrelationEvaluator
@@ -374,6 +376,41 @@ def test_trainer_router_mapping_per_column_rejected(reranker_bert_tiny_model: Cr
             preprocess_fn=reranker_bert_tiny_model.preprocess,
             router_mapping={"stsb-1": {"sentence1": "rerank", "sentence2": "rerank"}},
         )
+
+
+@pytest.mark.parametrize("default_route", ["fast", "document"])
+def test_trainer_router_mapping_per_dataset(
+    reranker_bert_tiny_model: CrossEncoder, default_route: str, tmp_path: Path
+) -> None:
+    modules = list(reranker_bert_tiny_model.children())
+    router = Router(
+        {
+            default_route: [deepcopy(module) for module in modules],
+            "slow": [deepcopy(module) for module in modules],
+        },
+        default_route=default_route,
+    )
+    model = CrossEncoder(modules=[router])
+    calls = Counter()
+    for route, route_modules in router.sub_modules.items():
+        route_modules[0].register_forward_hook(lambda *_, route=route: calls.update([route]))
+
+    pairs = Dataset.from_dict({"query": ["a", "b"], "doc": ["x", "y"], "label": [1.0, 0.0]})
+    train_dataset = DatasetDict({"first": pairs, "second": pairs})
+    args = CrossEncoderTrainingArguments(
+        output_dir=str(tmp_path),
+        num_train_epochs=1,
+        per_device_train_batch_size=2,
+        router_mapping={"first": default_route, "second": "slow"},
+        save_strategy="no",
+        report_to="none",
+    )
+    trainer = CrossEncoderTrainer(model=model, args=args, train_dataset=train_dataset, eval_dataset=train_dataset)
+    trainer.train()
+
+    assert calls == Counter({default_route: 1, "slow": 1})
+    trainer.evaluate()
+    assert calls == Counter({default_route: 2, "slow": 2})
 
 
 @pytest.mark.parametrize(("num_labels", "labels"), [(1, [1.0, 0.0, 1.0, 0.0]), (3, [2, 0, 1, 2])])

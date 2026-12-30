@@ -26,7 +26,7 @@ from sentence_transformers.util import fullname, is_datasets_available
 from sentence_transformers.util.decorators import deprecated_kwargs
 
 if is_datasets_available():
-    from datasets import Dataset, DatasetDict, IterableDataset
+    from datasets import Dataset, DatasetDict, IterableDataset, IterableDatasetDict
 
 logger = logging.getLogger(__name__)
 
@@ -168,6 +168,18 @@ class CrossEncoderTrainer(BaseTrainer):
         self.model: CrossEncoder
         self.args: CrossEncoderTrainingArguments
         self.data_collator: CrossEncoderDataCollator
+
+    def should_dataset_name_column_be_added(
+        self,
+        dataset: DatasetDict | Dataset | None,
+        args: CrossEncoderTrainingArguments,
+        loss: nn.Module | dict[str, nn.Module],
+    ) -> bool:
+        # CrossEncoder router mappings have scalar route names, whereas the base trainer
+        # recognizes only per-dataset mappings of column names to routes.
+        return super().should_dataset_name_column_be_added(dataset, args, loss) or (
+            isinstance(dataset, (DatasetDict, IterableDatasetDict)) and bool(args.router_mapping)
+        )
 
     def get_default_loss(self, model: CrossEncoder) -> torch.nn.Module:
         if model.num_labels == 1:
