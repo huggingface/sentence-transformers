@@ -9,6 +9,22 @@ from sentence_transformers import SparseEncoder
 from sentence_transformers.sparse_encoder.evaluation import SparseBinaryClassificationEvaluator
 
 
+def test_repeated_sentences_preserve_pair_order(sparse_static_embedding_model: SparseEncoder) -> None:
+    evaluator = SparseBinaryClassificationEvaluator(
+        sentences1=["cat", "big dog", "cat", "big dog", "cat"],
+        sentences2=["big dog", "big dog", "cat", "cat", "cat"],
+        labels=[0, 1, 1, 0, 1],
+        similarity_fn_names=["cosine", "dot", "euclidean", "manhattan"],
+    )
+    metrics = evaluator(sparse_static_embedding_model)
+
+    # Sparsity is measured over the two unique texts, while scores use all five pairs.
+    assert metrics["active_dims"] == 1.5
+    for name in evaluator.similarity_fn_names:
+        assert metrics[f"{name}_accuracy"] == 1.0
+        assert metrics[f"{name}_ap"] == 1.0
+
+
 @pytest.mark.parametrize("similarity_fn_names", [None, ["dot"], ["cosine", "dot"]])
 def test_binary_classification_evaluator_csv_columns_are_aligned(
     sparse_static_embedding_model: SparseEncoder, tmp_path: Path, similarity_fn_names: list[str] | None
