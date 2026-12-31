@@ -50,11 +50,9 @@ def simulate_rank1_world2(monkeypatch):
     return per
 
 
-def _features(per: int, dim: int = 16, seed: int = 7):
+def _features(per: int, dim: int = 16, seed: int = 7, num_negatives: int = 0):
     g = torch.Generator().manual_seed(seed)
-    anchors = torch.randn(per, dim, generator=g)
-    positives = torch.randn(per, dim, generator=g)
-    return [{"sentence_embedding": anchors}, {"sentence_embedding": positives}]
+    return [{"sentence_embedding": torch.randn(per, dim, generator=g)} for _ in range(2 + num_negatives)]
 
 
 def test_gather_rank1_positive_not_masked_with_margin(simulate_rank1_world2):
@@ -111,11 +109,12 @@ def test_positive_mask_protects_ce_target_column(simulate_rank1_world2):
     assert torch.isfinite(loss)
 
 
+@pytest.mark.parametrize("num_negatives", [0, 1, 3])
 @pytest.mark.parametrize("identical_pairs", [False, True])
-def test_gather_rank1_matches_global_batch(simulate_rank1_world2, identical_pairs):
+def test_gather_rank1_matches_global_batch(simulate_rank1_world2, identical_pairs, num_negatives):
     per = simulate_rank1_world2
-    features = _features(per)
-    for feature, guide_feature in zip(features, _features(per, seed=13)):
+    features = _features(per, num_negatives=num_negatives)
+    for feature, guide_feature in zip(features, _features(per, seed=13, num_negatives=num_negatives)):
         feature["guide_embedding"] = guide_feature["sentence_embedding"]
     if identical_pairs:
         features[1] = {key: value.clone() for key, value in features[0].items()}
@@ -201,3 +200,24 @@ def test_self_pairs_are_excluded_when_guide_scores_tie(loss_class, stsb_bert_tin
     loss.backward()
 
     assert loss.item() == 0.0
+
+
+def test_each_negative_is_masked_by_its_own_guide_similarity():
+    """With several negatives per anchor, the guide decides for each one separately: a suppressed
+    negative must drop out of the loss while the other negatives keep contributing."""
+    loss_fn = _make_loss(margin=0.0)
+    loss_fn.gather_across_devices = False
+    loss_fn.contrast_anchors = False
+    loss_fn.contrast_positives = False
+    loss_fn.temperature = 1.0
+    loss_fn.guide = lambda feature: {"sentence_embedding": feature["guide_embedding"]}
+
+    anchor = torch.tensor([[1.0, 0.0]])
+    positive = torch.tensor([[0.8, 0.6]])
+    false_negative = torch.tensor([[1.0, 0.0]])  # guide similarity 1.0 > 0.8, so suppressed
+    true_negative = torch.tensor([[0.0, 1.0]])  # guide similarity 0.0 < 0.8, so kept
+    columns = [anchor, positive, false_negative, true_negative]
+    loss = loss_fn([{"sentence_embedding": c, "guide_embedding": c} for c in columns], labels=None)
+
+    # Cross entropy over the positive (0.8) and the only negative that was kept (0.0).
+    assert loss.item() == pytest.approx(math.log(1 + math.exp(-0.8)), abs=1e-6)
