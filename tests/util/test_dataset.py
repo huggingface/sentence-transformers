@@ -487,6 +487,37 @@ class TestSortedIdIndex:
             index = next(iter(transform.keywords["resolutions"].values()))[1]
             assert isinstance(index, expected), f"{width} characters"
 
+    @pytest.mark.parametrize("plain, padded", [("a", "a\0"), (b"a", b"a\0")])
+    def test_trailing_nul_ids_remain_distinct(self, plain: str | bytes, padded: str | bytes) -> None:
+        lookup = Dataset.from_dict({"document_id": [plain, padded], "text": ["A", "B"]})
+        train = Dataset.from_dict({"document_id": [padded, plain]})
+        train.set_transform(resolve_ids({"document_id": lookup}))
+        assert train[:]["document"] == ["B", "A"]
+
+    @pytest.mark.parametrize("plain, padded", [("a", "a\0"), (b"a", b"a\0")])
+    def test_trailing_nul_query_does_not_match_shorter_id(self, plain: str | bytes, padded: str | bytes) -> None:
+        lookup = Dataset.from_dict({"document_id": [plain], "text": ["A"]})
+        train = Dataset.from_dict({"document_id": [padded]})
+        train.set_transform(resolve_ids({"document_id": lookup}))
+        with pytest.raises(KeyError, match="was not found"):
+            train[0]
+
+    @pytest.mark.parametrize("long_id", ["x" * 33, b"x" * 129])
+    def test_wide_ids_skip_fixed_width_allocation(self, long_id: str | bytes, monkeypatch: pytest.MonkeyPatch) -> None:
+        ids = [long_id[:2], long_id]
+        lookup = Dataset.from_dict({"document_id": ids, "text": ["A", "B"]})
+        train = Dataset.from_dict({"document_id": ids[::-1]})
+        asarray = np.asarray
+
+        def guard(values, *args, **kwargs):
+            if isinstance(values, list) and values == ids:
+                pytest.fail("Allocating an array would pad every ID to the longest one")
+            return asarray(values, *args, **kwargs)
+
+        monkeypatch.setattr(np, "asarray", guard)
+        train.set_transform(resolve_ids({"document_id": lookup}))
+        assert train[:]["document"] == ["B", "A"]
+
     def test_long_string_ids_fall_back_to_dict(self) -> None:
         # A fixed-width array is sized by the longest ID, so a single long one would cost several
         # times the dict it replaces.
