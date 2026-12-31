@@ -73,6 +73,20 @@ def _parse_string_encoded_lists(column: list, col_name: str) -> list:
     return parsed
 
 
+_MAX_SORTED_ID_BYTES = 128
+
+
+def _unpackable_string_id(ids: list) -> str | bytes | None:
+    # NumPy pads every key to the longest one with NULs. Check before allocating:
+    # a single wide ID inflates the entire array and trailing NULs compare equal to padding.
+    for key in ids:
+        if isinstance(key, str) and (len(key) * 4 > _MAX_SORTED_ID_BYTES or key.endswith("\0")):
+            return key
+        if isinstance(key, bytes) and (len(key) > _MAX_SORTED_ID_BYTES or key.endswith(b"\0")):
+            return key
+    return None
+
+
 class _SortedIdIndex:
     """``id -> row position`` lookup backed by sorted numpy arrays.
 
@@ -120,6 +134,11 @@ def _take(ids: list, value_view, index: _SortedIdIndex | dict, value_col: str, i
         return []
     try:
         if isinstance(index, _SortedIdIndex):
+            if index.keys.dtype.kind in "US":
+                # Such an ID cannot be present in a fixed-width index.
+                missing = _unpackable_string_id(ids)
+                if missing is not None:
+                    raise KeyError(missing)
             queries = np.asarray(ids)
             if queries.dtype.kind == "O" or queries.dtype.kind != index.keys.dtype.kind:
                 # Mixed / mistyped ids can't hit the typed sorted keys: every id would "miss", so
@@ -411,13 +430,17 @@ def resolve_ids(
             id_values: list = []
             for id_batch in dataset.select_columns([id_col]).iter(batch_size=50_000):
                 id_values.extend(id_batch[id_col])
-            keys = np.asarray(id_values)
-            # numpy pads a string array to its longest id, so past 128 bytes it costs more than the dict.
+            dtype = getattr(dataset.features[id_col], "dtype", None)
+            string_ids = dtype in ("string", "large_string", "binary", "large_binary")
+            if dtype == "uint64" or (string_ids and _unpackable_string_id(id_values) is not None):
+                keys = None
+            else:
+                keys = np.asarray(id_values)
             if (
-                keys.ndim == 1
+                keys is not None
+                and keys.ndim == 1
                 and keys.dtype.kind in "iufUS"
-                and keys.itemsize <= 128
-                and getattr(dataset.features[id_col], "dtype", None) != "uint64"
+                and keys.itemsize <= _MAX_SORTED_ID_BYTES
             ):
                 index = _SortedIdIndex(keys)
             else:
