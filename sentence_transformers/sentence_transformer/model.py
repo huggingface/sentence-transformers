@@ -21,7 +21,7 @@ from sentence_transformers.base.modality_types import SingleInput
 from sentence_transformers.base.model import BaseModel
 from sentence_transformers.base.modules import Transformer
 from sentence_transformers.sentence_transformer.modules import Pooling
-from sentence_transformers.util import batch_to_device
+from sentence_transformers.util import batch_to_device, repad_flattened_features
 from sentence_transformers.util.decorators import deprecated_kwargs
 from sentence_transformers.util.misc import _to_list
 from sentence_transformers.util.quantization import quantize_embeddings
@@ -987,6 +987,11 @@ class SentenceTransformer(BaseModel, FitMixin):
 
             if truncate_dim is not None:
                 out_features["sentence_embedding"] = out_features["sentence_embedding"][..., :truncate_dim]
+
+            if output_value != "sentence_embedding" and "cu_seq_lens_q" in out_features:
+                # Flash Attention input flattening packs the whole batch into a single row without an
+                # attention mask. Re-pad it so that every input gets its own row again below.
+                out_features = repad_flattened_features(out_features)
 
             if output_value == "token_embeddings":
                 embeddings = _unpad_token_embeddings(out_features)
