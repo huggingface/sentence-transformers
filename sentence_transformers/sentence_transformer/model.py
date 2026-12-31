@@ -963,6 +963,7 @@ class SentenceTransformer(BaseModel, FitMixin):
         self.eval()
 
         all_embeddings = []
+        output_tensor = None
         length_sorted_idx = np.argsort([-self._input_length(sen) for sen in inputs])
         if self._can_flatten_inputs():
             length_sorted_idx = self._interleave_sorted_indices(length_sorted_idx)
@@ -1006,8 +1007,31 @@ class SentenceTransformer(BaseModel, FitMixin):
                     embeddings = _normalize_embeddings(embeddings)
                 if save_to_cpu:
                     embeddings = embeddings.cpu()
+                elif (
+                    output_value == "sentence_embedding"
+                    and start_index == 0
+                    and len(inputs) > batch_size
+                    and embeddings.is_cuda
+                    and embeddings.layout == torch.strided
+                ):
+                    # Place each batch directly in input order so stacking never needs a second full CUDA matrix.
+                    output_tensor = embeddings.new_empty((len(inputs), *embeddings.shape[1:]))
+                    output_indices = torch.as_tensor(length_sorted_idx, device=embeddings.device)
+
+                if output_tensor is not None:
+                    if embeddings.dtype == output_tensor.dtype and embeddings.shape[1:] == output_tensor.shape[1:]:
+                        output_tensor.index_copy_(
+                            0, output_indices[start_index : start_index + batch_size], embeddings
+                        )
+                        continue
+                    # Let stack handle dtype promotion or shape errors for heterogeneous batches.
+                    all_embeddings.extend(output_tensor.index_select(0, output_indices[:start_index]))
+                    output_tensor = None
 
             all_embeddings.extend(embeddings)
+
+        if output_tensor is not None:
+            return output_tensor
 
         all_embeddings = [all_embeddings[idx] for idx in np.argsort(length_sorted_idx)]
 
