@@ -7,6 +7,7 @@ import torch
 from torch import Tensor, nn
 from transformers import PreTrainedTokenizerBase
 
+from sentence_transformers.base.losses.forward_decorators import forward_decorators_disabled
 from sentence_transformers.base.losses.merged_forward import embed_columns
 from sentence_transformers.sentence_transformer.model import SentenceTransformer
 from sentence_transformers.sentence_transformer.modules import StaticEmbedding
@@ -146,11 +147,14 @@ class GISTEmbedLoss(nn.Module):
 
     def forward(self, sentence_features: Iterable[dict[str, Tensor]], labels: Tensor) -> Tensor:
         sentence_features = list(sentence_features)
-        # Run the guide on shallow copies: it writes its outputs into the features it is given, and
-        # loss decorators like MatryoshkaLoss reuse the dicts the model filled.
-        guide_features = [dict(sentence_feature) for sentence_feature in sentence_features]
+        # Run the guide on shallow copies without cached hidden states: it writes its outputs into
+        # the features it is given, and wrapper losses reuse the dicts the model filled.
+        guide_features = [
+            {key: value for key, value in sentence_feature.items() if key != "all_layer_embeddings"}
+            for sentence_feature in sentence_features
+        ]
         embeddings = embed_columns(self.model, sentence_features)
-        with torch.no_grad():
+        with torch.no_grad(), forward_decorators_disabled():
             if self.must_retokenize:
                 guide_features = []
                 for sentence_feature in sentence_features:

@@ -10,6 +10,7 @@ import torch
 from torch import Tensor, nn
 from torch.nn import functional as F
 
+from sentence_transformers.base.losses.forward_decorators import are_forward_decorators_disabled
 from sentence_transformers.base.losses.gradcache import uses_gradient_cache
 from sentence_transformers.base.losses.merged_forward import column_merging_disabled
 from sentence_transformers.base.model import BaseModel
@@ -34,6 +35,8 @@ class TransformerDecorator:
         self.layer_idx = layer_idx
 
     def __call__(self, features) -> dict[str, Tensor]:
+        if are_forward_decorators_disabled():
+            return self.original_forward(features)
         if self.layer_idx is None:
             return self.call_grow_cache(features)
         return self.call_use_cache(features)
@@ -71,6 +74,8 @@ class ForwardDecorator:
         self.embeddings = []
 
     def __call__(self, features: dict[str, Tensor]) -> dict[str, Tensor]:
+        if are_forward_decorators_disabled():
+            return self.fn(features)
         output = self.fn(features)
         self.embeddings.append(output["sentence_embedding"])
         return output
