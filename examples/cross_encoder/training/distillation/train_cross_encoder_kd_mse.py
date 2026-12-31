@@ -41,9 +41,9 @@ def main():
     except FileNotFoundError:
         logging.info("The dataset has not been fully stored as texts on disk yet. We will do this now.")
         corpus = load_dataset("sentence-transformers/msmarco", "corpus", split="train")
-        corpus = dict(zip(corpus["passage_id"], corpus["passage"]))
+        corpus = dict(zip(corpus["passage_id"][:], corpus["passage"][:]))
         queries = load_dataset("sentence-transformers/msmarco", "queries", split="train")
-        queries = dict(zip(queries["query_id"], queries["query"]))
+        queries = dict(zip(queries["query_id"][:], queries["query"][:]))
         dataset = load_dataset("sentence-transformers/msmarco", "bert-ensemble-mse", split="train")
         dataset = dataset.select(range(dataset_size))
 
