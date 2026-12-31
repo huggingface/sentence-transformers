@@ -59,7 +59,7 @@ class WhitespaceTokenizer(WordTokenizer):
         return tokens_filtered
 
     def save(self, output_path: str):
-        with open(os.path.join(output_path, "whitespacetokenizer_config.json"), "w") as fOut:
+        with open(os.path.join(output_path, "whitespacetokenizer_config.json"), "w", encoding="utf-8") as fOut:
             json.dump(
                 {
                     "vocab": self.vocab,
