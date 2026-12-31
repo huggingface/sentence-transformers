@@ -4,6 +4,7 @@ import logging
 from typing import TYPE_CHECKING, Literal
 
 import numpy as np
+import torch
 from sklearn.metrics import average_precision_score, matthews_corrcoef
 
 from sentence_transformers.base.evaluation.evaluator import BaseEvaluator
@@ -14,6 +15,7 @@ from sentence_transformers.util import (
     pairwise_euclidean_sim,
     pairwise_manhattan_sim,
 )
+from sentence_transformers.util.tensor import _convert_to_tensor
 
 if TYPE_CHECKING:
     from sentence_transformers.sentence_transformer.model import SentenceTransformer
@@ -209,10 +211,14 @@ class BinaryClassificationEvaluator(BaseEvaluator):
             embeddings1 = self.embed_inputs(model, self.sentences1)
             embeddings2 = self.embed_inputs(model, self.sentences2)
         else:
-            embeddings = self.embed_inputs(model, sentences)
-            emb_dict = {sent: emb for sent, emb in zip(sentences, embeddings)}
-            embeddings1 = [emb_dict[sent] for sent in self.sentences1]
-            embeddings2 = [emb_dict[sent] for sent in self.sentences2]
+            embeddings = _convert_to_tensor(self.embed_inputs(model, sentences))
+            # Selecting sparse COO rows one at a time scans all nonzeros for every sentence.
+            row = {sent: i for i, sent in enumerate(sentences)}
+            indices1 = torch.tensor([row[sent] for sent in self.sentences1], device=embeddings.device)
+            indices2 = torch.tensor([row[sent] for sent in self.sentences2], device=embeddings.device)
+            embeddings1 = embeddings.index_select(0, indices1)
+            embeddings2 = embeddings.index_select(0, indices2)
+            del embeddings
 
         similarity_fns = self._get_similarity_functions()
 
