@@ -1102,7 +1102,7 @@ class BaseTrainer(Trainer, ABC):
         for index_name in (WEIGHTS_INDEX_NAME, SAFE_WEIGHTS_INDEX_NAME):
             index_path = os.path.join(checkpoint_folder, index_name)
             if os.path.isfile(index_path):
-                with open(index_path) as f:
+                with open(index_path, encoding="utf-8") as f:
                     skip.update(json.load(f).get("weight_map", {}).values())
         return skip
 
