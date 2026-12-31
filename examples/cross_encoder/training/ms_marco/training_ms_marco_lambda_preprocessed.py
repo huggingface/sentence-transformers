@@ -46,9 +46,9 @@ def main():
     # 2. Load the MS MARCO dataset: https://huggingface.co/datasets/microsoft/ms_marco
     logging.info("Read train dataset")
     corpus = load_dataset("sentence-transformers/msmarco", "corpus", split="train")
-    corpus = dict(zip(corpus["passage_id"], corpus["passage"]))
+    corpus = dict(zip(corpus["passage_id"][:], corpus["passage"][:]))
     queries = load_dataset("sentence-transformers/msmarco", "queries", split="train")
-    queries = dict(zip(queries["query_id"], queries["query"]))
+    queries = dict(zip(queries["query_id"][:], queries["query"][:]))
     dataset = load_dataset("sentence-transformers/msmarco", "labeled-list", split="train")
 
     def it_to_text_transform(batch):

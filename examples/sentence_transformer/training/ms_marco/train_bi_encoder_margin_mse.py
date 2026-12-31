@@ -76,9 +76,9 @@ def main():
     # 3. Load corpus, queries, and the (query_id, positive_id, negative_id, score) triplets.
     logging.info("Loading MS MARCO corpus, queries, and bert-ensemble-margin-mse triplets")
     corpus = load_dataset("sentence-transformers/msmarco", "corpus", split="train")
-    corpus = dict(zip(corpus["passage_id"], corpus["passage"]))
+    corpus = dict(zip(corpus["passage_id"][:], corpus["passage"][:]))
     queries = load_dataset("sentence-transformers/msmarco", "queries", split="train")
-    queries = dict(zip(queries["query_id"], queries["query"]))
+    queries = dict(zip(queries["query_id"][:], queries["query"][:]))
     dataset = load_dataset("sentence-transformers/msmarco", "bert-ensemble-margin-mse", split="train")
     dataset = dataset.select(range(dataset_size))
 

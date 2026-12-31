@@ -103,9 +103,9 @@ def main():
     # 3. Load MS MARCO corpus and queries. These give PID -> text and QID -> text lookups.
     logging.info("Loading MS MARCO corpus and queries")
     corpus = load_dataset("sentence-transformers/msmarco-corpus", "passage", split="train")
-    corpus_dict = dict(zip(corpus["pid"], corpus["text"]))
+    corpus_dict = dict(zip(corpus["pid"][:], corpus["text"][:]))
     queries = load_dataset("sentence-transformers/msmarco-corpus", "query", split="train")
-    query_dict = dict(zip(queries["qid"], queries["text"]))
+    query_dict = dict(zip(queries["qid"][:], queries["text"][:]))
 
     # Load CrossEncoder scores for (query, passage) pairs so we can filter out false negatives.
     scores = load_dataset("sentence-transformers/msmarco-scores-ms-marco-MiniLM-L6-v2", "list", split="train")

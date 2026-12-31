@@ -117,9 +117,9 @@ def load_resolved_dataset():
 
     logging.info(f"Resolving {DATASET_NAME}/{DATASET_SUBSET} ids -> text (one-time, cached)")
     corpus_ds = load_dataset(DATASET_NAME, "corpus", split="train")
-    corpus = dict(zip(corpus_ds["passage_id"], corpus_ds["passage"]))
+    corpus = dict(zip(corpus_ds["passage_id"][:], corpus_ds["passage"][:]))
     queries_ds = load_dataset(DATASET_NAME, "queries", split="train")
-    queries = dict(zip(queries_ds["query_id"], queries_ds["query"]))
+    queries = dict(zip(queries_ds["query_id"][:], queries_ds["query"][:]))
     raw = load_dataset(DATASET_NAME, DATASET_SUBSET, split="train").select(range(TRAIN_SIZE + EVAL_SIZE))
 
     def id_to_text(batch):
