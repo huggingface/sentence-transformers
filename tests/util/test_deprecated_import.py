@@ -98,3 +98,20 @@ def test_imported_from_full_path_first(deprecated_path: str):
     assert class_from_full_path is class_from_partial_path, (
         f"{class_name} from deprecated path {deprecated_path} is not the same object as from new path {module_name}"
     )
+
+
+@pytest.mark.parametrize(
+    ("deprecated_path", "name"),
+    [
+        ("sentence_transformers.evaluation.MSEEvaluatorFromDataFrame", "MSEEvaluatorFromDataFrame"),
+        ("sentence_transformers.losses.GlobalOrthogonalRegularizationLoss", "GlobalOrthogonalRegularizationLoss"),
+        ("sentence_transformers.fit_mixin", "FitMixin"),
+        ("sentence_transformers.model_card_templates", "ModelCardTemplate"),
+    ],
+)
+def test_pre_v5_4_module_paths_still_import(deprecated_path: str, name: str):
+    """Module paths from v5.3 and earlier must keep importing, not raise ModuleNotFoundError."""
+    sys.modules.pop(deprecated_path, None)
+    with pytest.warns(DeprecationWarning, match=deprecated_path):
+        module = importlib.import_module(deprecated_path)
+    assert getattr(module, name) is getattr(importlib.import_module(DEPRECATED_MODULE_PATHS[deprecated_path]), name)
