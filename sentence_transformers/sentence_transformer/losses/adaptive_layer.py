@@ -5,6 +5,7 @@ import random
 import warnings
 from collections.abc import Callable, Iterable
 from typing import Any, Literal
+from unittest.mock import patch
 
 import torch
 from torch import Tensor, nn
@@ -56,6 +57,21 @@ class TransformerDecorator:
 
     def call_use_cache(self, features: dict[str, Tensor]) -> dict[str, Tensor]:
         return {**features, "token_embeddings": features["all_layer_embeddings"][self.layer_idx]}
+
+
+class _DataParallelTransformerDecorator(TransformerDecorator):
+    """Cache gathered embeddings outside the individual DataParallel replicas."""
+
+    def __call__(self, features: dict[str, Tensor]) -> dict[str, Tensor]:
+        if self.layer_idx is None:
+            output = self.call_grow_cache(features)
+            # Replicas only update their own copies of the input dictionary.
+            features["all_layer_embeddings"] = output["all_layer_embeddings"]
+            return output
+
+        # Skip the encoder on each replica when pooling an earlier layer.
+        with patch.object(self.transformer, "forward", self.call_use_cache):
+            return self.original_forward(features)
 
 
 class ForwardDecorator:
@@ -230,15 +246,28 @@ class AdaptiveLayerLoss(nn.Module):
                     "Expected DistributedDataParallel, torch.compile's OptimizedModule, or a BaseModel."
                 )
 
-        # Decorate the forward function of the transformer to cache the embeddings of all layers
-        original_transformer_forward = unwrapped_model[0].forward
-        transformer_decorator = TransformerDecorator(unwrapped_model[0], original_transformer_forward)
-        unwrapped_model[0].forward = transformer_decorator
-
-        # Decorate the forward function of the model to get the embeddings after all modules (e.g. pooling)
-        original_forward = unwrapped_model.forward
-        forward_decorator = ForwardDecorator(original_forward)
-        unwrapped_model.forward = forward_decorator
+        # DataParallel replicates the module on each forward. A decorated bound method
+        # on the source module would run every replica's inputs on the first GPU.
+        parallel = isinstance(self.model, nn.DataParallel)
+        model = self.model if parallel else unwrapped_model
+        original_forward = model.forward
+        if parallel:
+            # Transformers lazily registers hidden-state hooks. Register on the source
+            # before replication, or replicas add hooks to the same shared dictionaries.
+            try:
+                from transformers.utils.output_capturing import maybe_install_capturing_hooks
+            except ImportError:  # Older Transformers versions do not use these hooks.
+                pass
+            else:
+                maybe_install_capturing_hooks(unwrapped_model[0].auto_model)
+            transformer_decorator = _DataParallelTransformerDecorator(unwrapped_model[0], original_forward)
+            forward_decorator = ForwardDecorator(transformer_decorator)
+        else:
+            original_transformer_forward = unwrapped_model[0].forward
+            transformer_decorator = TransformerDecorator(unwrapped_model[0], original_transformer_forward)
+            unwrapped_model[0].forward = transformer_decorator
+            forward_decorator = ForwardDecorator(original_forward)
+        model.forward = forward_decorator
 
         try:
             # The TransformerDecorator hands layer embeddings between loss calls through the feature dicts.
@@ -294,8 +323,9 @@ class AdaptiveLayerLoss(nn.Module):
                         else:
                             loss = loss + kl_div_loss
         finally:
-            unwrapped_model[0].forward = original_transformer_forward
-            unwrapped_model.forward = original_forward
+            if not parallel:
+                unwrapped_model[0].forward = original_transformer_forward
+            model.forward = original_forward
 
         return loss
 
