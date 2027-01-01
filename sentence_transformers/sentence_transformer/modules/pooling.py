@@ -303,7 +303,10 @@ class Pooling(Module):
                     output_vectors.append(all_embeddings[first_indices])
 
             elif mode == "lasttoken":
-                output_vectors.append(all_embeddings[cu_seq_lens_q[1:] - 1])
+                selected = all_embeddings[cu_seq_lens_q[1:] - 1]
+                if prompt_length:
+                    selected = selected * (seq_lengths > prompt_length).unsqueeze(1).to(selected.dtype)
+                output_vectors.append(selected)
 
             elif mode in ("mean", "mean_sqrt_len_tokens"):
                 if mean_sum is None:
