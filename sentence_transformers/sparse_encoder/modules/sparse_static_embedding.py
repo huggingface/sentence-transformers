@@ -148,7 +148,10 @@ class SparseStaticEmbedding(InputModule):
         weights = torch.tensor(weights, dtype=torch.float32)
 
         weight = torch.zeros(len(tokenizer.get_vocab()), dtype=torch.float32)
-        for token_id, w in zip(token_ids, weights):
+        for token, token_id, w in zip(tokens, token_ids, weights):
+            # Tokens outside the vocabulary would otherwise overwrite the unknown token's weight
+            if token_id is None or (token_id == tokenizer.unk_token_id and token != tokenizer.unk_token):
+                continue
             weight[token_id] = w
 
         return cls(weight=weight, tokenizer=tokenizer, **config)

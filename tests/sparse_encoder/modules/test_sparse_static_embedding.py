@@ -162,3 +162,27 @@ def test_sparse_static_embedding_loads_json_checkpoint(
     model = SparseEncoder(modules=[loaded], device="cpu")
     expected = torch.tensor([[0.0, 0.0, 2.5, 1.0], [0.0, 0.0, 0.0, 1.0]])
     torch.testing.assert_close(model.encode_query(["alpha beta", "beta"], convert_to_sparse_tensor=False), expected)
+
+
+def test_from_json_skips_out_of_vocabulary_tokens(
+    tmp_path: Path, word_level_tokenizer: PreTrainedTokenizerFast
+) -> None:
+    idf_path = tmp_path / "idf.json"
+    idf_path.write_text(json.dumps({"alpha": 2.5, "zzzmissing": 7.0}), encoding="utf-8")
+
+    module = SparseStaticEmbedding.from_json(str(idf_path), tokenizer=word_level_tokenizer)
+
+    expected = torch.tensor([0.0, 0.0, 2.5, 0.0])
+    torch.testing.assert_close(module.weight.detach(), expected, rtol=0, atol=0)
+
+
+def test_from_json_keeps_explicit_unk_token_weight(
+    tmp_path: Path, word_level_tokenizer: PreTrainedTokenizerFast
+) -> None:
+    idf_path = tmp_path / "idf.json"
+    idf_path.write_text(json.dumps({"[UNK]": 1.5, "zzzmissing": 7.0, "beta": 1.0}), encoding="utf-8")
+
+    module = SparseStaticEmbedding.from_json(str(idf_path), tokenizer=word_level_tokenizer)
+
+    expected = torch.tensor([0.0, 1.5, 0.0, 1.0])
+    torch.testing.assert_close(module.weight.detach(), expected, rtol=0, atol=0)
