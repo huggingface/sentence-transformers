@@ -30,7 +30,8 @@ class SpladeRegularizerWeightSchedulerCallback(TrainerCallback):
         based on a schedule.
 
         The scheduler gradually increases the weight values from 0 to their max value
-        within the specified warmup ratio of the total training steps.
+        within the specified warmup ratio of the total training steps. SparseEncoderTrainer
+        uses the maximum weights for evaluation so that losses are comparable across checkpoints.
 
         Args:
             loss (SpladeLoss): SpladeLoss instance to be updated

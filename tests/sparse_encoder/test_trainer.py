@@ -487,6 +487,39 @@ def test_trainer_schedules_every_splade_loss(splade_bert_tiny_model: SparseEncod
         assert splade_loss.query_regularizer_weight == pytest.approx(5e-5 / 4)
 
 
+@pytest.mark.parametrize("loss_type", [SpladeLoss, CachedSpladeLoss])
+def test_splade_evaluation_uses_final_regularizer_weights(splade_bert_tiny_model, tmp_path, loss_type):
+    model = splade_bert_tiny_model
+    loss = loss_type(
+        model=model,
+        loss=SparseMultipleNegativesRankingLoss(model=model),
+        document_regularizer_weight=0.1,
+        query_regularizer_weight=0.1,
+    )
+    dataset = Dataset.from_dict({"anchor": ["cat", "dog"], "positive": ["kitten", "puppy"]})
+    trainer = SparseEncoderTrainer(
+        model=model,
+        args=SparseEncoderTrainingArguments(output_dir=str(tmp_path), report_to="none", use_cpu=True),
+        train_dataset=dataset,
+        eval_dataset=dataset,
+        loss=loss,
+    )
+    final_loss = trainer.evaluate()["eval_loss"]
+    scheduler = next(
+        callback
+        for callback in trainer.callback_handler.callbacks
+        if isinstance(callback, SpladeRegularizerWeightSchedulerCallback)
+    )
+    state = TrainerState(max_steps=9, global_step=1)
+    scheduler.on_train_begin(trainer.args, state, trainer.control)
+    scheduler.on_step_begin(trainer.args, state, trainer.control)
+    warmup_weight = 0.1 / 9
+
+    assert trainer.evaluate()["eval_loss"] == pytest.approx(final_loss)
+    assert loss.document_regularizer_weight == pytest.approx(warmup_weight)
+    assert loss.query_regularizer_weight == pytest.approx(warmup_weight)
+
+
 @pytest.mark.parametrize("as_dict", [False, True])
 @pytest.mark.parametrize("loss_type", [SpladeLoss, CachedSpladeLoss])
 def test_model_init_replaces_splade_schedulers(splade_bert_tiny_model, tmp_path, as_dict, loss_type):
