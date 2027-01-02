@@ -6,6 +6,7 @@ from typing import Any
 
 import torch
 from torch import nn
+from torch.utils.data import DataLoader
 from transformers import (
     EvalPrediction,
     FeatureExtractionMixin,
@@ -14,6 +15,7 @@ from transformers import (
     TrainerCallback,
 )
 from transformers.image_processing_utils import BaseImageProcessor
+from transformers.trainer_utils import EvalLoopOutput
 
 from sentence_transformers.base.evaluation import BaseEvaluator
 from sentence_transformers.base.trainer import BaseTrainer
@@ -209,6 +211,33 @@ class SparseEncoderTrainer(BaseTrainer):
                     if callback.loss is loss and name in scheduler_settings:
                         callback.scheduler_type, callback.warmup_ratio = scheduler_settings[name]
         return model
+
+    def evaluation_loop(
+        self,
+        dataloader: DataLoader,
+        description: str,
+        prediction_loss_only: bool | None = None,
+        ignore_keys: list[str] | None = None,
+        metric_key_prefix: str = "eval",
+    ) -> EvalLoopOutput:
+        # Compare checkpoints using the same loss objective, including during warmup.
+        training_weights = {}
+        try:
+            for callback in self.callback_handler.callbacks:
+                if isinstance(callback, SpladeRegularizerWeightSchedulerCallback):
+                    loss = callback.loss
+                    training_weights.setdefault(
+                        loss, (loss.document_regularizer_weight, loss.query_regularizer_weight)
+                    )
+                    loss.document_regularizer_weight = callback.max_document_regularizer_weight
+                    loss.query_regularizer_weight = callback.max_query_regularizer_weight
+            return super().evaluation_loop(
+                dataloader, description, prediction_loss_only, ignore_keys, metric_key_prefix
+            )
+        finally:
+            for loss, (document_weight, query_weight) in training_weights.items():
+                loss.document_regularizer_weight = document_weight
+                loss.query_regularizer_weight = query_weight
 
     def prepare_loss(
         self,
